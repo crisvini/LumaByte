@@ -35,6 +35,12 @@ class FakeClient implements RuntimeClient {
     for (const listener of this.listeners) listener(points);
   }
 
+  captureListener(): (points: RuntimeDataPoints) => void {
+    const listener = this.listeners.values().next().value as ((points: RuntimeDataPoints) => void) | undefined;
+    assert.ok(listener);
+    return listener;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.connected = false;
@@ -93,6 +99,70 @@ test('uses one read-only client per registered device and applies reports to nor
     assert.equal('writeDataPoints' in context.clients[0], false);
     await context.runtime.sync([registration]);
     assert.equal(context.clients.length, 1);
+  } finally {
+    await context.close();
+  }
+});
+
+test('merges partial white reports and ignores malformed changes without losing known state', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.emit({ '22': 520 });
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: true, mode: 'white', brightness: 520, temperature: 650,
+    });
+
+    client.emit({ '22': 1001 });
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: true, mode: 'white', brightness: 520, temperature: 650,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test('merges partial color and power reports while keeping color brightness independent', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'colour', '24': '001e03e801f4' });
+    client.emit({ '20': false });
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: false, mode: 'colour', color: { red: 255, green: 128, blue: 0 }, brightness: 500,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test('ignores events from a replaced connection and advances runtime revision only for public state changes', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const revision = () => (context.runtime as unknown as { stateRevision: number }).stateRevision;
+    const firstClient = context.clients[0]!;
+    const oldConnectionEvent = firstClient.captureListener();
+    firstClient.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    const afterKnownState = revision();
+    assert.ok(afterKnownState > 0);
+
+    firstClient.emit({ '22': 400, '25': 'ignored' });
+    assert.equal(revision(), afterKnownState);
+    firstClient.emit({ '22': 500 });
+    assert.equal(revision(), afterKnownState + 1);
+
+    const moved = { ...registration, identity: { ...registration.identity, host: '192.168.68.81' } };
+    await context.runtime.sync([moved]);
+    context.clients[1]!.emit({ '20': true, '21': 'white', '22': 300, '23': 250 });
+    const currentState = context.runtime.listDevices([moved])[0]?.state;
+    const currentRevision = revision();
+    oldConnectionEvent({ '20': false, '21': 'white', '22': 900, '23': 900 });
+    assert.deepEqual(context.runtime.listDevices([moved])[0]?.state, currentState);
+    assert.equal(revision(), currentRevision);
   } finally {
     await context.close();
   }

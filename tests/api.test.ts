@@ -14,7 +14,10 @@ async function createApiContext() {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-api-'));
   const store = await StateStore.open({ directory, server: serverSettings });
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
+  let runtimeRevision = 0;
   const deviceService = {
+    get stateRevision() { return runtimeRevision; },
+    advanceStateRevision() { runtimeRevision += 1; },
     listDevices(registrations: typeof store.snapshot.registrations) {
       return registrations.map(registration => ({
         id: registration.publicId,
@@ -42,6 +45,7 @@ async function createApiContext() {
   return {
     server,
     store,
+    devices: deviceService,
     async close() {
       await server.close();
       await store.close();
@@ -78,6 +82,24 @@ test('returns normalized state and safe discovery candidates without private ide
       candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
     });
     assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('advances state revision for volatile runtime changes and stored metadata changes', async () => {
+  const context = await createApiContext();
+  try {
+    const initial = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(initial.json().revision, 0);
+
+    context.devices.advanceStateRevision();
+    const runtimeChanged = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(runtimeChanged.json().revision, 1);
+
+    await context.store.update(snapshot => ({ ...snapshot, preferences: { favoriteDeviceIds: [] } }));
+    const metadataChanged = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(metadataChanged.json().revision, 2);
   } finally {
     await context.close();
   }

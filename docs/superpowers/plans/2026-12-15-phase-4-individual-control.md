@@ -59,11 +59,11 @@
 - `DeviceRuntime` merges allowlisted partial DP reports into per-connection known state and exposes a monotonically increasing volatile `stateRevision`.
 - `GET /api/v1/state` revision is monotonic across both store changes and public runtime-state changes.
 
-- [ ] Write tests for partial white/color/power events, malformed updates retaining prior known values, old connection events ignored, availability recovery, and state revision advancing only on public state changes.
-- [ ] Run `npm run test:poc` and confirm the new partial/revision expectations fail.
-- [ ] Implement allowlisted DP merge, independent color brightness normalization, and combined snapshot revision without writing physical state to disk.
-- [ ] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
-- [ ] Commit as `fix: reconcile partial lamp state reports`.
+- [x] Write tests for partial white/color/power events, malformed updates retaining prior known values, old connection events ignored, availability recovery, and state revision advancing only on public state changes.
+- [x] Run `npm run test:poc` and confirm the new partial/revision expectations fail.
+- [x] Implement allowlisted DP merge, independent color brightness normalization, and combined snapshot revision without writing physical state to disk.
+- [x] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
+- [x] Commit as `fix: reconcile partial lamp state reports`.
 
 ### Task 3: Per-device command queue and physical reconciliation
 

@@ -31,6 +31,7 @@ export interface DeviceRegistrationSeed {
 
 export interface DeviceApiService {
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[];
+  readonly stateRevision?: number;
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
   sync(registrations: readonly DeviceRegistration[]): void | Promise<void>;
@@ -209,7 +210,9 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     }
     return {
       bootId: services.bootId,
-      revision: snapshot.revision,
+      revision: snapshot.revision + (Number.isSafeInteger(services.devices.stateRevision) && Number(services.devices.stateRevision) >= 0
+        ? Number(services.devices.stateRevision)
+        : 0),
       devices,
       groups: snapshot.groups,
       presets: snapshot.presets,

@@ -10,6 +10,7 @@ import { isPrivateOnSubnet } from './network.js';
 import { StateStore } from './state-store.js';
 import type { AuthorizedNetwork, DeviceIdentity, DeviceRegistration, TuyaProtocolVersion } from './state-schema.js';
 import { normalizeDataPoints } from './state-adapter.js';
+import { decodeColor } from './profiles.js';
 import { DpapiCredentialReader, type CredentialReader } from './credential-reader.js';
 
 export type RuntimeDataPoints = Parameters<Parameters<LocalTuyaClient['onDataPoints']>[0]>[0];
@@ -63,6 +64,7 @@ interface RuntimeState {
   readonly signature: string;
   client?: RuntimeClient;
   unsubscribe?: () => void;
+  readonly dataPoints: Record<string, unknown>;
   state: LightingState | null;
   availability: Device['availability'];
   lastSeenAt?: string;
@@ -136,6 +138,11 @@ export class DeviceRuntime {
   private discoveryTimer: NodeJS.Timeout | undefined;
   private started = false;
   private closed = false;
+  private revision = 0;
+
+  get stateRevision(): number {
+    return this.revision;
+  }
 
   constructor(private readonly options: DeviceRuntimeOptions) {
     this.credentialReader = options.credentialReader ?? new DpapiCredentialReader();
@@ -272,6 +279,7 @@ export class DeviceRuntime {
       const registration = desired.get(publicId);
       if (!registration || signature(registration) !== state.signature) {
         this.states.delete(publicId);
+        if (state.state !== null || state.availability !== 'unknown') this.revision += 1;
         await this.closeState(state);
       }
     }
@@ -289,6 +297,7 @@ export class DeviceRuntime {
     const state: RuntimeState = {
       registration,
       signature: signature(registration),
+      dataPoints: {},
       state: null,
       availability: 'unknown',
       attemptedAt: Date.now(),
@@ -330,10 +339,7 @@ export class DeviceRuntime {
       state.client = client;
       state.unsubscribe = client.onDataPoints(points => {
         if (this.closed || this.states.get(registration.publicId) !== state) return;
-        state.lastSeenAt = new Date().toISOString();
-        state.state = normalizeDataPoints(registration.alias, points);
-        state.connectedOnce = true;
-        this.setStatus(state, 'online');
+        this.applyDataPoints(state, points);
       });
       this.refreshStateAvailability(state);
     } catch {
@@ -345,6 +351,34 @@ export class DeviceRuntime {
 
   private refreshAvailability(): void {
     for (const state of this.states.values()) this.refreshStateAvailability(state);
+  }
+
+  private applyDataPoints(state: RuntimeState, points: RuntimeDataPoints): void {
+    for (const [key, value] of Object.entries(points)) {
+      if (!['20', '21', '22', '23', '24'].includes(key)) continue;
+      if (key === '20' && typeof value !== 'boolean') continue;
+      if (key === '21' && value !== 'white' && value !== 'colour' && value !== 'scene' && value !== 'music') continue;
+      if ((key === '22' && (!Number.isInteger(value) || Number(value) < 10 || Number(value) > 1000)) ||
+          (key === '23' && (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 1000))) continue;
+      if (key === '24') {
+        if (typeof value !== 'string') continue;
+        try {
+          decodeColor(value);
+        } catch {
+          continue;
+        }
+      }
+      state.dataPoints[key] = value;
+    }
+
+    const nextState = normalizeDataPoints(state.registration.alias, state.dataPoints);
+    if (JSON.stringify(nextState) !== JSON.stringify(state.state)) {
+      state.state = nextState;
+      this.revision += 1;
+    }
+    state.lastSeenAt = new Date().toISOString();
+    state.connectedOnce = true;
+    this.setStatus(state, 'online');
   }
 
   private refreshStateAvailability(state: RuntimeState): void {
@@ -363,6 +397,7 @@ export class DeviceRuntime {
 
   private setStatus(state: RuntimeState, availability: Device['availability'], diagnostic?: DeviceRuntimeDiagnostic): void {
     const changed = state.availability !== availability || state.diagnostic !== diagnostic;
+    if (state.availability !== availability) this.revision += 1;
     state.availability = availability;
     state.diagnostic = diagnostic;
     if (!changed || !this.options.onStatusChange) return;
