@@ -133,12 +133,13 @@
 ### Task 6: Windows Task Scheduler Lifecycle
 
 **Files:**
-- Create: `scripts/lumabyte.ps1`, `scripts/start-lumabyte.ps1`, `tests/ManagementScript.Tests.ps1`
+- Create: `scripts/lumabyte.ps1`, `tests/ManagementScript.Tests.ps1`
 - Modify: `README.md`, `docs/testing.md`
 
 **Interfaces:**
 - `scripts/lumabyte.ps1 -Action` supports `Install`, `Remove`, `Start`, `Stop`, `Restart`, and `Status`.
 - Paths resolve absolutely to Local AppData's portable Node 24 executable, the compiled `dist/src/server/index.js`, application working directory, and mode-specific data directory.
+- Task Scheduler runs the portable Node process directly with `scripts/run-server.ts production`; that TypeScript launcher loads the compiled entry point so the task owns the backend process.
 - The task uses the current Windows account, limited run level, `IgnoreNew`, no execution limit, three one-minute restarts, and battery operation. Install prefers AtStartup with password logon using only the local interactive prompt; if unavailable, it offers AtLogon with InteractiveToken.
 - Remove verifies the task description/ownership and leaves app data intact. Start waits for the loopback health route; Stop waits for the configured port to release. Browser close is unrelated to task lifetime.
 - Status prints task trigger/principal/last run, port/health, and log location without device records.

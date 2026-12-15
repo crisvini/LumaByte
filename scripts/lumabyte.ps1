@@ -10,13 +10,12 @@ $taskPath = '\'
 $taskDescription = 'LumaByte local backend managed by scripts/lumabyte.ps1'
 $port = 4780
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$startScript = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'start-lumabyte.ps1'))
+$serverLauncher = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'run-server.ts'))
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $nodePath = [System.IO.Path]::GetFullPath((Join-Path $localAppData 'LumaByte\tools\node-v24.24.0-win-x64\node.exe'))
 $entryPoint = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'dist\src\server\index.js'))
 $dataDirectory = Join-Path $localAppData 'LumaByte\production'
 $logDirectory = Join-Path $dataDirectory 'logs'
-$powerShellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Get-LumaByteTask {
     try {
@@ -44,7 +43,7 @@ function ConvertTo-AccountSid([string]$Account) {
 function Test-OwnedTask($Task) {
     if (-not $Task -or $Task.Description -ne $taskDescription -or $Task.Actions.Count -ne 1) { return $false }
     $arguments = [string]$Task.Actions[0].Arguments
-    if ($arguments.IndexOf($startScript, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    if ($arguments.IndexOf($serverLauncher, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
     $taskSid = ConvertTo-AccountSid ([string]$Task.Principal.UserId)
     return $taskSid -and $taskSid -eq (Get-CurrentUserSid)
 }
@@ -140,8 +139,8 @@ function Get-StatusJson {
 }
 
 function New-LumaByteTask($Trigger, [string]$LogonType) {
-    $arguments = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $startScript + '"'
-    $taskAction = New-ScheduledTaskAction -Execute $powerShellPath -Argument $arguments -WorkingDirectory $projectRoot
+    $arguments = '"' + $serverLauncher + '" production'
+    $taskAction = New-ScheduledTaskAction -Execute $nodePath -Argument $arguments -WorkingDirectory $projectRoot
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType $LogonType -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     return New-ScheduledTask -Action $taskAction -Trigger $Trigger -Principal $principal -Settings $settings -Description $taskDescription
@@ -150,7 +149,7 @@ function New-LumaByteTask($Trigger, [string]$LogonType) {
 function Register-LumaByteTask {
     if (-not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { throw 'The portable Node.js 24 installation is unavailable.' }
     if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) { throw 'The compiled backend is missing; run npm run build.' }
-    if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) { throw 'The LumaByte task launcher is missing.' }
+    if (-not (Test-Path -LiteralPath $serverLauncher -PathType Leaf)) { throw 'The LumaByte server launcher is missing.' }
 
     $existing = Get-LumaByteTask
     if ($existing -and -not (Test-OwnedTask $existing)) {
