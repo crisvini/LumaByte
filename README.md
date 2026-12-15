@@ -38,6 +38,8 @@ npm run poc -- inspect --device bulb-1
 
 `npm test` runs Vitest component and contract tests, the existing Node.js PoC regression suite, and the fictional-key PowerShell credential-store test. Playwright browser binaries may be installed once with `npx playwright install chromium`.
 
+`npm start` starts the minimal Fastify loopback scaffold. `npm run preview` serves the production frontend build. The frontend and API are not yet connected; that work belongs to a later phase.
+
 The PoC CLI and credential import commands use the existing local configuration and DPAPI CurrentUser store. Never place full device IDs or Local Keys in repository files, shell arguments, environment variables, or logs. Do not repeat physical lamp tests for this foundation phase.
 
 ## Project structure

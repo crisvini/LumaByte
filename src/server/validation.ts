@@ -47,7 +47,7 @@ export async function runPhysicalValidation(alias:'bulb-1'|'bulb-2', client:Vali
     try { await client.readDataPoints(); } catch (e) { failures.push(e); }
     // Restore state values individually; never write scene, timer or auxiliary DPs.
     for (const values of [{'20':true},{'21':'colour'},{'24':original['24']},{'21':'white'},{'22':original['22']},{'23':original['23']},{'21':original['21']},{'20':original['20']}] satisfies WritableSnapshot[]) {
-      try { await client.writeDataPoints(values); } catch (e) { failures.push(e); try { await client.readDataPoints(); } catch {} }
+      try { await client.writeDataPoints(values); } catch (e) { failures.push(e); try { await client.readDataPoints(); } catch { /* The final readback below decides whether restoration succeeded. */ } }
     }
     let restored = false;
     for (let attempt = 0; attempt < 3 && !restored; attempt++) {
