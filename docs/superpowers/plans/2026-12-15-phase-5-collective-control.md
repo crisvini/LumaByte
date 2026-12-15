@@ -82,11 +82,11 @@
 - Produces: one `CommandResult` per collective `commandId`, with unique member statuses updated by `deviceId` through each existing `DeviceCommandQueue`.
 - Aggregate status is terminal only when all members are terminal; mixed terminal outcomes produce `partial`.
 
-- [ ] **Step 1: Write failing runtime/API tests** for parallel dispatch to two clients, one shared ID, concurrent individual/collective ordering on the same lamp, offline partial success, per-member unsupported/full-queue outcomes, coalescing, revision changes, and retaining active results at history capacity.
-- [ ] **Step 2: Run the focused Node/Vitest tests and verify the expected failures.**
-- [ ] **Step 3: Implement aggregate result updates by member, concurrent fan-out through existing queues, individual queue failure recording for collective requests, and eviction of terminal aggregate history only.** Preserve the legacy individual `503` capacity behavior.
-- [ ] **Step 4: Run focused tests and the full `npm test` suite.**
-- [ ] **Step 5: Commit** as `feat: dispatch collective commands with member results`.
+- [x] **Step 1: Write failing runtime/API tests** for parallel dispatch to two clients, one shared ID, concurrent individual/collective ordering on the same lamp, offline partial success, per-member unsupported/full-queue outcomes, coalescing, revision changes, and retaining active results at history capacity.
+- [x] **Step 2: Run the focused Node/Vitest tests and verify the expected failures.**
+- [x] **Step 3: Implement aggregate result updates by member, concurrent fan-out through existing queues, individual queue failure recording for collective requests, and eviction of terminal aggregate history only.** Preserve the legacy individual `503` capacity behavior.
+- [x] **Step 4: Run focused tests and the full `npm test` suite.**
+- [x] **Step 5: Commit** as `feat: dispatch collective commands with member results`.
 
 ### Task 4: Preset/favorite application and group integrity
 

@@ -3,7 +3,7 @@ import { createLocalTuyaClient, type CreateLocalTuyaClientOptions, type LocalTuy
 import type { DiscoveredTuyaDevice } from '@open-tuya/local';
 import { networkInterfaces } from 'node:os';
 import { setInterval } from 'node:timers';
-import type { CommandMemberStatus, CommandResult, Device, LightingCommand, LightingState } from '../shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, LightingCommand, LightingState } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { discoverOnInterface } from './discovery.js';
 import { isPrivateOnSubnet } from './network.js';
@@ -59,6 +59,7 @@ export interface DeviceRuntimeOptions {
   readonly connectionTimeoutMs?: number;
   readonly commandIntervalMs?: number;
   readonly commandConfirmationTimeoutMs?: number;
+  readonly maximumOutstandingCommands?: number;
   readonly candidateLifetimeMs?: number;
   readonly onStatusChange?: (event: { readonly alias: DeviceAlias; readonly availability: Device['availability']; readonly diagnostic?: DeviceRuntimeDiagnostic }) => void | Promise<void>;
   readonly onDiscoveryCompleted?: (count: number) => void | Promise<void>;
@@ -81,7 +82,7 @@ interface RuntimeState {
     colour?: { readonly hue: number; readonly saturation: number; readonly value: number };
   };
   observationRevision: number;
-  queue?: DeviceCommandQueue<LightingCommand>;
+  queue?: DeviceCommandQueue<DeviceCommand>;
   state: LightingState | null;
   availability: Device['availability'];
   lastSeenAt?: string;
@@ -105,6 +106,14 @@ const protocolVersions = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4
 const maximumCommandResults = 100;
 const maximumOutstandingCommands = 100;
 const terminalCommandStatuses = new Set<CommandMemberStatus>(['confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
+
+function aggregateCommandStatus(results: CommandResult['results']): CommandResult['status'] {
+  if (results.length === 0) return 'failed';
+  const firstStatus = results[0]!.status;
+  if (results.every(result => result.status === firstStatus)) return firstStatus;
+  if (results.some(result => result.status === 'requested' || result.status === 'pending')) return 'pending';
+  return 'partial';
+}
 
 function isTimeout(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'REQUEST_TIMED_OUT';
@@ -162,6 +171,7 @@ export class DeviceRuntime {
   private readonly candidateLifetimeMs: number;
   private readonly commandIntervalMs: number;
   private readonly commandConfirmationTimeoutMs: number;
+  private readonly maximumOutstandingCommandCount: number;
   private readonly commandResultsById = new Map<string, CommandResult>();
   private readonly commandResultOrder: string[] = [];
   private syncQueue: Promise<void> = Promise.resolve();
@@ -187,6 +197,7 @@ export class DeviceRuntime {
     this.candidateLifetimeMs = options.candidateLifetimeMs ?? 300_000;
     this.commandIntervalMs = options.commandIntervalMs ?? 150;
     this.commandConfirmationTimeoutMs = options.commandConfirmationTimeoutMs ?? 5_500;
+    this.maximumOutstandingCommandCount = options.maximumOutstandingCommands ?? maximumOutstandingCommands;
   }
 
   async start(): Promise<void> {
@@ -222,6 +233,24 @@ export class DeviceRuntime {
   }
 
   submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined {
+    return this.submitMemberCommand(commandId, { type: 'device', deviceId }, deviceId, action, false);
+  }
+
+  submitCollectiveCommand(commandId: string, target: CommandTarget, deviceId: string, action: DeviceCommand): CommandResult | undefined {
+    return this.submitMemberCommand(commandId, target, deviceId, action, true);
+  }
+
+  private submitMemberCommand(
+    commandId: string,
+    target: CommandTarget,
+    deviceId: string,
+    action: DeviceCommand,
+    collective: boolean,
+  ): CommandResult | undefined {
+    const current = this.commandResultsById.get(commandId);
+    if (current && (JSON.stringify(current.target) !== JSON.stringify(target) || current.results.some(result => result.deviceId === deviceId))) {
+      return undefined;
+    }
     const state = this.states.get(deviceId);
     let status: CommandMemberStatus = 'requested';
     if (!state || !state.client?.connected || state.availability === 'offline' || !state.queue) status = 'unavailable';
@@ -229,21 +258,27 @@ export class DeviceRuntime {
 
     const coalesceKey = action.type === 'color' || action.type === 'brightness' ? action.type : undefined;
     const queuedCommand = { commandId, value: action, ...(coalesceKey && { coalesceKey }) };
-    if (status === 'requested' && state?.queue?.isAtCapacity(queuedCommand)) return undefined;
+    if (status === 'requested' && state?.queue?.isAtCapacity(queuedCommand)) {
+      if (!collective) return undefined;
+      status = 'failed';
+    }
 
+    if (!current && !this.makeRoomForCommandResult()) return undefined;
     const supersededCommandId = status === 'requested' ? state?.queue?.coalescedCommandId(queuedCommand) : undefined;
-    if (supersededCommandId) this.setCommandStatus(supersededCommandId, 'superseded');
-    if (!this.makeRoomForCommandResult()) return undefined;
+    if (supersededCommandId) this.setCommandStatus(supersededCommandId, deviceId, 'superseded');
 
+    const results = [...(current?.results ?? []), { deviceId, status }];
     const result = this.recordCommandResult({
       commandId,
-      target: { type: 'device', deviceId },
-      status,
-      results: [{ deviceId, status }],
+      target,
+      status: aggregateCommandStatus(results),
+      results,
     });
     if (status !== 'requested' || !state?.queue) return structuredClone(result);
 
-    state.queue.enqueue(queuedCommand);
+    const enqueueResult = state.queue.enqueue(queuedCommand);
+    if (enqueueResult === 'full') this.setCommandStatus(commandId, deviceId, 'failed');
+    else if (enqueueResult === 'unavailable') this.setCommandStatus(commandId, deviceId, 'unavailable');
     return structuredClone(result);
   }
 
@@ -413,11 +448,11 @@ export class DeviceRuntime {
       });
       state.queue = new DeviceCommandQueue({
         intervalMs: this.commandIntervalMs,
-        maximumOutstanding: maximumOutstandingCommands,
+        maximumOutstanding: this.maximumOutstandingCommandCount,
         canSend: () => this.isActiveAndConnected(state),
         execute: command => this.executeCommand(state, command),
-        onSuperseded: commandId => this.setCommandStatus(commandId, 'superseded'),
-        onUnavailable: commandId => this.setCommandStatus(commandId, 'unavailable'),
+        onSuperseded: commandId => this.setCommandStatus(commandId, state.registration.publicId, 'superseded'),
+        onUnavailable: commandId => this.setCommandStatus(commandId, state.registration.publicId, 'unavailable'),
       });
       this.refreshStateAvailability(state);
     } catch {
@@ -508,15 +543,17 @@ export class DeviceRuntime {
     state.queue?.close();
     for (const commandId of this.commandResultOrder) {
       const result = this.commandResultsById.get(commandId);
-      if (result?.target.type === 'device' && result.target.deviceId === state.registration.publicId &&
-          (result.status === 'requested' || result.status === 'pending')) this.setCommandStatus(commandId, 'unavailable');
+      const member = result?.results.find(item => item.deviceId === state.registration.publicId);
+      if (member && (member.status === 'requested' || member.status === 'pending')) {
+        this.setCommandStatus(commandId, state.registration.publicId, 'unavailable');
+      }
     }
     for (const commandId of state.pendingConfirmations.keys()) this.finishCommand(state, commandId, 'unavailable');
     state.unsubscribe?.();
     await state.client?.close().catch(() => undefined);
   }
 
-  private supports(alias: DeviceAlias, action: LightingCommand): boolean {
+  private supports(alias: DeviceAlias, action: DeviceCommand): boolean {
     const capabilities = verifiedLampCapabilities[alias];
     switch (action.type) {
       case 'power': return capabilities.power;
@@ -524,6 +561,7 @@ export class DeviceRuntime {
       case 'brightness': return capabilities.white.brightness.maximum >= 10 && capabilities.color.brightness.maximum >= 10;
       case 'mode': return capabilities.modes.includes(action.value);
       case 'temperature': return capabilities.modes.includes('white');
+      case 'apply-state': return false;
     }
   }
 
@@ -539,7 +577,8 @@ export class DeviceRuntime {
     while (this.commandResultOrder.length >= maximumCommandResults) {
       const removableIndex = this.commandResultOrder.findIndex(commandId => {
         const current = this.commandResultsById.get(commandId);
-        return current !== undefined && terminalCommandStatuses.has(current.status as CommandMemberStatus);
+        return current !== undefined && current.results.length > 0 &&
+          current.results.every(result => terminalCommandStatuses.has(result.status));
       });
       if (removableIndex < 0) return false;
       const [removedId] = this.commandResultOrder.splice(removableIndex, 1);
@@ -549,13 +588,16 @@ export class DeviceRuntime {
     return true;
   }
 
-  private setCommandStatus(commandId: string, status: CommandMemberStatus): void {
+  private setCommandStatus(commandId: string, deviceId: string, status: CommandMemberStatus): void {
     const current = this.commandResultsById.get(commandId);
-    if (!current || current.status === status || terminalCommandStatuses.has(current.status as CommandMemberStatus)) return;
+    if (!current) return;
+    const member = current.results.find(result => result.deviceId === deviceId);
+    if (!member || member.status === status || terminalCommandStatuses.has(member.status)) return;
+    const results = current.results.map(result => result.deviceId === deviceId ? { ...result, status } : result);
     this.recordCommandResult({
       ...current,
-      status,
-      results: current.results.map(result => ({ ...result, status })),
+      status: aggregateCommandStatus(results),
+      results,
     });
   }
 
@@ -563,7 +605,7 @@ export class DeviceRuntime {
     const confirmation = state.pendingConfirmations.get(commandId);
     if (confirmation?.timer) clearTimeout(confirmation.timer);
     state.pendingConfirmations.delete(commandId);
-    this.setCommandStatus(commandId, status);
+    this.setCommandStatus(commandId, state.registration.publicId, status);
     confirmation?.settled?.();
   }
 
@@ -609,7 +651,8 @@ export class DeviceRuntime {
     return !this.closed && this.states.get(state.registration.publicId) === state && state.client?.connected === true;
   }
 
-  private commandPoints(state: RuntimeState, action: LightingCommand): RuntimeDataPoints | undefined {
+  private commandPoints(state: RuntimeState, action: DeviceCommand): RuntimeDataPoints | undefined {
+    if (action.type === 'apply-state') return undefined;
     if (action.type === 'power') return { '20': action.value } as RuntimeDataPoints;
     if (action.type === 'color') {
       const requestedColor = rgbToHsv(action.color);
@@ -652,17 +695,17 @@ export class DeviceRuntime {
     return { '21': 'white', '23': action.value } as RuntimeDataPoints;
   }
 
-  private async executeCommand(state: RuntimeState, command: QueuedCommand<LightingCommand>): Promise<void> {
+  private async executeCommand(state: RuntimeState, command: QueuedCommand<DeviceCommand>): Promise<void> {
     if (!this.isActiveAndConnected(state)) {
-      this.setCommandStatus(command.commandId, 'unavailable');
+      this.setCommandStatus(command.commandId, state.registration.publicId, 'unavailable');
       return;
     }
     const points = this.commandPoints(state, command.value);
     if (!points) {
-      this.setCommandStatus(command.commandId, 'unsupported');
+      this.setCommandStatus(command.commandId, state.registration.publicId, 'unsupported');
       return;
     }
-    this.setCommandStatus(command.commandId, 'pending');
+    this.setCommandStatus(command.commandId, state.registration.publicId, 'pending');
     state.pendingConfirmations.set(command.commandId, { expected: points, observed: {} });
 
     try {

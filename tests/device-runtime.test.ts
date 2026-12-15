@@ -7,7 +7,7 @@ import { StateStore } from '../src/server/state-store.js';
 import { DeviceRuntime, type RuntimeClient, type RuntimeDataPoints } from '../src/server/device-runtime.js';
 import type { DeviceRegistration } from '../src/server/state-schema.js';
 import type { DeviceAlias } from '../src/shared/capabilities.js';
-import type { CommandResult, LightingCommand } from '../src/shared/contracts.js';
+import type { CommandResult, CommandTarget, LightingCommand } from '../src/shared/contracts.js';
 import { encodeColor } from '../src/server/profiles.js';
 
 const network = { localAddress: '192.168.68.72', netmask: '255.255.252.0' };
@@ -74,6 +74,7 @@ async function createContext(options: {
   readonly scan?: ConstructorParameters<typeof DeviceRuntime>[0]['scan'];
   readonly commandIntervalMs?: number;
   readonly commandConfirmationTimeoutMs?: number;
+  readonly maximumOutstandingCommands?: number;
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-runtime-'));
   const store = await StateStore.open({
@@ -98,6 +99,7 @@ async function createContext(options: {
     scanIntervalMs: 60_000,
     ...(options.commandIntervalMs !== undefined && { commandIntervalMs: options.commandIntervalMs }),
     ...(options.commandConfirmationTimeoutMs !== undefined && { commandConfirmationTimeoutMs: options.commandConfirmationTimeoutMs }),
+    ...(options.maximumOutstandingCommands !== undefined && { maximumOutstandingCommands: options.maximumOutstandingCommands }),
   } as ConstructorParameters<typeof DeviceRuntime>[0];
   const runtime = new DeviceRuntime(runtimeOptions);
   return {
@@ -116,6 +118,7 @@ async function createContext(options: {
 
 interface CommandApi {
   submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined;
+  submitCollectiveCommand?(commandId: string, target: CommandTarget, deviceId: string, action: LightingCommand): CommandResult | undefined;
   commandResults(): readonly CommandResult[];
 }
 
@@ -124,6 +127,30 @@ function commandApi(runtime: DeviceRuntime): CommandApi {
   assert.equal(typeof api.submitCommand, 'function');
   assert.equal(typeof api.commandResults, 'function');
   return api as CommandApi;
+}
+
+function collectiveCommandApi(runtime: DeviceRuntime): CommandApi & Required<Pick<CommandApi, 'submitCollectiveCommand'>> {
+  const api = commandApi(runtime);
+  assert.equal(typeof api.submitCollectiveCommand, 'function');
+  return api as CommandApi & Required<Pick<CommandApi, 'submitCollectiveCommand'>>;
+}
+
+async function addSecondLamp(context: Awaited<ReturnType<typeof createContext>>): Promise<DeviceRegistration> {
+  const second: DeviceRegistration = {
+    publicId: '00000000-0000-4000-8000-000000000002',
+    alias: 'bulb-2',
+    name: 'Floor lamp',
+    identity: {
+      deviceId: 'synthetic-second-device',
+      lanProductKey: 'synthetic-second-product',
+      host: '192.168.68.81',
+      version: '3.3',
+    },
+  };
+  const registrations = [...context.store.snapshot.registrations, second];
+  await context.store.update(snapshot => ({ ...snapshot, registrations }));
+  await context.runtime.sync(registrations);
+  return second;
 }
 
 async function waitForCommand(runtime: DeviceRuntime, commandId: string, status: CommandResult['status']): Promise<CommandResult> {
@@ -149,6 +176,171 @@ test('uses one client per registered device and applies reports to normalized st
     await context.runtime.sync([registration]);
     assert.equal(context.clients.length, 1);
   } finally {
+    await context.close();
+  }
+});
+
+test('runs a collective request in parallel and stores one result with independent member confirmations', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const second = await addSecondLamp(context);
+    context.clients[0]!.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    context.clients[1]!.emit({ '20': true, '21': 'white', '22': 500, '23': 300 });
+    const api = collectiveCommandApi(context.runtime);
+    const target: CommandTarget = { type: 'all' };
+    const first = api.submitCollectiveCommand('collective-parallel', target, registration.publicId, { type: 'power', value: false });
+    const secondResult = api.submitCollectiveCommand('collective-parallel', target, second.publicId, { type: 'power', value: false });
+    assert.ok(first);
+    assert.ok(secondResult);
+
+    const result = await waitForCommand(context.runtime, 'collective-parallel', 'confirmed');
+    assert.equal(context.clients.length, 2);
+    assert.deepEqual(result.target, target);
+    assert.deepEqual(result.results, [
+      { deviceId: registration.publicId, status: 'confirmed' },
+      { deviceId: second.publicId, status: 'confirmed' },
+    ]);
+    assert.deepEqual(context.clients[0]!.writes, [{ '20': false }]);
+    assert.deepEqual(context.clients[1]!.writes, [{ '20': false }]);
+    assert.ok(Math.abs(context.clients[0]!.writeStartedAt[0]! - context.clients[1]!.writeStartedAt[0]!) < 100);
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps available members moving when another collective member is offline or unsupported', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const second = await addSecondLamp(context);
+    context.clients[0]!.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    context.clients[1]!.connected = false;
+    const api = collectiveCommandApi(context.runtime);
+    const target: CommandTarget = { type: 'all' };
+
+    api.submitCollectiveCommand('collective-offline', target, registration.publicId, { type: 'power', value: false });
+    api.submitCollectiveCommand('collective-offline', target, second.publicId, { type: 'power', value: false });
+    const offline = await waitForCommand(context.runtime, 'collective-offline', 'partial');
+    assert.deepEqual(offline.results, [
+      { deviceId: registration.publicId, status: 'confirmed' },
+      { deviceId: second.publicId, status: 'unavailable' },
+    ]);
+    assert.deepEqual(context.clients[0]!.writes, [{ '20': false }]);
+
+    context.clients[1]!.connected = true;
+    context.runtime.listDevices([registration, second]);
+    api.submitCollectiveCommand('collective-unsupported', target, registration.publicId, { type: 'brightness', percent: 55 });
+    api.submitCollectiveCommand('collective-unsupported', target, second.publicId, { type: 'brightness', percent: 55 });
+    const unsupported = await waitForCommand(context.runtime, 'collective-unsupported', 'partial');
+    assert.deepEqual(unsupported.results, [
+      { deviceId: registration.publicId, status: 'confirmed' },
+      { deviceId: second.publicId, status: 'unsupported' },
+    ]);
+    assert.deepEqual(context.clients[0]!.writes[1], { '22': 550 });
+    assert.deepEqual(context.clients[1]!.writes, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps individual and collective commands ordered on the same lamp while other lamps proceed', async () => {
+  const context = await createContext({ commandIntervalMs: 0 });
+  let releaseFirstWrite!: () => void;
+  const firstWriteBlocked = new Promise<void>(resolve => { releaseFirstWrite = resolve; });
+  try {
+    await context.runtime.start();
+    const second = await addSecondLamp(context);
+    const firstClient = context.clients[0]!;
+    firstClient.writeBehavior = async points => {
+      if (points['20'] === false) await firstWriteBlocked;
+      firstClient.emit(points);
+    };
+    const api = collectiveCommandApi(context.runtime);
+    api.submitCommand('individual-first', registration.publicId, { type: 'power', value: false });
+    const target: CommandTarget = { type: 'selection', deviceIds: [registration.publicId, second.publicId] };
+    api.submitCollectiveCommand('collective-second', target, registration.publicId, { type: 'power', value: true });
+    api.submitCollectiveCommand('collective-second', target, second.publicId, { type: 'power', value: true });
+
+    for (let attempt = 0; attempt < 100 && context.clients[1]!.writes.length === 0; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(firstClient.writes, [{ '20': false }]);
+    assert.deepEqual(context.clients[1]!.writes, [{ '20': true }]);
+
+    releaseFirstWrite();
+    await waitForCommand(context.runtime, 'collective-second', 'confirmed');
+    assert.deepEqual(firstClient.writes, [{ '20': false }, { '20': true }]);
+  } finally {
+    releaseFirstWrite();
+    await context.close();
+  }
+});
+
+test('records a full member queue as failed without losing another member accepted by the same command', async () => {
+  const context = await createContext({ commandIntervalMs: 0, maximumOutstandingCommands: 1 });
+  let releaseFirstWrite!: () => void;
+  const firstWriteBlocked = new Promise<void>(resolve => { releaseFirstWrite = resolve; });
+  try {
+    await context.runtime.start();
+    const second = await addSecondLamp(context);
+    const firstClient = context.clients[0]!;
+    firstClient.writeBehavior = async points => {
+      await firstWriteBlocked;
+      firstClient.emit(points);
+    };
+    const api = collectiveCommandApi(context.runtime);
+    api.submitCommand('holds-first-queue', registration.publicId, { type: 'power', value: false });
+    api.submitCollectiveCommand('collective-queue-capacity', {
+      type: 'selection', deviceIds: [registration.publicId, second.publicId],
+    }, registration.publicId, { type: 'power', value: true });
+    api.submitCollectiveCommand('collective-queue-capacity', {
+      type: 'selection', deviceIds: [registration.publicId, second.publicId],
+    }, second.publicId, { type: 'power', value: true });
+
+    const result = await waitForCommand(context.runtime, 'collective-queue-capacity', 'partial');
+    assert.deepEqual(result.results, [
+      { deviceId: registration.publicId, status: 'failed' },
+      { deviceId: second.publicId, status: 'confirmed' },
+    ]);
+    assert.deepEqual(context.clients[1]!.writes, [{ '20': true }]);
+  } finally {
+    releaseFirstWrite();
+    await context.close();
+  }
+});
+
+test('retains every in-flight collective result when the bounded history is full', async () => {
+  const context = await createContext();
+  let releaseWrite!: () => void;
+  const writeBlocked = new Promise<void>(resolve => { releaseWrite = resolve; });
+  try {
+    await context.runtime.start();
+    const second = await addSecondLamp(context);
+    const firstClient = context.clients[0]!;
+    firstClient.writeBehavior = async points => {
+      await writeBlocked;
+      firstClient.emit(points);
+    };
+    context.clients[1]!.connected = false;
+    const api = collectiveCommandApi(context.runtime);
+    const target: CommandTarget = { type: 'all' };
+
+    for (let index = 0; index < 100; index += 1) {
+      const commandId = `collective-active-${index}`;
+      api.submitCollectiveCommand(commandId, target, registration.publicId, { type: 'power', value: index % 2 === 0 });
+      api.submitCollectiveCommand(commandId, target, second.publicId, { type: 'power', value: index % 2 === 0 });
+    }
+
+    const retained = api.commandResults();
+    assert.equal(retained.length, 100);
+    assert.ok(retained.every(result => result.status === 'pending'));
+    const rejected = api.submitCollectiveCommand('collective-history-full', target, registration.publicId, { type: 'power', value: false });
+    assert.equal(rejected, undefined);
+    assert.equal(api.commandResults().length, 100);
+    assert.ok(api.commandResults().some(result => result.commandId === 'collective-active-0'));
+  } finally {
+    releaseWrite();
     await context.close();
   }
 });
