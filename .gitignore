@@ -10,3 +10,4 @@ credentials/
 *.tmp
 playwright-report/
 test-results/
+.superpowers/

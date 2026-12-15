@@ -5,10 +5,11 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "types": ["node"],
+    "allowImportingTsExtensions": true,
     "allowJs": true,
     "checkJs": true,
     "noEmit": true
   },
-  "include": ["eslint.config.js", "playwright.config.ts", "vite.config.ts", "vitest.config.ts", "tests/e2e/**/*.ts", "scripts/dev.mjs", "scripts/run-server.mjs"],
+  "include": ["eslint.config.js", "playwright.config.ts", "vite.config.ts", "vitest.config.ts", "tests/e2e/**/*.ts", "scripts/dev.ts", "scripts/run-server.ts"],
   "exclude": ["node_modules", "dist"]
 }

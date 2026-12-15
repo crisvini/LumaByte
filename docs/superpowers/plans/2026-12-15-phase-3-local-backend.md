@@ -38,7 +38,7 @@
 
 **Files:**
 - Modify: `.gitignore`, `package.json`, `package-lock.json`, `src/server/app.ts`, `src/server/index.ts`, `scripts/run-server.mjs`, `scripts/dev.mjs`, `tsconfig.tools.json`, `tests/server.test.ts`
-- Create: `scripts/run-server.ts`, `scripts/dev.ts`, `tests/server-security.test.ts`
+- Create: `scripts/run-server.ts`, `scripts/dev.ts`, `src/server/dev-watch.ts`, `tests/server-security.test.ts`, `tests/server-startup.test.ts`, `tests/unit/dev-watch.test.ts`
 - Delete: `scripts/run-server.mjs`, `scripts/dev.mjs`
 
 **Interfaces:**
@@ -47,7 +47,7 @@
 - In production, `dist/web` is the static root and `/assets/*` maps only to its asset directory; browser routes serve `index.html`, API misses remain JSON 404s.
 - The global request guard accepts only `localhost:<activePort>` or `127.0.0.1:<activePort>`, rejects external Origin and cross-site `Sec-Fetch-Site`, and requires local Origin plus `application/json` on mutations.
 
-- [ ] **Step 1: Write failing server tests** for production index/assets, SPA fallback, API 404 JSON, no-store state headers, wrong Host/port, external Origin, cross-site fetch, mutation content type/Origin, and the `EADDRINUSE` diagnostic.
+- [ ] **Step 1: Write failing server tests** for production index/assets, SPA fallback, API 404 JSON, wrong Host/port, external Origin, cross-site fetch, mutation content type/Origin, and the `EADDRINUSE` diagnostic.
 - [ ] **Step 2: Run** `npm run test:poc`; confirm the new server expectations fail for missing static/API behavior or guards.
 - [ ] **Step 3: Add** exact dependency `@fastify/static@11.0.0`; implement production static registration, typed errors, safe not-found handling, request guards, and loopback-only startup/shutdown.
 - [ ] **Step 4: Replace** JavaScript launchers with TypeScript. `run-server.ts` selects mode and loads compiled backend. `dev.ts` starts Vite and a TypeScript watch compiler, restarting the API only after a successful backend compile; it terminates child processes on shutdown.
