@@ -57,6 +57,10 @@ export interface Group {
   readonly deviceIds: readonly string[];
 }
 
+export interface Preferences {
+  readonly favoriteDeviceIds: readonly string[];
+}
+
 export type PresetCategory = 'preset' | 'favorite';
 
 export interface Preset {
