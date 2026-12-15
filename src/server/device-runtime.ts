@@ -70,7 +70,12 @@ interface RuntimeState {
   client?: RuntimeClient;
   unsubscribe?: () => void;
   readonly dataPoints: Record<string, unknown>;
-  readonly pendingConfirmations: Map<string, { readonly expected: RuntimeDataPoints; readonly timer?: NodeJS.Timeout }>;
+  readonly pendingConfirmations: Map<string, {
+    readonly expected: RuntimeDataPoints;
+    readonly observed: Record<string, unknown>;
+    readonly timer?: NodeJS.Timeout;
+    readonly settled?: () => void;
+  }>;
   readonly modeMemory: {
     white?: { readonly brightness?: number; readonly temperature?: number };
     colour?: { readonly hue: number; readonly saturation: number; readonly value: number };
@@ -98,6 +103,7 @@ const names: Readonly<Record<DeviceAlias, string>> = {
 
 const protocolVersions = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
 const maximumCommandResults = 100;
+const maximumOutstandingCommands = 100;
 const terminalCommandStatuses = new Set<CommandMemberStatus>(['confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
 
 function isTimeout(error: unknown): boolean {
@@ -215,11 +221,19 @@ export class DeviceRuntime {
       .map(state => ({ alias: state.registration.alias, status: state.diagnostic! }));
   }
 
-  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult {
+  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined {
     const state = this.states.get(deviceId);
     let status: CommandMemberStatus = 'requested';
-    if (!state || !state.client?.connected || state.availability === 'offline') status = 'unavailable';
+    if (!state || !state.client?.connected || state.availability === 'offline' || !state.queue) status = 'unavailable';
     else if (!this.supports(state.registration.alias, action)) status = 'unsupported';
+
+    const coalesceKey = action.type === 'color' || action.type === 'brightness' ? action.type : undefined;
+    const queuedCommand = { commandId, value: action, ...(coalesceKey && { coalesceKey }) };
+    if (status === 'requested' && state?.queue?.isAtCapacity(queuedCommand)) return undefined;
+
+    const supersededCommandId = status === 'requested' ? state?.queue?.coalescedCommandId(queuedCommand) : undefined;
+    if (supersededCommandId) this.setCommandStatus(supersededCommandId, 'superseded');
+    if (!this.makeRoomForCommandResult()) return undefined;
 
     const result = this.recordCommandResult({
       commandId,
@@ -229,8 +243,7 @@ export class DeviceRuntime {
     });
     if (status !== 'requested' || !state?.queue) return structuredClone(result);
 
-    const coalesceKey = action.type === 'color' || action.type === 'brightness' ? action.type : undefined;
-    state.queue.enqueue({ commandId, value: action, ...(coalesceKey && { coalesceKey }) });
+    state.queue.enqueue(queuedCommand);
     return structuredClone(result);
   }
 
@@ -400,6 +413,7 @@ export class DeviceRuntime {
       });
       state.queue = new DeviceCommandQueue({
         intervalMs: this.commandIntervalMs,
+        maximumOutstanding: maximumOutstandingCommands,
         canSend: () => this.isActiveAndConnected(state),
         execute: command => this.executeCommand(state, command),
         onSuperseded: commandId => this.setCommandStatus(commandId, 'superseded'),
@@ -419,6 +433,7 @@ export class DeviceRuntime {
 
   private applyDataPoints(state: RuntimeState, points: RuntimeDataPoints): void {
     state.observationRevision += 1;
+    const observed: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(points)) {
       if (!['20', '21', '22', '23', '24'].includes(key)) continue;
       if (key === '20' && typeof value !== 'boolean') continue;
@@ -434,6 +449,7 @@ export class DeviceRuntime {
         }
       }
       state.dataPoints[key] = value;
+      observed[key] = value;
     }
 
     const nextState = normalizeDataPoints(state.registration.alias, state.dataPoints);
@@ -443,9 +459,16 @@ export class DeviceRuntime {
     }
     this.rememberModeState(state);
     for (const [commandId, confirmation] of state.pendingConfirmations) {
-      if (expectedPointsMatch(state.dataPoints, confirmation.expected)) this.finishCommand(state, commandId, 'confirmed');
+      for (const key of Object.keys(confirmation.expected)) {
+        if (Object.prototype.hasOwnProperty.call(observed, key)) confirmation.observed[key] = observed[key];
+      }
+      if (expectedPointsMatch(confirmation.observed, confirmation.expected)) this.finishCommand(state, commandId, 'confirmed');
     }
-    state.lastSeenAt = new Date().toISOString();
+    const lastSeenAt = new Date().toISOString();
+    if (state.lastSeenAt !== lastSeenAt) {
+      state.lastSeenAt = lastSeenAt;
+      this.revision += 1;
+    }
     state.connectedOnce = true;
     this.setStatus(state, 'online');
   }
@@ -509,21 +532,26 @@ export class DeviceRuntime {
     if (!this.commandResultsById.has(result.commandId)) this.commandResultOrder.push(result.commandId);
     this.commandResultsById.set(result.commandId, structuredClone(result));
     if (JSON.stringify(previous) !== JSON.stringify(result)) this.revision += 1;
-    while (this.commandResultOrder.length > maximumCommandResults) {
+    return result;
+  }
+
+  private makeRoomForCommandResult(): boolean {
+    while (this.commandResultOrder.length >= maximumCommandResults) {
       const removableIndex = this.commandResultOrder.findIndex(commandId => {
         const current = this.commandResultsById.get(commandId);
         return current !== undefined && terminalCommandStatuses.has(current.status as CommandMemberStatus);
       });
-      if (removableIndex < 0) break;
+      if (removableIndex < 0) return false;
       const [removedId] = this.commandResultOrder.splice(removableIndex, 1);
       if (removedId) this.commandResultsById.delete(removedId);
+      this.revision += 1;
     }
-    return result;
+    return true;
   }
 
   private setCommandStatus(commandId: string, status: CommandMemberStatus): void {
     const current = this.commandResultsById.get(commandId);
-    if (!current || current.status === status) return;
+    if (!current || current.status === status || terminalCommandStatuses.has(current.status as CommandMemberStatus)) return;
     this.recordCommandResult({
       ...current,
       status,
@@ -536,19 +564,26 @@ export class DeviceRuntime {
     if (confirmation?.timer) clearTimeout(confirmation.timer);
     state.pendingConfirmations.delete(commandId);
     this.setCommandStatus(commandId, status);
+    confirmation?.settled?.();
   }
 
-  private waitForConfirmation(state: RuntimeState, commandId: string, expected: RuntimeDataPoints): void {
+  private waitForConfirmation(state: RuntimeState, commandId: string, expected: RuntimeDataPoints): Promise<void> {
     const confirmation = state.pendingConfirmations.get(commandId);
-    if (!confirmation) return;
-    if (expectedPointsMatch(state.dataPoints, expected)) {
+    if (!confirmation) return Promise.resolve();
+    if (expectedPointsMatch(confirmation.observed, expected)) {
       this.finishCommand(state, commandId, 'confirmed');
-      return;
+      return Promise.resolve();
     }
     if (confirmation.timer) clearTimeout(confirmation.timer);
-    const timer = setTimeout(() => this.finishCommand(state, commandId, 'failed'), this.commandConfirmationTimeoutMs);
-    timer.unref();
-    state.pendingConfirmations.set(commandId, { expected, timer });
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        void this.readCurrentState(state).then(() => {
+          this.finishCommand(state, commandId, this.isConfirmed(state, commandId) ? 'confirmed' : 'failed');
+        });
+      }, this.commandConfirmationTimeoutMs);
+      timer.unref();
+      state.pendingConfirmations.set(commandId, { expected, observed: confirmation.observed, timer, settled: resolve });
+    });
   }
 
   private rememberModeState(state: RuntimeState): void {
@@ -628,7 +663,7 @@ export class DeviceRuntime {
       return;
     }
     this.setCommandStatus(command.commandId, 'pending');
-    state.pendingConfirmations.set(command.commandId, { expected: points });
+    state.pendingConfirmations.set(command.commandId, { expected: points, observed: {} });
 
     try {
       await state.client?.writeDataPoints(points);
@@ -639,13 +674,13 @@ export class DeviceRuntime {
       }
 
       const readSucceeded = await this.readCurrentState(state);
-      if (expectedPointsMatch(state.dataPoints, points)) {
+      if (this.isConfirmed(state, command.commandId)) {
         this.finishCommand(state, command.commandId, 'confirmed');
         return;
       }
       if (!readSucceeded || !this.isActiveAndConnected(state)) {
         if (!this.isActiveAndConnected(state)) this.finishCommand(state, command.commandId, 'unavailable');
-        else this.waitForConfirmation(state, command.commandId, points);
+        else await this.waitForConfirmation(state, command.commandId, points);
         return;
       }
 
@@ -657,17 +692,23 @@ export class DeviceRuntime {
           return;
         }
         const retryReadSucceeded = await this.readCurrentState(state);
-        if (expectedPointsMatch(state.dataPoints, points)) this.finishCommand(state, command.commandId, 'confirmed');
+        if (this.isConfirmed(state, command.commandId)) this.finishCommand(state, command.commandId, 'confirmed');
         else if (!this.isActiveAndConnected(state)) this.finishCommand(state, command.commandId, 'unavailable');
         else if (retryReadSucceeded) this.finishCommand(state, command.commandId, 'failed');
-        else this.waitForConfirmation(state, command.commandId, points);
+        else await this.waitForConfirmation(state, command.commandId, points);
         return;
       }
     }
 
     await this.readCurrentState(state);
-    if (expectedPointsMatch(state.dataPoints, points)) this.finishCommand(state, command.commandId, 'confirmed');
-    else this.waitForConfirmation(state, command.commandId, points);
+    if (this.isConfirmed(state, command.commandId)) this.finishCommand(state, command.commandId, 'confirmed');
+    else await this.waitForConfirmation(state, command.commandId, points);
+  }
+
+  private isConfirmed(state: RuntimeState, commandId: string): boolean {
+    const confirmation = state.pendingConfirmations.get(commandId);
+    return this.commandResultsById.get(commandId)?.status === 'confirmed' ||
+      Boolean(confirmation && expectedPointsMatch(confirmation.observed, confirmation.expected));
   }
 
   private async readCurrentState(state: RuntimeState): Promise<boolean> {

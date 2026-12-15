@@ -17,11 +17,13 @@ async function createApiContext() {
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
   let runtimeRevision = 0;
   let nextCommandStatus: CommandMemberStatus = 'requested';
+  let commandCapacityAvailable = true;
   const commandResults = new Map<string, CommandResult>();
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
     advanceStateRevision() { runtimeRevision += 1; },
     setNextCommandStatus(status: CommandMemberStatus) { nextCommandStatus = status; },
+    setCommandCapacityAvailable(available: boolean) { commandCapacityAvailable = available; },
     setCommandStatus(commandId: string, status: CommandMemberStatus) {
       const current = commandResults.get(commandId);
       if (!current) return;
@@ -35,6 +37,7 @@ async function createApiContext() {
     commandResults() { return [...commandResults.values()]; },
     submitCommand(commandId: string, deviceId: string, action: LightingCommand) {
       void action;
+      if (!commandCapacityAvailable) return undefined;
       const result = {
         commandId,
         target: { type: 'device', deviceId },
@@ -138,13 +141,14 @@ test('accepts only individual device commands and exposes normalized results fro
         payload: { target: { type: 'device', deviceId }, action },
       });
       assert.equal(response.statusCode, 202);
-      const result = response.json() as { commandId: string; target: { type: string; deviceId: string }; status: string; results: Array<{ deviceId: string; status: string }> };
-      assert.match(result.commandId, /^[0-9a-f-]{36}$/i);
-      assert.equal(result.target.type, 'device');
-      assert.equal(result.target.deviceId, deviceId);
-      assert.equal(result.status, 'requested');
-      assert.deepEqual(result.results, [{ deviceId, status: 'requested' }]);
-      accepted.push({ commandId: result.commandId, status: result.status });
+      const responseBody = response.json() as { commandId: string; result: { commandId: string; target: { type: string; deviceId: string }; status: string; results: Array<{ deviceId: string; status: string }> } };
+      assert.match(responseBody.commandId, /^[0-9a-f-]{36}$/i);
+      assert.equal(responseBody.result.commandId, responseBody.commandId);
+      assert.equal(responseBody.result.target.type, 'device');
+      assert.equal(responseBody.result.target.deviceId, deviceId);
+      assert.equal(responseBody.result.status, 'requested');
+      assert.deepEqual(responseBody.result.results, [{ deviceId, status: 'requested' }]);
+      accepted.push({ commandId: responseBody.commandId, status: responseBody.result.status });
       assert.doesNotMatch(response.body, /private driver detail|synthetic-device-1|localKey|host|rawPayload/i);
     }
 
@@ -174,8 +178,29 @@ test('returns valid unavailable outcomes with HTTP 202 for registered devices', 
       payload: { target: { type: 'device', deviceId }, action: { type: 'power', value: false } },
     });
     assert.equal(response.statusCode, 202);
-    assert.equal(response.json().status, 'unavailable');
-    assert.deepEqual(response.json().results, [{ deviceId, status: 'unavailable' }]);
+    assert.equal(response.json().result.status, 'unavailable');
+    assert.deepEqual(response.json().result.results, [{ deviceId, status: 'unavailable' }]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('returns a stable capacity error without accepting a command when runtime is full', async () => {
+  const context = await createApiContext();
+  try {
+    const device = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const deviceId = device.json().id as string;
+    context.devices.setCommandCapacityAvailable(false);
+    const response = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'device', deviceId }, action: { type: 'power', value: false } },
+    });
+    assert.equal(response.statusCode, 503);
+    assert.deepEqual(response.json(), { error: { code: 'command_capacity', message: 'Local command processing is at capacity' } });
+    assert.equal(context.devices.commandResults().length, 0);
   } finally {
     await context.close();
   }

@@ -33,7 +33,7 @@ export interface DeviceRegistrationSeed {
 export interface DeviceApiService {
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[];
   readonly stateRevision?: number;
-  submitCommand?(commandId: string, deviceId: string, action: LightingCommand): CommandResult;
+  submitCommand?(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined;
   commandResults?(): readonly CommandResult[];
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
@@ -60,6 +60,11 @@ interface NormalizedStateResponse {
   readonly favorites: readonly string[];
   readonly preferences: Preferences;
   readonly commands: readonly CommandResult[];
+}
+
+interface NormalizedCommandAcceptance {
+  readonly commandId: string;
+  readonly result: CommandResult;
 }
 
 const displayNames: Readonly<Record<DeviceAlias, string>> = {
@@ -284,11 +289,15 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     const commandId = randomUUID();
     try {
       const rawResult = services.devices.submitCommand(commandId, registration.publicId, body.action);
+      if (rawResult === undefined) {
+        throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
+      }
       const result = normalizeCommandResult(rawResult, [registration], registration.publicId);
       if (!result || result.commandId !== commandId) {
         throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
       }
-      return reply.code(202).send(result);
+      const accepted: NormalizedCommandAcceptance = { commandId, result };
+      return reply.code(202).send(accepted);
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');

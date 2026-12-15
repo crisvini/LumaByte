@@ -115,7 +115,7 @@ async function createContext(options: {
 }
 
 interface CommandApi {
-  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult;
+  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined;
   commandResults(): readonly CommandResult[];
 }
 
@@ -226,6 +226,7 @@ test('executes supported actions only on DPs 20–24 and restores confirmed mode
     const api = commandApi(context.runtime);
     const issue = async (id: string, action: LightingCommand): Promise<CommandResult> => {
       const initial = api.submitCommand(id, registration.publicId, action);
+      assert.ok(initial);
       assert.equal(initial.commandId, id);
       assert.equal(initial.status, 'requested');
       assert.deepEqual(initial.results[0], { deviceId: registration.publicId, status: 'requested' });
@@ -325,6 +326,7 @@ test('reads after a timed-out write before retrying and confirms an already appl
       client.emit(points);
     };
     const initial = commandApi(context.runtime).submitCommand('timeout-command', registration.publicId, { type: 'power', value: false });
+    assert.ok(initial);
     assert.equal(initial.status, 'requested');
     await waitForCommand(context.runtime, 'timeout-command', 'confirmed');
     assert.deepEqual(client.operations.slice(-4), ['write', 'read', 'write', 'read']);
@@ -360,6 +362,7 @@ test('does not treat ACK as confirmation and recognizes a matching external devi
     client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
     client.writeBehavior = async () => undefined;
     const initial = commandApi(context.runtime).submitCommand('pending-command', registration.publicId, { type: 'power', value: false });
+    assert.ok(initial);
     assert.equal(initial.status, 'requested');
     await waitForCommand(context.runtime, 'pending-command', 'pending');
     assert.equal(context.runtime.listDevices([registration])[0]?.state?.power, true);
@@ -367,6 +370,81 @@ test('does not treat ACK as confirmation and recognizes a matching external devi
     client.emit({ '20': false });
     assert.equal((await waitForCommand(context.runtime, 'pending-command', 'confirmed')).status, 'confirmed');
     assert.equal(context.runtime.listDevices([registration])[0]?.state?.power, false);
+  } finally {
+    await context.close();
+  }
+});
+
+test('does not confirm from a cached Data Point omitted by a partial event', async () => {
+  const context = await createContext({ commandConfirmationTimeoutMs: 1_000, commandIntervalMs: 0 });
+  let releaseWrite: (() => void) | undefined;
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 500, '23': 650 });
+    client.writeBehavior = () => new Promise<void>(resolve => { releaseWrite = resolve; });
+
+    commandApi(context.runtime).submitCommand('same-value-brightness', registration.publicId, { type: 'brightness', percent: 50 });
+    await waitForCommand(context.runtime, 'same-value-brightness', 'pending');
+    client.emit({ '20': false });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(commandApi(context.runtime).commandResults().find(item => item.commandId === 'same-value-brightness')?.status, 'pending');
+
+    client.emit({ '22': 500 });
+    assert.equal((await waitForCommand(context.runtime, 'same-value-brightness', 'confirmed')).status, 'confirmed');
+    releaseWrite?.();
+  } finally {
+    releaseWrite?.();
+    await context.close();
+  }
+});
+
+test('keeps event confirmation when the write promise later rejects', async () => {
+  const context = await createContext({ commandIntervalMs: 0 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async points => {
+      client.emit(points);
+      throw new Error('late transport error');
+    };
+
+    commandApi(context.runtime).submitCommand('event-before-write-error', registration.publicId, { type: 'power', value: false });
+    assert.equal((await waitForCommand(context.runtime, 'event-before-write-error', 'confirmed')).status, 'confirmed');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(commandApi(context.runtime).commandResults().find(item => item.commandId === 'event-before-write-error')?.status, 'confirmed');
+  } finally {
+    await context.close();
+  }
+});
+
+test('waits for a pending mode change before dispatching dependent brightness', async () => {
+  const context = await createContext({ commandIntervalMs: 0, commandConfirmationTimeoutMs: 1_000 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    const originalColor = encodeColor({ hue: 120, saturation: 1000, value: 370 });
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650, '24': originalColor });
+    let firstWrite = true;
+    client.writeBehavior = async points => {
+      if (firstWrite) { firstWrite = false; return; }
+      client.emit(points);
+    };
+    const api = commandApi(context.runtime);
+    api.submitCommand('delayed-mode', registration.publicId, { type: 'mode', value: 'colour' });
+    api.submitCommand('dependent-brightness', registration.publicId, { type: 'brightness', percent: 75 });
+
+    await waitForCommand(context.runtime, 'delayed-mode', 'pending');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(client.writes.length, 1);
+    client.emit({ '21': 'colour', '24': originalColor });
+    await waitForCommand(context.runtime, 'delayed-mode', 'confirmed');
+    await waitForCommand(context.runtime, 'dependent-brightness', 'confirmed');
+    assert.deepEqual(client.writes, [
+      { '21': 'colour', '24': originalColor },
+      { '24': encodeColor({ hue: 120, saturation: 1000, value: 750 }) },
+    ]);
   } finally {
     await context.close();
   }
@@ -380,6 +458,7 @@ test('returns unavailable immediately and does not replay a command after reconn
     client.connected = false;
     await new Promise(resolve => setTimeout(resolve, 25));
     const result = commandApi(context.runtime).submitCommand('offline-command', registration.publicId, { type: 'power', value: false });
+    assert.ok(result);
     assert.equal(result.status, 'unavailable');
     assert.equal(result.results[0]?.status, 'unavailable');
 
@@ -401,7 +480,65 @@ test('advances the public state revision when a command result is added without 
     const before = context.runtime.stateRevision;
     client.connected = false;
     const result = commandApi(context.runtime).submitCommand('unavailable-revision', registration.publicId, { type: 'power', value: false });
+    assert.ok(result);
     assert.equal(result.status, 'unavailable');
+    assert.equal(context.runtime.stateRevision, before + 1);
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps the public command result history bounded', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.connected = false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const api = commandApi(context.runtime);
+    for (let index = 0; index < 105; index += 1) {
+      const result = api.submitCommand(`offline-${index}`, registration.publicId, { type: 'power', value: false });
+      assert.equal(result?.status, 'unavailable');
+    }
+    const results = api.commandResults();
+    assert.equal(results.length, 100);
+    assert.equal(results[0]?.commandId, 'offline-5');
+    assert.equal(results.at(-1)?.commandId, 'offline-104');
+  } finally {
+    await context.close();
+  }
+});
+
+test('rejects new commands when all bounded result slots are occupied by outstanding work', async () => {
+  const context = await createContext({ commandIntervalMs: 0 });
+  let releaseWrite: (() => void) | undefined;
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async () => await new Promise<void>(resolve => { releaseWrite = resolve; });
+    const api = commandApi(context.runtime);
+    for (let index = 0; index < 100; index += 1) {
+      assert.ok(api.submitCommand(`outstanding-${index}`, registration.publicId, { type: 'power', value: false }));
+    }
+    assert.equal(api.commandResults().length, 100);
+    assert.equal(api.submitCommand('over-capacity', registration.publicId, { type: 'power', value: true }), undefined);
+    assert.equal(api.commandResults().length, 100);
+  } finally {
+    await context.close();
+    releaseWrite?.();
+  }
+});
+
+test('advances the public state revision when only last-seen changes', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '21': 'white', '22': 400 });
+    const before = context.runtime.stateRevision;
+    await new Promise(resolve => setTimeout(resolve, 2));
+    client.emit({ '22': 400 });
     assert.equal(context.runtime.stateRevision, before + 1);
   } finally {
     await context.close();
@@ -416,6 +553,7 @@ test('reports unsupported and failed operations without exposing driver details'
     client.emit({ '20': true, '21': 'scene', '22': 400, '23': 650 });
     const api = commandApi(context.runtime);
     const unsupported = api.submitCommand('unsupported-command', registration.publicId, { type: 'brightness', percent: 50 });
+    assert.ok(unsupported);
     assert.equal(unsupported.status, 'requested');
     assert.equal((await waitForCommand(context.runtime, 'unsupported-command', 'unsupported')).status, 'unsupported');
     assert.equal(client.writes.length, 0);
