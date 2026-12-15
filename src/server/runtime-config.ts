@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 export type RuntimeMode = 'development' | 'production';
 
@@ -14,7 +14,7 @@ export function loadServerConfiguration(
   environment: NodeJS.ProcessEnv = process.env,
   localAppData: string | undefined = environment.LOCALAPPDATA,
 ): ServerConfiguration {
-  const modeValue = environment.LUMABYTE_MODE ?? 'development';
+  const modeValue = environment.LUMABYTE_MODE ?? 'production';
   if (modeValue !== 'development' && modeValue !== 'production') {
     throw new Error('LUMABYTE_MODE must be development or production');
   }
@@ -29,14 +29,15 @@ export function loadServerConfiguration(
     throw new Error('LUMABYTE_PORT must be an integer between 1 and 65535');
   }
 
-  const appDataRoot = localAppData ?? join(homedir(), 'AppData', 'Local');
-  const configuredDirectory = environment.LUMABYTE_DATA_DIRECTORY;
-  if (configuredDirectory?.toLowerCase().includes('%localappdata%') && !localAppData) {
-    throw new Error('LOCALAPPDATA is required when LUMABYTE_DATA_DIRECTORY uses its placeholder');
+  if (environment.LUMABYTE_DATA_DIRECTORY !== undefined) {
+    throw new Error('LUMABYTE_DATA_DIRECTORY is not supported; data storage is fixed under Local AppData');
   }
-  const dataDirectory = configuredDirectory
-    ? configuredDirectory.replace(/%LOCALAPPDATA%/gi, appDataRoot)
-    : join(appDataRoot, 'LumaByte', modeValue);
+
+  const appDataRoot = localAppData || join(homedir(), 'AppData', 'Local');
+  if (!isAbsolute(appDataRoot)) {
+    throw new Error('LOCALAPPDATA must be an absolute path');
+  }
+  const dataDirectory = join(appDataRoot, 'LumaByte', modeValue);
 
   return { mode: modeValue, host, port, dataDirectory };
 }

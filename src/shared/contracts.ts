@@ -16,16 +16,16 @@ export interface DeviceCapabilities {
     readonly temperature: NumericRange & { readonly unit: 'relative' };
   };
   readonly color: {
-    readonly hue: NumericRange;
-    readonly saturation: NumericRange;
-    readonly value: NumericRange;
+    readonly red: NumericRange;
+    readonly green: NumericRange;
+    readonly blue: NumericRange;
   };
 }
 
-export interface HsvColor {
-  readonly hue: number;
-  readonly saturation: number;
-  readonly value: number;
+export interface RgbColor {
+  readonly red: number;
+  readonly green: number;
+  readonly blue: number;
 }
 
 export type LightingState =
@@ -38,7 +38,7 @@ export type LightingState =
   | {
       readonly power: boolean;
       readonly mode: 'colour';
-      readonly color: HsvColor;
+      readonly color: RgbColor;
     };
 
 export interface Device {
@@ -72,7 +72,7 @@ export type CommandTarget =
   | { readonly type: 'selection'; readonly deviceIds: readonly string[] }
   | { readonly type: 'all' };
 
-export type CommandMemberStatus = 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'failed';
+export type CommandMemberStatus = 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'superseded' | 'failed';
 
 export interface CommandMemberResult {
   readonly deviceId: string;

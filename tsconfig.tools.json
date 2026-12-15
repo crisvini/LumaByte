@@ -9,6 +9,6 @@
     "checkJs": true,
     "noEmit": true
   },
-  "include": ["eslint.config.js", "playwright.config.ts", "tests/e2e/**/*.ts", "scripts/dev.mjs"],
+  "include": ["eslint.config.js", "playwright.config.ts", "vite.config.ts", "vitest.config.ts", "tests/e2e/**/*.ts", "scripts/dev.mjs", "scripts/run-server.mjs"],
   "exclude": ["node_modules", "dist"]
 }

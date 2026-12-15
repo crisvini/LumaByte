@@ -17,7 +17,7 @@ export function App() {
             </Paragraph>
           </header>
 
-          <Card className="foundation-card" bordered>
+          <Card className="foundation-card" variant="outlined">
             <div className="foundation-status">
               <span className="foundation-icon" aria-hidden="true">
                 <BulbOutlined />

@@ -9,7 +9,7 @@ export const themeConfig = {
     colorBgContainer: '#121316',
     colorText: '#FAFAFA',
     colorTextSecondary: '#A1A1AA',
-    colorTextDisabled: '#71717A',
+    colorTextDisabled: '#A1A1AA',
     colorBorder: '#303238',
     controlOutline: '#8E929E',
     colorSuccess: '#30D158',

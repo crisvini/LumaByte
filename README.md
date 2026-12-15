@@ -20,7 +20,7 @@ npm --version
 npm ci
 ```
 
-Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Development and production data use separate Local AppData directories. Device identities and DPAPI blobs remain outside the repository.
+Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Their mode launchers explicitly select development or production; the data directories are fixed separately under `%LOCALAPPDATA%\LumaByte`. Device identities and DPAPI blobs remain outside the repository.
 
 ## Commands
 

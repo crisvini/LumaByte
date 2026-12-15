@@ -10,7 +10,8 @@ const jobs = [
   },
   {
     name: 'Fastify development server',
-    args: ['--env-file-if-exists=.env.development', '--watch', 'dist/src/server/index.js'],
+    args: ['--env-file-if-exists=.env.development', 'dist/src/server/index.js'],
+    env: { LUMABYTE_MODE: 'development' },
   },
   {
     name: 'Vite development server',
@@ -35,6 +36,7 @@ for (const job of jobs) {
     cwd: projectRoot,
     stdio: 'inherit',
     windowsHide: true,
+    env: { ...process.env, ...job.env },
   });
   children.push(child);
   child.once('error', (error) => {

@@ -1,15 +1,20 @@
 import { expect, test } from 'vitest';
-import type { CommandResult, CommandTarget, Device, Group, Preset } from '../../src/shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, Group, Preset } from '../../src/shared/contracts.js';
 import { verifiedLampCapabilities } from '../../src/shared/capabilities.js';
 
 test('exposes only physically proven lamp capabilities', () => {
   for (const alias of ['bulb-1', 'bulb-2'] as const) {
-    expect(verifiedLampCapabilities[alias]).toMatchObject({
+    expect(verifiedLampCapabilities[alias]).toEqual({
       power: true,
       modes: ['white', 'colour'],
       white: {
         brightness: { minimum: 10, maximum: 1000, step: 1 },
         temperature: { minimum: 0, maximum: 1000, step: 1, unit: 'relative' },
+      },
+      color: {
+        red: { minimum: 0, maximum: 255, step: 1 },
+        green: { minimum: 0, maximum: 255, step: 1 },
+        blue: { minimum: 0, maximum: 255, step: 1 },
       },
     });
   }
@@ -22,14 +27,14 @@ test('keeps device, group, preset, and command data strongly typed', () => {
     model: 'LED BULB W5K',
     availability: 'online',
     capabilities: verifiedLampCapabilities['bulb-1'],
-    state: { power: true, mode: 'colour', color: { hue: 225, saturation: 1000, value: 400 } },
+    state: { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 } },
   } satisfies Device;
   const group = { id: 'group-1', name: 'Living room', deviceIds: [device.id] } satisfies Group;
   const preset = {
     id: 'preset-1',
     name: 'Blue',
     category: 'favorite',
-    state: { power: true, mode: 'colour', color: { hue: 225, saturation: 1000, value: 400 } },
+    state: { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 } },
   } satisfies Preset;
   const target = { type: 'group', groupId: group.id } satisfies CommandTarget;
   const result = {
@@ -38,10 +43,12 @@ test('keeps device, group, preset, and command data strongly typed', () => {
     status: 'confirmed',
     results: [{ deviceId: device.id, status: 'confirmed' }],
   } satisfies CommandResult;
+  const superseded: CommandMemberStatus = 'superseded';
 
-  expect([device.state, preset.state, result.results[0]?.status]).toEqual([
-    { power: true, mode: 'colour', color: { hue: 225, saturation: 1000, value: 400 } },
-    { power: true, mode: 'colour', color: { hue: 225, saturation: 1000, value: 400 } },
+  expect([device.state, preset.state, result.results[0]?.status, superseded]).toEqual([
+    { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 } },
+    { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 } },
     'confirmed',
+    'superseded',
   ]);
 });

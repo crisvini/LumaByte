@@ -10,9 +10,9 @@ const provenCapabilities = {
     temperature: { minimum: 0, maximum: 1000, step: 1, unit: 'relative' },
   },
   color: {
-    hue: { minimum: 0, maximum: 360, step: 1 },
-    saturation: { minimum: 0, maximum: 1000, step: 1 },
-    value: { minimum: 0, maximum: 1000, step: 1 },
+    red: { minimum: 0, maximum: 255, step: 1 },
+    green: { minimum: 0, maximum: 255, step: 1 },
+    blue: { minimum: 0, maximum: 255, step: 1 },
   },
 } as const satisfies DeviceCapabilities;
 
