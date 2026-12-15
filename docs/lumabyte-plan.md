@@ -200,3 +200,7 @@ Distribuir a influência artística em cerca de **50% Liquid Glass** para profun
 - **Futuro.** Avaliar cenas, efeitos nativos, agendamentos, sincronização musical, Spotify, Ambilight, assistentes virtuais, outros fabricantes, backup e exportação e instalação como PWA. Adiar dependências até existir um caso de uso. Automações locais futuras só funcionam quando o PC estiver ativo.
 
 **Próximo marco** · Preparar a CLI e o importador mascarado, descobrir os IPs privados e o protocolo e documentar a primeira leitura LAN autenticada. A interface começa após a aprovação física descrita neste plano.
+
+### Progresso de execução — 15 de dezembro de 2026
+
+O registro técnico em [phase-0-1-progress.md](phase-0-1-progress.md) contém a preparação do Node portátil, o teste DPAPI com chave fictícia e os bloqueios reais da PoC. As Fases 0 e 1 continuam abertas: faltam identidade local completa, firmware e mapa do portal, importação das chaves reais, descoberta segura, leituras autenticadas e validação física e offline. Nenhuma passagem para a Fase 2 foi concedida.
