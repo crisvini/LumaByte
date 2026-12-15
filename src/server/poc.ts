@@ -3,12 +3,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLocalTuyaClient } from '@open-tuya/local';
 import { discoverOnInterface } from './discovery.js';
+import { prepareValidation } from './validation.js';
 import { spawn } from 'node:child_process';
 import { isPrivateOnSubnet } from './network.js';
 
 type Alias = 'bulb-1' | 'bulb-2';
 type Version = '3.1' | '3.2' | '3.3' | '3.4' | '3.5';
-type Device = { id: string; productKey?: string; host?: string; version?: Version };
+type Device = { id: string; cloudProductId?: string; lanProductKey?: string; host?: string; version?: Version };
 type Config = { localAddress: string; netmask: string; devices: Record<Alias, Device> };
 const configPath = join(process.env.LOCALAPPDATA ?? '', 'LumaByte', 'poc-devices.json');
 async function loadConfig(): Promise<Config> {
@@ -29,13 +30,14 @@ function keyFor(alias: Alias): Promise<Buffer> {
 async function main(): Promise<void> {
   const command = process.argv[2];
   if (!['discover','inspect','validate'].includes(command ?? '')) throw new Error('Usage: discover | inspect --device bulb-1|bulb-2 | validate --device bulb-1|bulb-2 | validate --both');
-  if (command === 'validate') throw new Error('Physical validation is not yet implemented; no commands were sent.');
   const c = await loadConfig();
   if (command === 'discover') {
     const found = await discoverOnInterface(c.localAddress, c.netmask, c.devices);
     for (const alias of ['bulb-1','bulb-2'] as const) {
       const device = found.accepted.get(alias);
       const mismatch = found.mismatches.get(alias);
+      const unverified = found.unverified.get(alias);
+      if (!device && unverified) { console.log(`${alias}: candidate IP ${unverified.host}; protocol ${unverified.version}; LAN product key unverified; not saved automatically`); continue; }
       if (!device && mismatch) { console.log(`${alias}: candidate IP ${mismatch.host}; protocol ${mismatch.version}; product identifier mismatch; not saved automatically`); continue; }
       if (!device) { console.log(`${alias}: no matching authorized announcement`); continue; }
       c.devices[alias].host = device.host;
@@ -49,20 +51,33 @@ async function main(): Promise<void> {
     }
     return;
   }
-  const alias = process.argv[3] === '--device' ? process.argv[4] : undefined;
-  if (alias !== 'bulb-1' && alias !== 'bulb-2') throw new Error('Specify --device bulb-1 or bulb-2');
-  const d = c.devices[alias];
-  if (!d.host || !isPrivateOnSubnet(d.host, c.localAddress, c.netmask) || !d.version || !['3.1','3.2','3.3','3.4','3.5'].includes(d.version)) throw new Error('Configure a verified private IP and candidate protocol for this device');
-  const key = await keyFor(alias);
-  let client: ReturnType<typeof createLocalTuyaClient> | undefined;
-  try {
-    client = createLocalTuyaClient({ deviceId: d.id, host: d.host, version: d.version, localKey: key.toString('ascii') });
-    key.fill(0);
-    for (let i = 0; i < 150 && !client.connected; i++) await delay(100);
-    if (!client.connected) throw new Error('Connection did not become ready');
-    const points = await client.readDataPoints();
-    console.log(`${alias}: LAN read succeeded; protocol ${d.version}${d.version === '3.1' ? ' (read alone does not prove the key)' : ''}`);
-    console.log(JSON.stringify(points, null, 2));
-  } finally { key.fill(0); await client?.close(); }
+  const selected = process.argv[3] === '--device' ? process.argv[4] : undefined;
+  const aliases: Alias[] = command === 'validate' && process.argv[3] === '--both' && process.argv.length === 4 ? ['bulb-1','bulb-2'] : selected === 'bulb-1' || selected === 'bulb-2' ? [selected] : [];
+  if (!aliases.length || (selected && process.argv.length !== 5)) throw new Error('Specify --device bulb-1 or bulb-2, or validate --both');
+  let failed = false;
+  for (const alias of aliases) {
+    const d = c.devices[alias];
+    if (!d.host || !isPrivateOnSubnet(d.host, c.localAddress, c.netmask) || !d.version || !['3.1','3.2','3.3','3.4','3.5'].includes(d.version)) { console.error(`${alias}: verified private IP and candidate protocol required`); failed = true; continue; }
+    let key: Buffer | undefined;
+    let client: ReturnType<typeof createLocalTuyaClient> | undefined;
+    try {
+      key = await keyFor(alias);
+      client = createLocalTuyaClient({ deviceId: d.id, host: d.host, version: d.version, localKey: key.toString('ascii') });
+      key.fill(0);
+      for (let i = 0; i < 150 && !client.connected; i++) await delay(100);
+      if (!client.connected) throw new Error('Connection did not become ready');
+      const points = await client.readDataPoints();
+      if (command === 'inspect') {
+        console.log(`${alias}: LAN read succeeded; protocol ${d.version}${d.version === '3.1' ? ' (read alone does not prove the key)' : ''}`);
+        console.log(JSON.stringify(points, null, 2));
+      } else {
+        const prepared = prepareValidation(alias, points);
+        console.log(`${alias}: snapshot is suitable for preparing ${prepared.stages.join(', ')}; no physical validation performed.`);
+        console.log(`${alias}: writes blocked: product association is unresolved and physical test execution is not implemented.`);
+      }
+    } catch { console.error(`${alias}: read or preparation failed; no physical validation performed.`); failed = true; }
+    finally { key?.fill(0); await client?.close(); }
+  }
+  if (failed || command === 'validate') process.exitCode = 1;
 }
 main().catch((error: unknown) => { const safe = error instanceof Error && /^(Usage:|Physical validation|Invalid local configuration|Discovery blocked:|Specify --device|Configure a verified|Credential unavailable|Credential helper|Connection did not become ready)/.test(error.message) ? error.message : 'PoC failed. Check local configuration, network and credentials.'; console.error(safe); process.exitCode = 1; });
