@@ -10,6 +10,7 @@ const provenCapabilities = {
     temperature: { minimum: 0, maximum: 1000, step: 1, unit: 'relative' },
   },
   color: {
+    brightness: { minimum: 0, maximum: 1000, step: 1 },
     red: { minimum: 0, maximum: 255, step: 1 },
     green: { minimum: 0, maximum: 255, step: 1 },
     blue: { minimum: 0, maximum: 255, step: 1 },

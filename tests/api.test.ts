@@ -160,7 +160,7 @@ test('creates, updates, and removes groups, presets, and favorite preferences', 
     const presetId = (presetCreate.json() as { id: string }).id;
     const presetPatch = await context.server.inject({
       method: 'PATCH', url: `/api/v1/presets/${presetId}`, headers: mutationHeaders,
-      payload: { name: 'Red', category: 'favorite', state: { power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 } } },
+      payload: { name: 'Red', category: 'favorite', state: { power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 1000 } },
     });
     assert.equal(presetPatch.statusCode, 200);
     assert.equal(presetPatch.json().category, 'favorite');

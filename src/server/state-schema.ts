@@ -1,8 +1,9 @@
 import { isIPv4 } from 'node:net';
-import type { Group, LightingState, Preferences, Preset } from '../shared/contracts.js';
+import type { Group, LightingState, Preferences, Preset, RgbColor } from '../shared/contracts.js';
 import type { DeviceAlias } from '../shared/capabilities.js';
 import type { RuntimeMode } from './runtime-config.js';
 import { isPrivateOnSubnet } from './network.js';
+import { hsvToRgb, rgbToHsv } from './state-adapter.js';
 
 export interface ServerSettings {
   readonly mode: RuntimeMode;
@@ -81,12 +82,27 @@ export function isValidLightingState(value: unknown): value is LightingState {
   const state = object(value);
   if (!state || !exactKeys(state, state.mode === 'white'
     ? ['power', 'mode', 'brightness', 'temperature']
-    : ['power', 'mode', 'color']) || typeof state.power !== 'boolean') return false;
+    : state.mode === 'colour' ? ['power', 'mode', 'color', 'brightness'] : []) || typeof state.power !== 'boolean') return false;
   if (state.mode === 'white') {
     return Number.isInteger(state.brightness) && Number(state.brightness) >= 10 && Number(state.brightness) <= 1000 &&
       Number.isInteger(state.temperature) && Number(state.temperature) >= 0 && Number(state.temperature) <= 1000;
   }
-  return state.mode === 'colour' && validColor(state.color);
+  return state.mode === 'colour' && exactKeys(state, ['power', 'mode', 'color', 'brightness']) && validColor(state.color) &&
+    Number.isInteger(state.brightness) && Number(state.brightness) >= 0 && Number(state.brightness) <= 1000;
+}
+
+function parseStoredLightingState(value: unknown): LightingState | undefined {
+  if (isValidLightingState(value)) return value;
+  const state = object(value);
+  if (!state || !exactKeys(state, ['power', 'mode', 'color']) || typeof state.power !== 'boolean' ||
+      state.mode !== 'colour' || !validColor(state.color)) return undefined;
+  const hsv = rgbToHsv(state.color as RgbColor);
+  return {
+    power: state.power,
+    mode: 'colour',
+    color: hsvToRgb(hsv.hue, hsv.saturation, 1000),
+    brightness: hsv.value,
+  };
 }
 
 function validNetwork(value: unknown): value is AuthorizedNetwork {
@@ -141,8 +157,9 @@ function parseGroup(value: unknown): Group | undefined {
 function parsePreset(value: unknown): Preset | undefined {
   const preset = object(value);
   if (!preset || !exactKeys(preset, ['id', 'name', 'category', 'state']) || typeof preset.id !== 'string' || !uuidPattern.test(preset.id) ||
-      !validName(preset.name) || (preset.category !== 'preset' && preset.category !== 'favorite') || !isValidLightingState(preset.state)) return undefined;
-  return { id: preset.id, name: preset.name, category: preset.category, state: preset.state };
+      !validName(preset.name) || (preset.category !== 'preset' && preset.category !== 'favorite')) return undefined;
+  const state = parseStoredLightingState(preset.state);
+  return state ? { id: preset.id, name: preset.name, category: preset.category, state } : undefined;
 }
 
 export function createEmptySnapshot(server: ServerSettings): AppSnapshot {

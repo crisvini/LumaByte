@@ -16,6 +16,7 @@ export interface DeviceCapabilities {
     readonly temperature: NumericRange & { readonly unit: 'relative' };
   };
   readonly color: {
+    readonly brightness: NumericRange;
     readonly red: NumericRange;
     readonly green: NumericRange;
     readonly blue: NumericRange;
@@ -39,7 +40,15 @@ export type LightingState =
       readonly power: boolean;
       readonly mode: 'colour';
       readonly color: RgbColor;
+      readonly brightness: number;
     };
+
+export type LightingCommand =
+  | { readonly type: 'power'; readonly value: boolean }
+  | { readonly type: 'color'; readonly color: RgbColor }
+  | { readonly type: 'brightness'; readonly percent: number }
+  | { readonly type: 'mode'; readonly value: LightingMode }
+  | { readonly type: 'temperature'; readonly value: number };
 
 export interface Device {
   readonly id: string;
@@ -76,7 +85,7 @@ export type CommandTarget =
   | { readonly type: 'selection'; readonly deviceIds: readonly string[] }
   | { readonly type: 'all' };
 
-export type CommandMemberStatus = 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'superseded' | 'failed';
+export type CommandMemberStatus = 'requested' | 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'superseded' | 'failed';
 
 export interface CommandMemberResult {
   readonly deviceId: string;
@@ -87,6 +96,6 @@ export interface CommandMemberResult {
 export interface CommandResult {
   readonly commandId: string;
   readonly target: CommandTarget;
-  readonly status: 'pending' | 'confirmed' | 'partial' | 'failed';
+  readonly status: CommandMemberStatus | 'partial';
   readonly results: readonly CommandMemberResult[];
 }

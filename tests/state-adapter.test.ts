@@ -17,7 +17,8 @@ test('converts the HSV wire value to canonical RGB and preserves its brightness'
   assert.deepEqual(normalizeDataPoints('bulb-2', points), {
     power: true,
     mode: 'colour',
-    color: { red: 128, green: 0, blue: 0 },
+    color: { red: 255, green: 0, blue: 0 },
+    brightness: 500,
   });
 });
 

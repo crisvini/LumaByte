@@ -43,11 +43,11 @@
 - Produces `parseLightingCommand(value): LightingCommand | undefined` and RGB/HEX/HSV conversion helpers in the existing state adapter.
 - Color state contains normalized full-value RGB plus independent native brightness; white state retains DP22 brightness and relative DP23 temperature.
 
-- [ ] Write Vitest cases for valid/invalid command discriminants, exact key/range checks, RGB↔HSV, HEX↔RGB, brightness mapping endpoints/rounding, and independent color brightness.
-- [ ] Run `npm run test:web` and confirm the new expectations fail for missing types/helpers and parser.
-- [ ] Implement the shared types, strict parser, profile capability shape, and pure color/brightness conversion functions.
-- [ ] Run `npm run test:web`, `npm run typecheck`, and `npm run lint`.
-- [ ] Commit as `feat: define individual lighting command contracts`.
+- [x] Write Vitest cases for valid/invalid command discriminants, exact key/range checks, RGB↔HSV, HEX↔RGB, brightness mapping endpoints/rounding, and independent color brightness.
+- [x] Run `npm run test:web` and confirm the new expectations fail for missing types/helpers and parser.
+- [x] Implement the shared types, strict parser, profile capability shape, and pure color/brightness conversion functions.
+- [x] Run `npm run test:web`, `npm run typecheck`, and `npm run lint`.
+- [x] Commit as `feat: define individual lighting command contracts`.
 
 ### Task 2: Partial Data Point reconciliation and revisions
 

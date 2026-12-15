@@ -1,4 +1,5 @@
 import type { DeviceAlias } from '../shared/capabilities.js';
+import type { LightingCommand, RgbColor } from '../shared/contracts.js';
 import type { DeviceIdentity, TuyaProtocolVersion } from './state-schema.js';
 import { isValidLightingState } from './state-schema.js';
 
@@ -77,6 +78,43 @@ function validId(value: unknown): value is string {
 
 function validIdList(value: unknown): value is string[] {
   return stringArray(value) && value.every(validId) && new Set(value).size === value.length;
+}
+
+function validRgbColor(value: unknown): value is RgbColor {
+  const color = record(value);
+  return Boolean(color && exactKeys(color, ['red', 'green', 'blue']) &&
+    ['red', 'green', 'blue'].every(channel => Number.isInteger(color[channel]) && Number(color[channel]) >= 0 && Number(color[channel]) <= 255));
+}
+
+export function parseLightingCommand(value: unknown): LightingCommand | undefined {
+  const command = record(value);
+  if (!command || typeof command.type !== 'string') return undefined;
+  if (command.type === 'power') {
+    return exactKeys(command, ['type', 'value']) && typeof command.value === 'boolean'
+      ? { type: 'power', value: command.value }
+      : undefined;
+  }
+  if (command.type === 'color') {
+    return exactKeys(command, ['type', 'color']) && validRgbColor(command.color)
+      ? { type: 'color', color: command.color }
+      : undefined;
+  }
+  if (command.type === 'brightness') {
+    return exactKeys(command, ['type', 'percent']) && Number.isInteger(command.percent) && Number(command.percent) >= 1 && Number(command.percent) <= 100
+      ? { type: 'brightness', percent: Number(command.percent) }
+      : undefined;
+  }
+  if (command.type === 'mode') {
+    return exactKeys(command, ['type', 'value']) && (command.value === 'white' || command.value === 'colour')
+      ? { type: 'mode', value: command.value }
+      : undefined;
+  }
+  if (command.type === 'temperature') {
+    return exactKeys(command, ['type', 'value']) && Number.isInteger(command.value) && Number(command.value) >= 0 && Number(command.value) <= 1000
+      ? { type: 'temperature', value: Number(command.value) }
+      : undefined;
+  }
+  return undefined;
 }
 
 function validCandidateId(value: unknown): value is string {
