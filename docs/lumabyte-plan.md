@@ -208,3 +208,7 @@ O registro técnico em [phase-0-1-progress.md](phase-0-1-progress.md) contém a 
 ### Atualização LAN — 15 de dezembro de 2026
 
 As duas credenciais DPAPI foram verificadas sem exposição. Ambas as unidades foram observadas e responderam a leituras LAN: `bulb-1` em protocolo anunciado 3.5 e `bulb-2` em 3.3. Os identificadores de produto anunciados divergem dos informados no portal e permanecem sob investigação. O [relatório técnico](phase-0-1-progress.md) distingue DPs observados de hipóteses e descreve a sequência física ainda não executada. Permanecem pendentes os modelos, firmware, confirmações físicas e teste sem internet; os critérios de passagem não foram cumpridos.
+
+### Modelos oficiais — atualização de 15 de dezembro de 2026
+
+Os modelos oficiais fornecidos pelo proprietário foram registrados e comparados com as leituras no [relatório técnico](phase-0-1-progress.md). Os identificadores de produto da nuvem e dos anúncios LAN agora são tratados como campos distintos; a razão da divergência nestas unidades continua desconhecida. O DP 24 observado corresponde ao formato HSV descrito pela Tuya; a direção física do DP 23 ainda depende de observação. `validate` prepara uma leitura sem escrita, mas a execução e restauração físicas ainda não estão implementadas. Fases 0 e 1 permanecem abertas.

@@ -1,4 +1,4 @@
-﻿# Phase 0 and 1 execution record
+# Phase 0 and 1 execution record
 
 Updated: 2026-12-15. No physical capability or offline operation has yet been demonstrated.
 
@@ -20,11 +20,11 @@ Both candidates were read locally with their respective DPAPI credentials on 202
 | `bulb-1` LED BULB W5K | `192.168.68.69` | 3.5 | Session negotiation and LAN DP read succeeded; product identifier mismatch | Unknown |
 | `bulb-2` Luminaria A60 | `192.168.68.66` | 3.3 | LAN DP read succeeded; product identifier mismatch | Unknown |
 
-For `bulb-2`, the advertised product key is `keyj979nf3q3theh`, different from the owner-supplied cloud Product ID. No assumption is made that the two fields must always be identical or that this mismatch is harmless. The cloud model and firmware remain to be checked.
+For `bulb-2`, the advertised product key is `keyj979nf3q3theh`, different from the owner-supplied cloud Product ID. No assumption is made that the two fields must always be identical or that this mismatch is harmless. The owner subsequently supplied the official cloud models; firmware remains unknown.
 
 ### DP observations and tentative mapping
 
-The following values are a snapshot, not necessarily the current state. The function names are hypotheses based on the [Tuya lighting DP documentation](https://developer.tuya.com/en/docs/iot/product-function-definition?id=K9s9rhj576ypf); the individual model, permissions, ranges and physical effects still need verification. `colour` on bulb-1 and `white` on bulb-2 were observed literally.
+The following values are a snapshot, not necessarily the current state. Function names are confirmed by the owner-supplied official cloud models; physical effects and LAN write behavior remain unverified. `colour` on bulb-1 and `white` on bulb-2 were observed literally.
 
 | DP | Tuya reference hypothesis | bulb-1 observed | bulb-2 observed |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ The following values are a snapshot, not necessarily the current state. The func
 | 24 | color data, possibly HSV | string `00e103e803e8` | string `00e303e803e8` |
 | 25 | scene data | string present | string present |
 | 26 | countdown | number `0` | number `0` |
-| 34 | unknown | boolean `true` | not present in this read |
+| 34 | do_not_disturb (declared by bulb-1 model) | boolean `true` | not declared by bulb-2 model |
 
 Presence of a DP does not prove writability or support for a particular physical feature. The standard documentation is a reference, not a per-device schema. Do not write DP 25, 26, 34 or use null-write discovery without an independently confirmed purpose and explicit procedure.
 
@@ -51,4 +51,34 @@ Before any write, resolve the product-identity discrepancy sufficiently to ident
 6. **Collective and failure:** only with both authenticated and mapped, test parallel action with independent results; later take one unit out of service and confirm the other. The owner must authorize the physical changes.
 7. **Recovery:** test CLI restart, network loss and IP change without replaying prior commands; verify identity and reread.
 
-The `validate` CLI command remains unimplemented and intentionally sends no commands. No test in the matrix has passed yet. Fase 0 remains open for the per-device model and firmware; Fase 1 remains open for physical, offline and recovery evidence. Do not proceed to Fase 2 until the approved gate is met.
+The `validate` CLI command currently only reads and checks a snapshot, reports the planned stages and exits unsuccessfully to indicate physical validation is pending. Physical execution and restoration are not implemented; the command sends no writes. No test in the matrix has passed yet. Fase 0 remains open for firmware; Fase 1 remains open for physical, offline and recovery evidence. Do not proceed to Fase 2 until the approved gate is met.
+
+## Official model evidence supplied by the owner
+
+The owner obtained the following using Tuya Query Things Data Model and confirmed that each cloud Product ID came from Query Device Details `result.product_id`. `bulb-1` has model ID `eyjjmo`; `bulb-2` has model ID `0000010eze`. Firmware is still unknown. The declared DPs are not proof of actual physical behavior or LAN writability.
+
+| DP | Code | Cloud access | Type and declaration |
+| --- | --- | --- | --- |
+| 20 | switch_led | rw | bool |
+| 21 | work_mode | rw | enum white, colour, scene, music |
+| 22 | bright_value | rw | value 10–1000, step 1, scale 0; bulb-1 model explicitly describes white brightness |
+| 23 | temp_value | rw | value 0–1000, step 1, scale 0 |
+| 24 | colour_data | rw | string, maximum length 255; bulb-1 model describes color, saturation and color brightness |
+| 25 | scene_data | rw | string, maximum length 255 |
+| 26 | countdown | rw | value 0–86400 seconds, step 1, scale 0 |
+| 27 | music_data | wr | string, maximum length 255 |
+| 28 | control_data | bulb-1 wr; bulb-2 rw | string, maximum length 255 |
+
+Only bulb-1 declares: DP 29 `debug_data` (wr string, 255); 30 `rhythm_mode`, 31 `sleep_mode`, 32 `wakeup_mode`, 33 `power_memory` (rw raw, 255); 34 `do_not_disturb` (rw bool); 35 `switch_gradient` and 82 `candle_mode_data` (rw raw, 128); 209 `cycle_timing` and 210 `random_timing` (rw raw, 255). The model of bulb-2 does not declare those points. None of these declarations establishes physical support. DPs 25–35, 82, 209 and 210 are outside the authorized write scope.
+
+### Product identifier investigation
+
+The [official cloud API](https://developer.tuya.com/en/docs/cloud/3829469013?id=Kcp2l2v9wma0m) calls the field `product_id`. The LAN implementation decodes a different field named `productKey` from a UDP advertisement, and does not prove that it equals the cloud field. An independent implementer reports examples where the two differ ([implementation and examples](https://github.com/swack-tools/tuya-re)); this supports tracking the fields separately, but does not establish the cause or prove these particular devices' relationship. The local configuration now calls them `cloudProductId` and `observedProductKey`; an independently confirmed `lanProductKey` may be used for discovery matching. Unverified or changed LAN identifiers do not become accepted automatically. Device ID and source IP checks and successful reads remain evidence, not a resolution of the discrepancy. No physical writes are enabled.
+
+### Color and temperature evidence
+
+[Tuya's lighting reference](https://developer.tuya.com/en/docs/iot/product-function-definition?id=K9s9rhj576ypf) documents a 12-hex-digit DP24 encoding: four digits each for hue (0–360), saturation (0–1000) and HSV value (0–1000). The observed bulb-1 string `00e103e803e8` decodes to (225, 1000, 1000); bulb-2 `00e303e803e8` decodes to (227, 1000, 1000). These are compatible with the reference, but physical effects and acceptance of writes remain untested; maxlen 255 does not define the actual encoding.
+
+Both models declare temperature 0–1000, step 1; both LAN snapshots reported 0. The standard documentation describes a relative range between warm and cool, but does not establish either device's endpoint direction or calibrated Kelvin values. Determine both endpoints through separately authorized physical observations; record relative direction and do not label values as Kelvin without calibration evidence.
+
+A reversible individual-test executor has been drafted and exercised only against an in-memory simulated client. It requires an identity gate and authorization callback, limits writes to DPs 20–24, rereads after writes, and attempts restoration on failures. It is not connected to the CLI and has not been exercised against physical devices. In particular, interrupt handling, device-specific restoration behavior, physical observation capture, external changes, collective failure, and offline procedures require further implementation and verification before physical use.
