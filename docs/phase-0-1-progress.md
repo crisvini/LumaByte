@@ -1,6 +1,6 @@
 # Phase 0 and 1 execution record
 
-Updated: 2026-12-15. No physical capability or offline operation has yet been demonstrated.
+Updated: 2026-12-15. Individual and parallel power tests were physically observed; offline operation remains unverified.
 
 ## Environment and credentials
 
@@ -13,7 +13,7 @@ Updated: 2026-12-15. No physical capability or offline operation has yet been de
 
 ## Observations by device
 
-Both candidates were read locally with their respective DPAPI credentials on 2026-12-15. Their announced Device IDs exactly matched the owner's supplied IDs and the reported address matched the sender. The Product IDs supplied from the portal do not match the product keys in their LAN advertisements. Treat the LAN associations as provisional despite successful reads; the reason for that difference has not been established. The routes and versions were placed in the local configuration as observed candidates for the read, not as product-identity confirmation. No writes were sent.
+Both candidates were read locally with their respective DPAPI credentials on 2026-12-15. Their announced Device IDs exactly matched the owner's supplied IDs and the reported address matched the sender. The Product IDs supplied from the portal do not match the product keys in their LAN advertisements. The later Smart Life changes confirmed the physical associations; the reason for the product-field difference remains unknown. The routes and versions were placed in the local configuration as observed candidates for the read, not as product-identity confirmation. The later authorized physical tests and their results are recorded below.
 
 | Alias | Observed private IP | Announced / read protocol | Result | Firmware |
 | --- | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ For `bulb-2`, the advertised product key is `keyj979nf3q3theh`, different from t
 
 ### DP observations and tentative mapping
 
-The following values are a snapshot, not necessarily the current state. Function names are confirmed by the owner-supplied official cloud models; physical effects and LAN write behavior remain unverified. `colour` on bulb-1 and `white` on bulb-2 were observed literally.
+The following values are a snapshot, not necessarily the current state. Function names are confirmed by the owner-supplied official cloud models; physical observations and LAN write results are recorded below. `colour` on bulb-1 and `white` on bulb-2 were observed literally.
 
 | DP | Tuya reference hypothesis | bulb-1 observed | bulb-2 observed |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ The following values are a snapshot, not necessarily the current state. Function
 
 Presence of a DP does not prove writability or support for a particular physical feature. The standard documentation is a reference, not a per-device schema. Do not write DP 25, 26, 34 or use null-write discovery without an independently confirmed purpose and explicit procedure.
 
-## Prepared physical validation sequence — not yet executed
+## Physical validation sequence
 
 Before any write, resolve the product-identity discrepancy sufficiently to identify the target; obtain the per-device model/schema and firmware where available. Display the alias and IP, obtain explicit terminal confirmation for the affected unit and read a fresh state snapshot. Abort if the snapshot is incomplete or required DPs and ranges are not established. Keep a restoration plan and the current session alive.
 
@@ -51,7 +51,7 @@ Before any write, resolve the product-identity discrepancy sufficiently to ident
 6. **Collective and failure:** only with both authenticated and mapped, test parallel action with independent results; later take one unit out of service and confirm the other. The owner must authorize the physical changes.
 7. **Recovery:** test CLI restart, network loss and IP change without replaying prior commands; verify identity and reread.
 
-The `validate` CLI command currently only reads and checks a snapshot, reports the planned stages and exits unsuccessfully to indicate physical validation is pending. Physical execution and restoration are not implemented; the command sends no writes. No test in the matrix has passed yet. Fase 0 remains open for firmware; Fase 1 remains open for physical, offline and recovery evidence. Do not proceed to Fase 2 until the approved gate is met.
+The `validate` CLI now performs individual tests with operator observations and attempts to restore the initial DPs. Offline operation remains pending at the owner request. Firmware remains unknown without blocking the basic functions; Phase 1 remains open for offline evidence. Do not proceed to Fase 2 until the approved gate is met.
 
 ## Official model evidence supplied by the owner
 
@@ -73,7 +73,7 @@ Only bulb-1 declares: DP 29 `debug_data` (wr string, 255); 30 `rhythm_mode`, 31 
 
 ### Product identifier investigation
 
-The [official cloud API](https://developer.tuya.com/en/docs/cloud/3829469013?id=Kcp2l2v9wma0m) calls the field `product_id`. The LAN implementation decodes a different field named `productKey` from a UDP advertisement, and does not prove that it equals the cloud field. An independent implementer reports examples where the two differ ([implementation and examples](https://github.com/swack-tools/tuya-re)); this supports tracking the fields separately, but does not establish the cause or prove these particular devices' relationship. The local configuration now calls them `cloudProductId` and `observedProductKey`; an independently confirmed `lanProductKey` may be used for discovery matching. Unverified or changed LAN identifiers do not become accepted automatically. Device ID and source IP checks and successful reads remain evidence, not a resolution of the discrepancy. No physical writes are enabled.
+The [official cloud API](https://developer.tuya.com/en/docs/cloud/3829469013?id=Kcp2l2v9wma0m) calls the field `product_id`. The LAN implementation decodes a different field named `productKey` from a UDP advertisement, and does not prove that it equals the cloud field. An independent implementer reports examples where the two differ ([implementation and examples](https://github.com/swack-tools/tuya-re)); this supports tracking the fields separately, but does not establish the cause or prove these particular devices' relationship. The local configuration now calls them `cloudProductId` and `observedProductKey`; an independently confirmed `lanProductKey` may be used for discovery matching. Unverified or changed LAN identifiers do not become accepted automatically. Device ID and source IP checks and successful reads remain evidence, not a resolution of the discrepancy. Physical writes are enabled for the owner-authorized test session after confirming the previously observed LAN identity.
 
 ### Color and temperature evidence
 
@@ -81,4 +81,14 @@ The [official cloud API](https://developer.tuya.com/en/docs/cloud/3829469013?id=
 
 Both models declare temperature 0–1000, step 1; both LAN snapshots reported 0. The standard documentation describes a relative range between warm and cool, but does not establish either device's endpoint direction or calibrated Kelvin values. Determine both endpoints through separately authorized physical observations; record relative direction and do not label values as Kelvin without calibration evidence.
 
-A reversible individual-test executor has been drafted and exercised only against an in-memory simulated client. It requires an identity gate and authorization callback, limits writes to DPs 20–24, rereads after writes, and attempts restoration on failures. It is not connected to the CLI and has not been exercised against physical devices. In particular, interrupt handling, device-specific restoration behavior, physical observation capture, external changes, collective failure, and offline procedures require further implementation and verification before physical use.
+A reversible individual-test executor was first exercised against an in-memory simulated client. It requires an identity gate and authorization callback, limits writes to DPs 20–24, rereads after writes, and attempts restoration on failures. It is connected to the CLI and has been exercised on both physical devices. Interrupt handling has been simulated but not physically interrupted; offline procedures remain pending.
+
+## Physical results — 2026-12-15
+
+- Smart Life identity: the owner turned each unit off individually. The matching LAN DP20 changed to false; the other lamp's power remained true. On bulb-1, DP34 also changed as a device consequence; no DP34 write was issued.
+- Both units: owner observed off/on, red, green, blue, reduced blue brightness, native white at high brightness, and minimum white brightness distinct from off. Each requested state was read back through `@open-tuya/local` 0.2.2. DP23 endpoint 0 looked warm and 1000 looked cool for both; Kelvin values are not established. Firmware remains unknown.
+- Bulb-1 restoration initially reported failure. A fresh independent LAN read confirmed the initial DP20–24 snapshot, including its original color and mode. A subsequent code change treats the final readback as the evidence of restoration even if an intermediate write timed out; the cause of the transient failure was not established.
+- Bulb-2: CLI confirmed restoration of its initial DP20–24 snapshot.
+- Parallel off: the owner observed both lamps turn off, both DP20 readbacks were false, and the previous power values were independently restored and read back.
+- Partial failure: owner removed power from bulb-2; the parallel command failed for bulb-2 while bulb-1 turned off and was physically observed. Bulb-1 was restored. After bulb-2 was re-powered, the first LAN read was rejected; a subsequent new session read the original DP20–24 state. No previous command was replayed.
+- Offline: owner declined the internet-disconnection test for now. The backend gate remains closed until a physical LAN action and readback succeed without internet.

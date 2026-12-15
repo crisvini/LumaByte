@@ -212,3 +212,11 @@ As duas credenciais DPAPI foram verificadas sem exposição. Ambas as unidades f
 ### Modelos oficiais — atualização de 15 de dezembro de 2026
 
 Os modelos oficiais fornecidos pelo proprietário foram registrados e comparados com as leituras no [relatório técnico](phase-0-1-progress.md). Os identificadores de produto da nuvem e dos anúncios LAN agora são tratados como campos distintos; a razão da divergência nestas unidades continua desconhecida. O DP 24 observado corresponde ao formato HSV descrito pela Tuya; a direção física do DP 23 ainda depende de observação. `validate` prepara uma leitura sem escrita, mas a execução e restauração físicas ainda não estão implementadas. Fases 0 e 1 permanecem abertas.
+
+### Abordagem de execução autorizada
+
+O proprietário autorizou os ensaios de iluminação nas duas unidades em uma única sessão; não é necessária uma nova autorização para cada comando. Confirmar os efeitos visuais com o proprietário, preservar e restaurar o estado inicial quando possível, proteger credenciais e manter firewall e vínculos. Firmware desconhecido e a diferença entre identificadores de produto da nuvem e LAN não bloqueiam a PoC quando a identidade é corroborada por Device ID e evidências locais. Priorizar execução e documentar resultados reais de forma objetiva. O critério mínimo de passagem continua exigindo ação e releitura sem internet com LAN preservada.
+
+### Resultado físico — 15 de dezembro de 2026
+
+As duas unidades responderam a energia, RGB, brilho, branco nativo e extremos de temperatura, com observação do proprietário e releitura. Ambas indicaram temperatura 0 quente e 1000 fria, sem calibração Kelvin. A ação simultânea e o ensaio de falha parcial foram observados; a Luminária reconectou e releu seu estado após um primeiro pedido rejeitado. Detalhes e restauração: [relatório técnico](phase-0-1-progress.md). O proprietário pediu para não executar o teste offline agora; portanto a condição mínima de passagem para a Fase 2 continua pendente. Firmware desconhecido não bloqueia funções básicas.
