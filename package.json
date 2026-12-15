@@ -19,10 +19,11 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "lint": "eslint . --ext .js,.mjs,.ts,.tsx",
     "typecheck": "tsc -p tsconfig.web.json && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tools.json",
-    "test": "npm run test:web && npm run test:poc && npm run test:powershell",
+    "test": "npm run test:web && npm run test:poc && npm run test:powershell && npm run test:management",
     "test:web": "vitest run",
     "test:poc": "npm run build:server --silent && node --test dist/tests/*.test.js",
     "test:powershell": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/CredentialStore.Tests.ps1",
+    "test:management": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/ManagementScript.Tests.ps1",
     "test:e2e": "npm run build:web --silent && playwright test",
     "poc": "npm run build:server --silent && node dist/src/server/poc.js"
   },

@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phase 0 and Phase 1 are complete and approved. This branch establishes the Phase 2 project foundation. The current web page is intentionally minimal; device control remains in the existing CLI proof of concept until later phases are authorized.
+Phases 0–2 are complete. Phase 3 adds the local Fastify backend and metadata API; this branch is available for review. The web page remains a foundation screen. Lighting commands and the final control interface are not implemented.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ npm --version
 npm ci
 ```
 
-Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Their mode launchers explicitly select development or production; the data directories are fixed separately under `%LOCALAPPDATA%\LumaByte`. Device identities and DPAPI blobs remain outside the repository.
+Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Development uses Vite at `http://127.0.0.1:5173` and the API at `http://127.0.0.1:4781`; production serves the built UI and API at `http://localhost:4780`. Both backend modes bind only to `127.0.0.1` and use separate data directories under `%LOCALAPPDATA%\LumaByte`.
 
 ## Commands
 
@@ -34,13 +34,33 @@ npm test
 npm run test:e2e
 npm run poc -- discover
 npm run poc -- inspect --device bulb-1
+powershell.exe -NoProfile -File scripts/lumabyte.ps1 -Action Status
 ```
 
-`npm test` runs Vitest component and contract tests, the existing Node.js PoC regression suite, and the fictional-key PowerShell credential-store test. Playwright browser binaries may be installed once with `npx playwright install chromium`.
+`npm test` runs Vitest, the Node.js PoC and backend suites, the fictional-key PowerShell credential-store test, and non-mutating Windows task-manager checks. `npm run test:e2e` runs the Playwright frontend smoke tests. Run commands with the portable Node installation shown above.
 
-`npm start` starts the minimal Fastify loopback scaffold. `npm run preview` serves the production frontend build. The frontend and API are not yet connected; that work belongs to a later phase.
+Build and start production with `npm run build` and `npm start`, then open `http://localhost:4780`. Fastify serves the Vite build and API from one process. `npm run dev` keeps Vite separate and rebuilds/restarts the backend when server TypeScript changes.
 
-The PoC CLI and credential import commands use the existing local configuration and DPAPI CurrentUser store. Never place full device IDs or Local Keys in repository files, shell arguments, environment variables, or logs. Do not repeat physical lamp tests for this foundation phase.
+## Local API
+
+The backend exposes:
+
+- `GET /api/v1/health` and `GET /api/v1/state`
+- `POST /api/v1/discover`
+- `POST`, `PATCH /:id`, and `DELETE /:id` for `/devices`, `/groups`, and `/presets`
+- `PATCH /api/v1/preferences`
+
+The API returns normalized device state and verified capabilities. Unknown device state is `null`; DP24 HSV stays inside the adapter and public color state uses RGB. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. API deletes require the JSON body `{}`. There is no lighting-command route in Phase 3.
+
+See [Phase 3 backend details](docs/phase-3-local-backend.md) for request shapes, storage, diagnostics, and the Windows task lifecycle.
+
+## Windows startup task
+
+The task is optional and has not been registered in this checkout. Run `scripts/lumabyte.ps1 -Action Install` locally to create it. Install first attempts an AtStartup task under the current Windows account and may show a local password prompt; if that is unavailable it creates an AtLogon task with an interactive token. The password is never passed through chat, script arguments, or repository files.
+
+The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Remove preserves application data. Closing the browser does not stop the backend.
+
+The PoC CLI and credential helpers retain their existing local configuration and DPAPI CurrentUser store. Production imports its registered device identities from the existing local PoC file without copying credential material. The backend reads lamps over the authorized LAN; Phase 3 does not issue lighting writes. Do not place full device IDs or Local Keys in repository files, shell arguments, environment variables, logs, documentation, or build output.
 
 ## Project structure
 
