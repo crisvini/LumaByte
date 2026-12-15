@@ -46,7 +46,7 @@ test('rejects malformed fields, extra keys, and values outside proven ranges', (
   }
 });
 
-test('validates an individual device target and rejects collective targets', () => {
+test('validates an individual device target and rejects malformed targets', () => {
   const parse = (validation as unknown as Record<string, unknown>)['parseLightingCommandRequest'];
   expect(parse, 'parseLightingCommandRequest must be exported').toBeTypeOf('function');
   if (typeof parse !== 'function') return;
@@ -60,11 +60,52 @@ test('validates an individual device target and rejects collective targets', () 
     action: { type: 'power', value: true },
   });
   for (const value of [
-    { target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
     { target: { type: 'device', deviceId: 'not-a-uuid' }, action: { type: 'power', value: true } },
+    { target: { type: 'group', groupId: 'not-a-uuid' }, action: { type: 'power', value: true } },
     { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001', host: '192.0.2.1' }, action: { type: 'power', value: true } },
     { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true }, extra: true },
   ]) {
     expect(requestParser(value)).toBeUndefined();
+  }
+});
+
+test('accepts every planned command target and deduplicates temporary selections in order', () => {
+  const parse = (validation as unknown as Record<string, unknown>)['parseLightingCommandRequest'];
+  expect(parse, 'parseLightingCommandRequest must be exported').toBeTypeOf('function');
+  if (typeof parse !== 'function') return;
+  const requestParser = parse as Parser;
+  const action = { type: 'power', value: true };
+  const one = '00000000-0000-4000-8000-000000000001';
+  const two = '00000000-0000-4000-8000-000000000002';
+
+  expect(requestParser({ target: { type: 'device', deviceId: one }, action })).toEqual({
+    target: { type: 'device', deviceId: one }, action,
+  });
+  expect(requestParser({ target: { type: 'group', groupId: two }, action })).toEqual({
+    target: { type: 'group', groupId: two }, action,
+  });
+  expect(requestParser({ target: { type: 'selection', deviceIds: [two, one, two] }, action })).toEqual({
+    target: { type: 'selection', deviceIds: [two, one] }, action,
+  });
+  expect(requestParser({ target: { type: 'all' }, action })).toEqual({ target: { type: 'all' }, action });
+});
+
+test('validates explicit lighting preset references and rejects invalid collective target shapes', () => {
+  const parseAction = (validation as unknown as Record<string, unknown>)['parseLightingCommand'];
+  expect(parseAction, 'parseLightingCommand must be exported').toBeTypeOf('function');
+  if (typeof parseAction !== 'function') return;
+  const actionParser = parseAction as Parser;
+  const presetId = '00000000-0000-4000-8000-000000000003';
+  expect(actionParser({ type: 'preset', presetId })).toEqual({ type: 'preset', presetId });
+  expect(actionParser({ type: 'preset', presetId: 'missing' })).toBeUndefined();
+
+  const parseRequest = (validation as unknown as Record<string, unknown>)['parseLightingCommandRequest'] as Parser;
+  for (const target of [
+    { type: 'selection', deviceIds: [] },
+    { type: 'selection', deviceIds: ['not-a-uuid'] },
+    { type: 'group', groupId: 'not-a-uuid' },
+    { type: 'all', deviceIds: [] },
+  ]) {
+    expect(parseRequest({ target, action: { type: 'power', value: false } })).toBeUndefined();
   }
 });

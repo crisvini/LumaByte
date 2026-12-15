@@ -50,6 +50,15 @@ export type LightingCommand =
   | { readonly type: 'mode'; readonly value: LightingMode }
   | { readonly type: 'temperature'; readonly value: number };
 
+export interface ApplyLightingStateCommand {
+  readonly type: 'apply-state';
+  readonly state: LightingState;
+}
+
+export type DeviceCommand = LightingCommand | ApplyLightingStateCommand;
+
+export type LightingCommandRequest = LightingCommand | { readonly type: 'preset'; readonly presetId: string };
+
 export interface Device {
   readonly id: string;
   readonly name: string;

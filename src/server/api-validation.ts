@@ -1,5 +1,5 @@
 import type { DeviceAlias } from '../shared/capabilities.js';
-import type { LightingCommand, RgbColor } from '../shared/contracts.js';
+import type { CommandTarget, LightingCommandRequest, RgbColor } from '../shared/contracts.js';
 import type { DeviceIdentity, TuyaProtocolVersion } from './state-schema.js';
 import { isValidLightingState } from './state-schema.js';
 
@@ -39,8 +39,8 @@ export interface PreferencesPatchBody {
 }
 
 export interface LightingCommandRequestBody {
-  readonly target: { readonly type: 'device'; readonly deviceId: string };
-  readonly action: LightingCommand;
+  readonly target: CommandTarget;
+  readonly action: LightingCommandRequest;
 }
 
 export interface CandidateRegistration {
@@ -91,9 +91,14 @@ function validRgbColor(value: unknown): value is RgbColor {
     ['red', 'green', 'blue'].every(channel => Number.isInteger(color[channel]) && Number(color[channel]) >= 0 && Number(color[channel]) <= 255));
 }
 
-export function parseLightingCommand(value: unknown): LightingCommand | undefined {
+export function parseLightingCommand(value: unknown): LightingCommandRequest | undefined {
   const command = record(value);
   if (!command || typeof command.type !== 'string') return undefined;
+  if (command.type === 'preset') {
+    return exactKeys(command, ['type', 'presetId']) && validId(command.presetId)
+      ? { type: 'preset', presetId: command.presetId }
+      : undefined;
+  }
   if (command.type === 'power') {
     return exactKeys(command, ['type', 'value']) && typeof command.value === 'boolean'
       ? { type: 'power', value: command.value }
@@ -126,9 +131,23 @@ export function parseLightingCommandRequest(value: unknown): LightingCommandRequ
   const body = record(value);
   if (!body || !exactKeys(body, ['target', 'action'])) return undefined;
   const target = record(body.target);
-  if (!target || !exactKeys(target, ['type', 'deviceId']) || target.type !== 'device' || !validId(target.deviceId)) return undefined;
+  if (!target || typeof target.type !== 'string') return undefined;
+
+  let parsedTarget: CommandTarget | undefined;
+  if (target.type === 'device' && exactKeys(target, ['type', 'deviceId']) && validId(target.deviceId)) {
+    parsedTarget = { type: 'device', deviceId: target.deviceId };
+  } else if (target.type === 'group' && exactKeys(target, ['type', 'groupId']) && validId(target.groupId)) {
+    parsedTarget = { type: 'group', groupId: target.groupId };
+  } else if (target.type === 'selection' && exactKeys(target, ['type', 'deviceIds']) &&
+      Array.isArray(target.deviceIds) && target.deviceIds.length > 0 && target.deviceIds.every(validId)) {
+    parsedTarget = { type: 'selection', deviceIds: [...new Set(target.deviceIds as string[])] };
+  } else if (target.type === 'all' && exactKeys(target, ['type'])) {
+    parsedTarget = { type: 'all' };
+  }
+  if (!parsedTarget) return undefined;
+
   const action = parseLightingCommand(body.action);
-  return action ? { target: { type: 'device', deviceId: target.deviceId }, action } : undefined;
+  return action ? { target: parsedTarget, action } : undefined;
 }
 
 function validCandidateId(value: unknown): value is string {

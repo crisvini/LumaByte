@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildServer } from '../src/server/app.js';
+import { resolveCommandTarget } from '../src/server/api.js';
 import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
-import type { CommandMemberStatus, CommandResult, LightingCommand } from '../src/shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, LightingCommand } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
+import type { AppSnapshot, DeviceRegistration } from '../src/server/state-schema.js';
 
 const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
 const mutationHeaders = { host: 'localhost:4781', origin: 'http://localhost:4781', 'content-type': 'application/json' };
@@ -19,6 +21,7 @@ async function createApiContext() {
   let nextCommandStatus: CommandMemberStatus = 'requested';
   let commandCapacityAvailable = true;
   const commandResults = new Map<string, CommandResult>();
+  const collectiveCalls: Array<{ commandId: string; target: CommandTarget; deviceId: string }> = [];
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
     advanceStateRevision() { runtimeRevision += 1; },
@@ -43,6 +46,23 @@ async function createApiContext() {
         target: { type: 'device', deviceId },
         status: nextCommandStatus,
         results: [{ deviceId, status: nextCommandStatus, message: 'private driver detail' }],
+        privateDeviceId: 'synthetic-device-1',
+      } as unknown as CommandResult;
+      commandResults.set(commandId, result);
+      runtimeRevision += 1;
+      return result;
+    },
+    submitCollectiveCommand(commandId: string, target: CommandTarget, deviceId: string, action: LightingCommand) {
+      void action;
+      if (!commandCapacityAvailable) return undefined;
+      collectiveCalls.push({ commandId, target, deviceId });
+      const current = commandResults.get(commandId);
+      const results = [...(current?.results ?? []), { deviceId, status: nextCommandStatus, message: 'private driver detail' }];
+      const result = {
+        commandId,
+        target,
+        status: results.every(member => member.status === nextCommandStatus) ? nextCommandStatus : 'partial',
+        results,
         privateDeviceId: 'synthetic-device-1',
       } as unknown as CommandResult;
       commandResults.set(commandId, result);
@@ -77,6 +97,7 @@ async function createApiContext() {
     server,
     store,
     devices: deviceService,
+    collectiveCalls,
     async close() {
       await server.close();
       await store.close();
@@ -114,6 +135,135 @@ test('returns normalized state and safe discovery candidates without private ide
       candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
     });
     assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('resolves groups, temporary selections, and all devices once without changing groups on selection', async () => {
+  const context = await createApiContext();
+  try {
+    const created = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const firstId = created.json().id as string;
+    const secondRegistration: DeviceRegistration = {
+      publicId: '00000000-0000-4000-8000-000000000002',
+      alias: 'bulb-2',
+      name: 'Floor lamp',
+      identity: { deviceId: 'synthetic-device-2', version: '3.3' },
+    };
+    await context.store.update(snapshot => ({
+      ...snapshot,
+      registrations: [...snapshot.registrations, secondRegistration],
+    }));
+    const secondId = secondRegistration.publicId;
+
+    const firstGroup = await context.server.inject({
+      method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Room', deviceIds: [firstId, secondId] },
+    });
+    const firstGroupId = firstGroup.json().id as string;
+    const overlappingGroup = await context.server.inject({
+      method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Desk', deviceIds: [secondId] },
+    });
+    const overlappingGroupId = overlappingGroup.json().id as string;
+    const renamed = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/groups/${overlappingGroupId}`, headers: mutationHeaders,
+      payload: { name: 'Workspace' },
+    });
+    assert.equal(renamed.statusCode, 200);
+    assert.equal(context.collectiveCalls.length, 0);
+
+    const grouped = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'group', groupId: firstGroupId }, action: { type: 'power', value: true } },
+    });
+    assert.equal(grouped.statusCode, 202);
+    assert.deepEqual(grouped.json().result.results.map((member: { deviceId: string }) => member.deviceId), [firstId, secondId]);
+    assert.equal(new Set(context.collectiveCalls.map(call => call.commandId)).size, 1);
+    assert.deepEqual(context.collectiveCalls.map(call => call.deviceId), [firstId, secondId]);
+
+    const selected = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'selection', deviceIds: [secondId, firstId, secondId] }, action: { type: 'mode', value: 'white' } },
+    });
+    assert.equal(selected.statusCode, 202);
+    assert.deepEqual(selected.json().result.target, { type: 'selection', deviceIds: [secondId, firstId] });
+    assert.deepEqual(selected.json().result.results.map((member: { deviceId: string }) => member.deviceId), [secondId, firstId]);
+
+    const all = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'all' }, action: { type: 'brightness', percent: 40 } },
+    });
+    assert.equal(all.statusCode, 202);
+    assert.deepEqual(all.json().result.results.map((member: { deviceId: string }) => member.deviceId), [firstId, secondId]);
+    assert.equal(context.collectiveCalls.length, 6);
+
+    const temporaryState = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(temporaryState.json().groups.length, 2);
+    const deleted = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/groups/${overlappingGroupId}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(deleted.statusCode, 204);
+    assert.equal(context.collectiveCalls.length, 6);
+  } finally {
+    await context.close();
+  }
+});
+
+test('rejects invalid collective references and missing lighting presets', async () => {
+  const context = await createApiContext();
+  try {
+    const unknownGroup = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: {
+        target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000099' },
+        action: { type: 'power', value: true },
+      },
+    });
+    assert.equal(unknownGroup.statusCode, 404);
+
+    const emptySelection = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'selection', deviceIds: [] }, action: { type: 'power', value: true } },
+    });
+    assert.equal(emptySelection.statusCode, 400);
+
+    const unknownSelectionMember = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: {
+        target: { type: 'selection', deviceIds: ['00000000-0000-4000-8000-000000000099'] },
+        action: { type: 'power', value: true },
+      },
+    });
+    assert.equal(unknownSelectionMember.statusCode, 400);
+
+    const emptyAllTarget = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: {
+        target: { type: 'all' },
+        action: { type: 'preset', presetId: '00000000-0000-4000-8000-000000000099' },
+      },
+    });
+    assert.equal(emptyAllTarget.statusCode, 400);
+
+    const created = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    assert.equal(created.statusCode, 201);
+    const missingPresetWithTarget = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: {
+        target: { type: 'all' },
+        action: { type: 'preset', presetId: '00000000-0000-4000-8000-000000000099' },
+      },
+    });
+    assert.equal(missingPresetWithTarget.statusCode, 404);
+    assert.equal(context.collectiveCalls.length, 0);
   } finally {
     await context.close();
   }
@@ -206,15 +356,15 @@ test('returns a stable capacity error without accepting a command when runtime i
   }
 });
 
-test('rejects group and unknown device targets with stable errors', async () => {
+test('returns not-found errors for unknown group and device targets', async () => {
   const context = await createApiContext();
   try {
     const groupTarget = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
       payload: { target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
     });
-    assert.equal(groupTarget.statusCode, 400);
-    assert.deepEqual(groupTarget.json(), { error: { code: 'invalid_request', message: 'Request validation failed' } });
+    assert.equal(groupTarget.statusCode, 404);
+    assert.deepEqual(groupTarget.json(), { error: { code: 'not_found', message: 'Group not found' } });
 
     const unknownDevice = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
@@ -225,6 +375,31 @@ test('rejects group and unknown device targets with stable errors', async () => 
   } finally {
     await context.close();
   }
+});
+
+test('rejects empty or dangling group membership during target resolution', () => {
+  const snapshot = {
+    schemaVersion: 1,
+    revision: 0,
+    registrations: [],
+    groups: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Empty', deviceIds: [] }],
+    presets: [],
+    preferences: { favoriteDeviceIds: [] },
+    network: null,
+    server: { mode: 'development', host: '127.0.0.1', port: 4781 },
+  } as unknown as AppSnapshot;
+  assert.throws(() => resolveCommandTarget(snapshot, {
+    type: 'group', groupId: '00000000-0000-4000-8000-000000000001',
+  }));
+  const danglingSnapshot = {
+    ...snapshot,
+    groups: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Dangling', deviceIds: [
+      '00000000-0000-4000-8000-000000000002',
+    ] }],
+  } as AppSnapshot;
+  assert.throws(() => resolveCommandTarget(danglingSnapshot, {
+    type: 'group', groupId: '00000000-0000-4000-8000-000000000001',
+  }));
 });
 
 test('advances state revision for volatile runtime changes and stored metadata changes', async () => {

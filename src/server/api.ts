@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
-import type { CommandMemberStatus, CommandResult, Device, Group, LightingCommand, LightingState, Preferences, Preset } from '../shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, LightingCommand, LightingState, Preferences, Preset } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import {
@@ -34,6 +34,7 @@ export interface DeviceApiService {
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[];
   readonly stateRevision?: number;
   submitCommand?(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined;
+  submitCollectiveCommand?(commandId: string, target: CommandTarget, deviceId: string, action: DeviceCommand): CommandResult | undefined;
   commandResults?(): readonly CommandResult[];
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
@@ -74,28 +75,69 @@ const displayNames: Readonly<Record<DeviceAlias, string>> = {
 
 const protocols = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
 const publicCommandStatuses = new Set<CommandMemberStatus>(['requested', 'pending', 'confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
+const publicAggregateStatuses = new Set([...publicCommandStatuses, 'partial']);
 
-function normalizeCommandResult(value: unknown, registrations: readonly DeviceRegistration[], expectedDeviceId?: string): CommandResult | undefined {
+function normalizeCommandTarget(value: unknown): CommandTarget | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const target = value as Record<string, unknown>;
+  if (target.type === 'device' && Object.keys(target).length === 2 && validResourceId(target.deviceId)) {
+    return { type: 'device', deviceId: target.deviceId };
+  }
+  if (target.type === 'group' && Object.keys(target).length === 2 && validResourceId(target.groupId)) {
+    return { type: 'group', groupId: target.groupId };
+  }
+  if (target.type === 'selection' && Object.keys(target).length === 2 && Array.isArray(target.deviceIds) &&
+      target.deviceIds.length > 0 && target.deviceIds.every(validResourceId)) {
+    return { type: 'selection', deviceIds: [...new Set(target.deviceIds as string[])] };
+  }
+  if (target.type === 'all' && Object.keys(target).length === 1) return { type: 'all' };
+  return undefined;
+}
+
+function sameTarget(left: CommandTarget, right: CommandTarget): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function aggregateMemberStatus(results: readonly { readonly status: CommandMemberStatus }[]): CommandResult['status'] {
+  const statuses = results.map(result => result.status);
+  if (statuses.every(status => status === statuses[0])) return statuses[0] ?? 'failed';
+  if (statuses.some(status => status === 'requested' || status === 'pending')) return 'pending';
+  return 'partial';
+}
+
+function normalizeCommandResult(
+  value: unknown,
+  expectedTarget?: CommandTarget,
+  expectedDeviceIds?: readonly string[],
+): CommandResult | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const candidate = value as Record<string, unknown>;
-  if (!validResourceId(candidate.commandId) || typeof candidate.target !== 'object' || candidate.target === null || Array.isArray(candidate.target)) return undefined;
-  const target = candidate.target as Record<string, unknown>;
-  if (target.type !== 'device' || !validResourceId(target.deviceId) ||
-      (expectedDeviceId !== undefined && target.deviceId !== expectedDeviceId) ||
-      !registrations.some(registration => registration.publicId === target.deviceId) ||
-      typeof candidate.status !== 'string' || !publicCommandStatuses.has(candidate.status as CommandMemberStatus) ||
-      !Array.isArray(candidate.results)) return undefined;
-  const result = candidate.results.find(item => typeof item === 'object' && item !== null && !Array.isArray(item) &&
-    (item as Record<string, unknown>).deviceId === target.deviceId) as Record<string, unknown> | undefined;
-  if (!result || typeof result.status !== 'string' || !publicCommandStatuses.has(result.status as CommandMemberStatus)) return undefined;
-  const status = candidate.status as CommandMemberStatus;
-  const memberStatus = result.status as CommandMemberStatus;
-  if (memberStatus !== status) return undefined;
+  const target = normalizeCommandTarget(candidate.target);
+  if (!validResourceId(candidate.commandId) || !target ||
+      (expectedTarget !== undefined && !sameTarget(target, expectedTarget)) ||
+      typeof candidate.status !== 'string' || !publicAggregateStatuses.has(candidate.status as CommandResult['status']) ||
+      !Array.isArray(candidate.results) || candidate.results.length === 0) return undefined;
+
+  const results: Array<{ deviceId: string; status: CommandMemberStatus }> = [];
+  for (const item of candidate.results) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined;
+    const member = item as Record<string, unknown>;
+    if (!validResourceId(member.deviceId) || typeof member.status !== 'string' ||
+        !publicCommandStatuses.has(member.status as CommandMemberStatus) || results.some(result => result.deviceId === member.deviceId)) {
+      return undefined;
+    }
+    results.push({ deviceId: member.deviceId, status: member.status as CommandMemberStatus });
+  }
+
+  if (expectedDeviceIds && (results.length !== expectedDeviceIds.length ||
+      results.some((result, index) => result.deviceId !== expectedDeviceIds[index]))) return undefined;
+  const status = aggregateMemberStatus(results);
+  if (candidate.status !== status) return undefined;
   return {
     commandId: candidate.commandId,
-    target: { type: 'device', deviceId: target.deviceId },
+    target,
     status,
-    results: [{ deviceId: target.deviceId, status: memberStatus }],
+    results,
   };
 }
 
@@ -104,7 +146,7 @@ function normalizedCommandResults(services: ApiServices, snapshot: AppSnapshot):
   const results = services.devices.commandResults();
   if (!Array.isArray(results)) throw new Error('Command results are invalid');
   return results.slice(-100).flatMap(result => {
-    const normalized = normalizeCommandResult(result, snapshot.registrations);
+    const normalized = normalizeCommandResult(result);
     return normalized ? [normalized] : [];
   });
 }
@@ -213,6 +255,24 @@ function requireDevice(snapshot: AppSnapshot, id: string): DeviceRegistration {
   return item;
 }
 
+export function resolveCommandTarget(snapshot: AppSnapshot, target: CommandTarget): readonly DeviceRegistration[] {
+  if (target.type === 'device') return [requireDevice(snapshot, target.deviceId)];
+  if (target.type === 'group') {
+    const group = requireGroup(snapshot, target.groupId);
+    if (group.deviceIds.length === 0) failValidation();
+    assertDeviceReferences(snapshot, group.deviceIds);
+    return [...new Set(group.deviceIds)].map(id => requireDevice(snapshot, id));
+  }
+  if (target.type === 'selection') {
+    const deviceIds = [...new Set(target.deviceIds)];
+    if (deviceIds.length === 0) failValidation();
+    assertDeviceReferences(snapshot, deviceIds);
+    return deviceIds.map(id => requireDevice(snapshot, id));
+  }
+  if (snapshot.registrations.length === 0) failValidation();
+  return snapshot.registrations;
+}
+
 function assertDeviceReferences(snapshot: AppSnapshot, deviceIds: readonly string[]): void {
   const registeredIds = new Set(snapshot.registrations.map(item => item.publicId));
   if (deviceIds.some(id => !registeredIds.has(id))) {
@@ -282,17 +342,43 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
   server.post('/api/v1/commands', async (request, reply) => {
     const body = parseLightingCommandRequest(request.body);
     if (!body) failValidation();
-    const registration = requireDevice(services.store.snapshot, body.target.deviceId);
-    if (!services.devices.submitCommand) {
-      throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+    const snapshot = services.store.snapshot;
+    const registrations = resolveCommandTarget(snapshot, body.target);
+    let action: DeviceCommand;
+    if (body.action.type === 'preset') {
+      const presetId = body.action.presetId;
+      const preset = snapshot.presets.find(item => item.id === presetId);
+      if (!preset) throw new ApiError(404, 'not_found', 'Lighting preset not found');
+      action = { type: 'apply-state', state: preset.state };
+    } else {
+      action = body.action;
     }
     const commandId = randomUUID();
     try {
-      const rawResult = services.devices.submitCommand(commandId, registration.publicId, body.action);
-      if (rawResult === undefined) {
-        throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
+      let rawResult: CommandResult | undefined;
+      if (body.target.type === 'device' && body.action.type !== 'preset') {
+        if (!services.devices.submitCommand) {
+          throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+        }
+        rawResult = services.devices.submitCommand(commandId, registrations[0]!.publicId, body.action);
+        if (rawResult === undefined) {
+          throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
+        }
+      } else {
+        if (!services.devices.submitCollectiveCommand) {
+          throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+        }
+        for (const registration of registrations) {
+          rawResult = services.devices.submitCollectiveCommand(commandId, body.target, registration.publicId, action);
+          if (rawResult === undefined) {
+            if (!services.devices.commandResults?.().some(result => result.commandId === commandId)) {
+              throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
+            }
+            throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+          }
+        }
       }
-      const result = normalizeCommandResult(rawResult, [registration], registration.publicId);
+      const result = normalizeCommandResult(rawResult, body.target, registrations.map(registration => registration.publicId));
       if (!result || result.commandId !== commandId) {
         throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
       }

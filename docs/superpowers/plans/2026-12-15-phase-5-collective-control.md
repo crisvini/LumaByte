@@ -63,11 +63,11 @@
 - Produces: `LightingCommandRequest`, including `{ type: 'preset'; presetId: string }`, and `DeviceApiService.submitCollectiveCommand(commandId, target, deviceId, action)` for collective targets.
 - The API resolves a target into unique `DeviceRegistration[]`; it returns 404 for missing devices/groups/presets, 400 for malformed/empty/unregistered selections or empty groups, and 202 with the normalized original target and per-member results.
 
-- [ ] **Step 1: Write failing parser and API tests** for all four target shapes, invalid references, empty selection/group, duplicate selections, group overlap, all devices, missing preset IDs, and preserved individual response shape.
-- [ ] **Step 2: Run the focused Vitest and Node tests** and verify each new behavior fails for the expected missing validation/resolution.
-- [ ] **Step 3: Implement exact-key request parsing, target resolution, duplicate removal, preset lookup, and allowlisted aggregate result normalization.** A selection remains request-local; no group or lighting change occurs during target resolution.
-- [ ] **Step 4: Run focused tests and `npm run typecheck`.**
-- [ ] **Step 5: Commit** as `feat: resolve collective lighting targets`.
+- [x] **Step 1: Write failing parser and API tests** for all four target shapes, invalid references, empty selection/group, duplicate selections, group overlap, all devices, missing preset IDs, and preserved individual response shape.
+- [x] **Step 2: Run the focused Vitest and Node tests** and verify each new behavior fails for the expected missing validation/resolution.
+- [x] **Step 3: Implement exact-key request parsing, target resolution, duplicate removal, preset lookup, and allowlisted aggregate result normalization.** A selection remains request-local; no group or lighting change occurs during target resolution.
+- [x] **Step 4: Run focused tests and `npm run typecheck`.**
+- [x] **Step 5: Commit** as `feat: resolve collective lighting targets`.
 
 ### Task 3: Per-member runtime results and collective dispatch
 
