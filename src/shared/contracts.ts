@@ -60,6 +60,22 @@ export interface Device {
   readonly lastSeenAt?: string;
 }
 
+export type AggregateAttribute<T> =
+  | { readonly status: 'uniform'; readonly value: T }
+  | { readonly status: 'mixed' | 'unknown' | 'unavailable' | 'not-applicable' };
+
+export type AggregatePowerState =
+  | { readonly status: 'all-on' | 'all-off' | 'mixed' | 'unknown' | 'unavailable' };
+
+export interface AggregateLightingState {
+  readonly deviceCount: number;
+  readonly power: AggregatePowerState;
+  readonly mode: AggregateAttribute<LightingMode>;
+  readonly color: AggregateAttribute<RgbColor>;
+  readonly brightness: AggregateAttribute<number>;
+  readonly temperature: AggregateAttribute<number>;
+}
+
 export interface Group {
   readonly id: string;
   readonly name: string;

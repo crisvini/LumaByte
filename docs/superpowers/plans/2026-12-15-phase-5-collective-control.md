@@ -43,11 +43,11 @@
 - Each attribute is a discriminated result. Power uses `all-on`, `all-off`, `mixed`, `unknown`, or `unavailable`. Mode, color, brightness, and temperature use `uniform`, `mixed`, `unknown`, `unavailable`, or `not-applicable`.
 - A uniform result carries its typed value; other statuses carry no confirmed value.
 
-- [ ] **Step 1: Write failing tests** for empty input, all-on/all-off/mixed power, uniform and differing values, unknown and offline members, mixed modes, and mode-inapplicable values. Assert color comparison uses all three RGB channels and no numeric average is returned.
-- [ ] **Step 2: Run `npm run test:web -- --run tests/unit/aggregate-state.test.ts` and verify the new import/function is missing.**
-- [ ] **Step 3: Implement the aggregate contracts and pure function.** Treat any offline member as unavailable and any unknown/null state as unknown before claiming uniform or mixed state. Compare brightness/color only for a uniform color mode, and temperature only for a uniform white mode.
-- [ ] **Step 4: Run the focused test, then `npm run typecheck`.** Both must pass.
-- [ ] **Step 5: Commit** as `feat: add typed aggregate lighting state`.
+- [x] **Step 1: Write failing tests** for empty input, all-on/all-off/mixed power, uniform and differing values, unknown and offline members, mixed modes, and mode-inapplicable values. Assert color comparison uses all three RGB channels and no numeric average is returned.
+- [x] **Step 2: Run `npm run test:web -- --run tests/unit/aggregate-state.test.ts` and verify the new import/function is missing.**
+- [x] **Step 3: Implement the aggregate contracts and pure function.** Treat any offline member as unavailable and any unknown/null state as unknown before claiming uniform or mixed state. Compare brightness/color only for a uniform color mode, and temperature only for a uniform white mode.
+- [x] **Step 4: Run the focused test, then `npm run typecheck`.** Both must pass.
+- [x] **Step 5: Commit** as `feat: add typed aggregate lighting state`.
 
 ### Task 2: Target validation and API resolution
 
