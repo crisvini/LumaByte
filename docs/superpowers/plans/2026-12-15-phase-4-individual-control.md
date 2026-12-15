@@ -112,5 +112,5 @@
 - [x] Start the real production build on loopback; verify discovery, both device states, commands through HTTP, polling, restart read-only behavior, and restoration of each initial state. Do not print identity or state-record data. Discovery returned one candidate per scan despite two registered/online devices; record the discrepancy.
 - [x] Check `git diff --check`, source/docs/build output for forbidden private material, and final branch/status. No private device IDs or machine-specific records were found; matches were static documentation/code strings, integrity hashes, and synthetic fixtures.
 - [x] Commit documentation and verification updates on the feature branch.
-- [ ] Push `phase-4-individual-control` to GitHub without merging it.
+- [x] Push `phase-4-individual-control` to GitHub without merging it.
 
