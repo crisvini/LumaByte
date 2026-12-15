@@ -13,7 +13,7 @@ Phase 4 adds individual lamp commands to the Phase 3 backend. It reuses the exis
 }
 ```
 
-The server validates the exact discriminated action and fields. It returns HTTP 202 with a normalized `CommandResult` containing `commandId`, target, initial status, and per-device result. A result may be `requested`, `pending`, `confirmed`, `failed`, `unavailable`, `unsupported`, or `superseded`. HTTP acceptance and the Tuya write acknowledgement are not physical confirmation. `GET /api/v1/state` returns the bounded recent results; its revision advances when public runtime state or command results change.
+The server validates the exact discriminated action and fields. It returns HTTP 202 as `{ commandId, result }`, where `result` is a normalized `CommandResult` with the target, initial status, and per-device result. A result may be `requested`, `pending`, `confirmed`, `failed`, `unavailable`, `unsupported`, or `superseded`. HTTP acceptance and the Tuya write acknowledgement are not physical confirmation. `GET /api/v1/state` returns the bounded recent results; its revision advances when public runtime state, availability, last-seen time, or command results change.
 
 Supported actions:
 
@@ -37,7 +37,7 @@ White mode uses native lamp control. DP22 sets brightness from 10 to 1000. DP23 
 
 ## Queue and reconciliation
 
-Each lamp has one ordered queue that uses its existing runtime client. Different lamps may run independently. Continuous color and brightness changes rate-limit intermediate sends to one per 150 ms, replace obsolete unsent values of the same property, and deliver the final valid value. If a lamp is unavailable, queued work is dropped and is not replayed after reconnect.
+Each lamp has one ordered queue that uses its existing runtime client. Different lamps may run independently. A device admits at most 100 outstanding commands and retains at most 100 recent results; when no slot can be reclaimed, the API returns HTTP 503. Continuous color and brightness changes rate-limit intermediate sends to one per 150 ms, replace obsolete unsent values of the same property even at queue capacity, and deliver the final valid value. If a lamp is unavailable, queued work is dropped and is not replayed after reconnect.
 
 A command progresses from requested to pending after dispatch and becomes confirmed only after a matching device event or readback. External Smart Life changes update normalized state. A timed-out write triggers a read before at most one retry. Failures preserve the last confirmed state. Partial DP events merge only reported allowlisted values into the known state; malformed partial updates and events from replaced connections are ignored. Volatile public state and command result changes advance the state revision without writing each physical update to disk.
 
@@ -49,12 +49,12 @@ Automated tests use synthetic devices and fake runtime clients; they verify the 
 
 ### Automated
 
-Using the portable Node.js 24.24.0 installation, `npm test` passed with 33 Vitest tests, 52 Node tests, the fictional-key credential-store test, and the Windows management checks. `npm run typecheck`, `npm run lint`, `npm run build`, and `npm run test:e2e` also passed; Playwright reported one passing Chromium smoke test. The production bundle still emits the existing chunk-size advisory (640.33 kB minified); optimization is Phase 7 work.
+Using the portable Node.js 24.24.0 installation, `npm test` passed with 33 Vitest tests, 60 Node tests, the fictional-key credential-store test, and the Windows management checks. `npm run typecheck`, `npm run lint`, `npm run build`, and `npm run test:e2e` also passed; Playwright reported one passing Chromium smoke test. The production bundle still emits the existing chunk-size advisory (640.33 kB minified); optimization is Phase 7 work.
 
 ### Production API and physical devices
 
 The production Fastify server ran on loopback with two registered devices. Both were online and had known normalized state. The production discovery route returned one candidate on each of two scans, while both registered lamps remained online. This candidate-count discrepancy is unresolved; the accepted discovery code only returns announcements received and matched during each scan.
 
-Through `POST /api/v1/commands`, both lamps returned confirmed results through `GET /api/v1/state` for power ON/OFF, explicit white/color mode changes, RGB primaries, color brightness, white brightness, and relative temperature. There were 38 confirmed command results across both devices, including the restoration commands. A group target was rejected by the real production API with HTTP 400. Restoration results were confirmed for both lamps, and the resulting normalized states stayed unchanged across a production restart. Integer percent brightness maps to native steps of 10, so an initial native brightness between those steps can only be restored to the nearest public percentage value.
+After the reconciliation fixes, the production API retest confirmed 24 individual commands across both lamps (12 per lamp): power ON/OFF, white/color mode, RGB primaries, color and white brightness, and relative temperature at both endpoints. The final `GET /api/v1/state` result for each restoration command was confirmed. Percent brightness maps to native steps of 10, so a starting native brightness between those steps can only be restored to the nearest public percentage value. Earlier production checks confirmed that startup/restart reads state without replaying commands and that group targets receive HTTP 400.
 
 No visual claim is made from this session: the physical evidence is the device event/readback exposed through the production API. Existing visual and physical capability evidence remains in the Phase 1 report. Temporary-unavailability and external-report behavior were verified with simulated runtime clients; no physical disconnection was induced.

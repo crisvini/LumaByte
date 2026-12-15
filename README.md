@@ -51,7 +51,7 @@ The backend exposes:
 - `POST`, `PATCH /:id`, and `DELETE /:id` for `/devices`, `/groups`, and `/presets`
 - `PATCH /api/v1/preferences`
 
-A command request is `{ "target": { "type": "device", "deviceId": "<public UUID>" }, "action": { ... } }`. The server validates the discriminated action, returns HTTP 202 with a command ID and initial result, and exposes updated bounded command results through `GET /api/v1/state`. Statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded. HTTP acceptance and a device ACK do not establish physical confirmation.
+A command request is `{ "target": { "type": "device", "deviceId": "<public UUID>" }, "action": { ... } }`. The server validates the discriminated action and returns HTTP 202 as `{ "commandId", "result" }`, then exposes updated bounded command results through `GET /api/v1/state`. Statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded. HTTP acceptance and a device ACK do not establish physical confirmation. If the per-device queue and result history are full, the API returns HTTP 503 without accepting the command.
 
 RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Group commands and preset application are not implemented in Phase 4.
 
