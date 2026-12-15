@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\scripts\CredentialStore.ps1"
 $testDir = Join-Path $env:TEMP ('LumaByte-test-' + [guid]::NewGuid().ToString('N'))
 try {
@@ -23,4 +23,3 @@ try {
     if (-not $acl.AreAccessRulesProtected -or @($acl.Access | Where-Object { $_.IdentityReference -ne [Security.Principal.WindowsIdentity]::GetCurrent().Name }).Count -ne 0) { throw 'Unexpected directory ACL' }
     'Credential store tests passed (fictional key).'
 } finally { if (Test-Path -LiteralPath $testDir) { Remove-Item -LiteralPath $testDir -Recurse -Force } }
-

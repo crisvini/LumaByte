@@ -1,4 +1,4 @@
-﻿Add-Type -AssemblyName System.Security
+Add-Type -AssemblyName System.Security
 function Save-LumaByteCredential {
     param([ValidateSet('bulb-1','bulb-2')][string]$Alias, [Security.SecureString]$Key, [string]$Directory = (Join-Path $env:LOCALAPPDATA 'LumaByte\credentials'))
     $ptr = [IntPtr]::Zero; $bytes = $null; $cipher = $null; $temp = $null
@@ -33,5 +33,3 @@ function Read-LumaByteCredential {
     try { return ,([Security.Cryptography.ProtectedData]::Unprotect($cipher, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)) }
     finally { [Array]::Clear($cipher, 0, $cipher.Length) }
 }
-
-
