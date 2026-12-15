@@ -1,10 +1,10 @@
-import { readFile } from 'node:fs/promises';
-import { networkInterfaces } from 'node:os';
+import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { discoverDevices, createLocalTuyaClient } from '@open-tuya/local';
+import { createLocalTuyaClient } from '@open-tuya/local';
+import { discoverOnInterface } from './discovery.js';
 import { spawn } from 'node:child_process';
-import { allInterfacesAuthorized, isPrivateOnSubnet } from './network.js';
+import { isPrivateOnSubnet } from './network.js';
 
 type Alias = 'bulb-1' | 'bulb-2';
 type Version = '3.1' | '3.2' | '3.3' | '3.4' | '3.5';
@@ -32,17 +32,21 @@ async function main(): Promise<void> {
   if (command === 'validate') throw new Error('Physical validation is not yet implemented; no commands were sent.');
   const c = await loadConfig();
   if (command === 'discover') {
-    const ips = Object.values(networkInterfaces()).flatMap(a => a ?? []).filter(a => a.family === 'IPv4' && !a.internal).map(a => a.address);
-    if (!allInterfacesAuthorized(ips, c.localAddress, c.netmask)) throw new Error('Discovery blocked: at least one active IPv4 interface is outside the configured authorized subnet.');
-    const discovery = await discoverDevices();
-    try {
-      await delay(20_000);
-      for (const alias of ['bulb-1','bulb-2'] as const) {
-        const expected = c.devices[alias], device = discovery.devices.get(expected.id);
-        if (!device || !isPrivateOnSubnet(device.host, c.localAddress, c.netmask) || (expected.productKey && expected.productKey !== device.productKey)) { console.log(`${alias}: no matching authorized announcement`); continue; }
-        console.log(`${alias}: IP ${device.host}; candidate protocol ${device.version}; product ${device.productKey}`);
-      }
-    } finally { await discovery.close(); }
+    const found = await discoverOnInterface(c.localAddress, c.netmask, c.devices);
+    for (const alias of ['bulb-1','bulb-2'] as const) {
+      const device = found.accepted.get(alias);
+      const mismatch = found.mismatches.get(alias);
+      if (!device && mismatch) { console.log(`${alias}: candidate IP ${mismatch.host}; protocol ${mismatch.version}; product identifier mismatch; not saved automatically`); continue; }
+      if (!device) { console.log(`${alias}: no matching authorized announcement`); continue; }
+      c.devices[alias].host = device.host;
+      c.devices[alias].version = device.version;
+      console.log(`${alias}: IP ${device.host}; candidate protocol ${device.version}`);
+    }
+    if (found.accepted.size) {
+      const temp = `${configPath}.${process.pid}.tmp`;
+      await writeFile(temp, JSON.stringify(c, null, 2), { flag: 'wx' });
+      await rename(temp, configPath);
+    }
     return;
   }
   const alias = process.argv[3] === '--device' ? process.argv[4] : undefined;
