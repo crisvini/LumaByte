@@ -1,0 +1,10 @@
+﻿{
+  "name": "lumabyte-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": { "build": "tsc", "typecheck": "tsc --noEmit", "test": "node --test dist/tests/*.test.js", "poc": "npm run build --silent && node dist/src/server/poc.js" },
+  "dependencies": { "@open-tuya/local": "0.2.2" },
+  "devDependencies": { "@types/node": "24.10.1", "typescript": "6.0.3" }
+}
