@@ -32,7 +32,7 @@ export interface DeviceApiService {
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[];
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
-  sync(registrations: readonly DeviceRegistration[]): void;
+  sync(registrations: readonly DeviceRegistration[]): void | Promise<void>;
 }
 
 export interface ApiServices {
@@ -252,7 +252,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       };
       return { ...snapshot, registrations: [...snapshot.registrations, registration] };
     });
-    services.devices.sync(created.registrations);
+    await services.devices.sync(created.registrations);
     const registration = created.registrations.at(-1);
     if (!registration) throw serviceUnavailable('device_runtime_unavailable', 'Registered device is not available yet');
     let reported: Device | undefined;
@@ -275,7 +275,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
         registrations: snapshot.registrations.map(item => item.publicId === id ? { ...existing, name: body.name } : item),
       };
     });
-    services.devices.sync(updated.registrations);
+    await services.devices.sync(updated.registrations);
     const registration = requireDevice(updated, id);
     let reported: Device | undefined;
     try {
@@ -301,7 +301,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
         preferences: { favoriteDeviceIds: snapshot.preferences.favoriteDeviceIds.filter(deviceId => deviceId !== id) },
       };
     });
-    services.devices.sync(updated.registrations);
+    await services.devices.sync(updated.registrations);
     return reply.code(204).send();
   });
 
