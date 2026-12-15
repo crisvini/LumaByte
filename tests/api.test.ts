@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { buildServer } from '../src/server/app.js';
 import { resolveCommandTarget } from '../src/server/api.js';
 import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
-import type { CommandMemberStatus, CommandResult, CommandTarget, LightingCommand } from '../src/shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, LightingCommand } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
 import type { AppSnapshot, DeviceRegistration } from '../src/server/state-schema.js';
 
@@ -21,7 +21,7 @@ async function createApiContext() {
   let nextCommandStatus: CommandMemberStatus = 'requested';
   let commandCapacityAvailable = true;
   const commandResults = new Map<string, CommandResult>();
-  const collectiveCalls: Array<{ commandId: string; target: CommandTarget; deviceId: string }> = [];
+  const collectiveCalls: Array<{ commandId: string; target: CommandTarget; deviceId: string; action: DeviceCommand }> = [];
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
     advanceStateRevision() { runtimeRevision += 1; },
@@ -52,10 +52,9 @@ async function createApiContext() {
       runtimeRevision += 1;
       return result;
     },
-    submitCollectiveCommand(commandId: string, target: CommandTarget, deviceId: string, action: LightingCommand) {
-      void action;
+    submitCollectiveCommand(commandId: string, target: CommandTarget, deviceId: string, action: DeviceCommand) {
       if (!commandCapacityAvailable) return undefined;
-      collectiveCalls.push({ commandId, target, deviceId });
+      collectiveCalls.push({ commandId, target, deviceId, action });
       const current = commandResults.get(commandId);
       const results = [...(current?.results ?? []), { deviceId, status: nextCommandStatus, message: 'private driver detail' }];
       const result = {
@@ -140,6 +139,77 @@ test('returns normalized state and safe discovery candidates without private ide
   }
 });
 
+test('applies saved presets and lighting favorites explicitly while keeping device favorites separate', async () => {
+  const context = await createApiContext();
+  try {
+    const created = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const firstId = created.json().id as string;
+    const secondRegistration: DeviceRegistration = {
+      publicId: '00000000-0000-4000-8000-000000000002',
+      alias: 'bulb-2',
+      name: 'Floor lamp',
+      identity: { deviceId: 'synthetic-device-2', version: '3.3' },
+    };
+    await context.store.update(snapshot => ({
+      ...snapshot,
+      registrations: [...snapshot.registrations, secondRegistration],
+      preferences: { favoriteDeviceIds: [firstId] },
+    }));
+
+    const whiteState = { power: false, mode: 'white', brightness: 320, temperature: 120 } as const;
+    const whitePresetResponse = await context.server.inject({
+      method: 'POST', url: '/api/v1/presets', headers: mutationHeaders,
+      payload: { name: 'Night white', category: 'preset', state: whiteState },
+    });
+    assert.equal(whitePresetResponse.statusCode, 201);
+    const whitePresetId = whitePresetResponse.json().id as string;
+
+    const whiteApplied = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'device', deviceId: firstId }, action: { type: 'preset', presetId: whitePresetId } },
+    });
+    assert.equal(whiteApplied.statusCode, 202);
+    assert.deepEqual(context.collectiveCalls[0]?.action, { type: 'apply-state', state: whiteState });
+
+    const colorState = {
+      power: true,
+      mode: 'colour',
+      color: { red: 255, green: 0, blue: 0 },
+      brightness: 430,
+    } as const;
+    const favoriteResponse = await context.server.inject({
+      method: 'POST', url: '/api/v1/presets', headers: mutationHeaders,
+      payload: { name: 'Favorite red', category: 'favorite', state: colorState },
+    });
+    assert.equal(favoriteResponse.statusCode, 201);
+    const favoriteId = favoriteResponse.json().id as string;
+
+    const favoriteApplied = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'all' }, action: { type: 'preset', presetId: favoriteId } },
+    });
+    assert.equal(favoriteApplied.statusCode, 202);
+    const collectiveCalls = context.collectiveCalls.slice(1);
+    assert.deepEqual(collectiveCalls.map(call => call.action), [
+      { type: 'apply-state', state: colorState },
+      { type: 'apply-state', state: colorState },
+    ]);
+    assert.equal(new Set(collectiveCalls.map(call => call.commandId)).size, 1);
+    assert.deepEqual(favoriteApplied.json().result.results.map((member: { deviceId: string }) => member.deviceId), [
+      firstId, secondRegistration.publicId,
+    ]);
+
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(state.json().favorites, [firstId]);
+    assert.deepEqual(state.json().presets.map((preset: { category: string }) => preset.category), ['preset', 'favorite']);
+  } finally {
+    await context.close();
+  }
+});
+
 test('resolves groups, temporary selections, and all devices once without changing groups on selection', async () => {
   const context = await createApiContext();
   try {
@@ -204,6 +274,13 @@ test('resolves groups, temporary selections, and all devices once without changi
 
     const temporaryState = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.equal(temporaryState.json().groups.length, 2);
+    const groupedHistory = temporaryState.json().commands.find((command: { commandId: string }) => command.commandId === grouped.json().commandId);
+    assert.deepEqual(groupedHistory.target, { type: 'group', groupId: firstGroupId });
+    assert.deepEqual(groupedHistory.results, [
+      { deviceId: firstId, status: 'requested' },
+      { deviceId: secondId, status: 'requested' },
+    ]);
+    assert.doesNotMatch(temporaryState.body, /private driver detail|synthetic-device-1/);
     const deleted = await context.server.inject({
       method: 'DELETE', url: `/api/v1/groups/${overlappingGroupId}`, headers: mutationHeaders, payload: {},
     });

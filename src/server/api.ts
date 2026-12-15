@@ -141,7 +141,7 @@ function normalizeCommandResult(
   };
 }
 
-function normalizedCommandResults(services: ApiServices, snapshot: AppSnapshot): readonly CommandResult[] {
+function normalizedCommandResults(services: ApiServices): readonly CommandResult[] {
   if (!services.devices.commandResults) return [];
   const results = services.devices.commandResults();
   if (!Array.isArray(results)) throw new Error('Command results are invalid');
@@ -310,7 +310,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     let commands: readonly CommandResult[];
     try {
       devices = normalizedDevices(services, snapshot);
-      commands = normalizedCommandResults(services, snapshot);
+      commands = normalizedCommandResults(services);
     } catch {
       throw serviceUnavailable('device_runtime_unavailable', 'Device state is temporarily unavailable');
     }

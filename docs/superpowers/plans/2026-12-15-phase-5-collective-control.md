@@ -103,11 +103,11 @@
 - Produces: an internal typed `apply-state` command carrying a validated `LightingState`; each member writes the complete compatible DP20–24 state once through its existing queue and reconciliation path.
 - A lighting favorite is a `Preset` with category `favorite`; `Preferences.favoriteDeviceIds` remains device bookmarking.
 
-- [ ] **Step 1: Write failing tests** for white and RGB preset values, `favorite` category application, unsupported mode outcomes, overlapping persisted group membership, and group metadata CRUD producing no device command.
-- [ ] **Step 2: Run focused tests and verify the intended failures.**
-- [ ] **Step 3: Implement the internal full-state command and capability checks.** White state preserves power, brightness, and relative temperature; color state preserves power, RGB, and native brightness.
-- [ ] **Step 4: Run focused tests, `npm run typecheck`, and `npm run lint`.**
-- [ ] **Step 5: Commit** as `feat: apply lighting presets to collective targets`.
+- [x] **Step 1: Write failing tests** for white and RGB preset values, `favorite` category application, unsupported mode outcomes, overlapping persisted group membership, and group metadata CRUD producing no device command.
+- [x] **Step 2: Run focused tests and verify the intended failures.**
+- [x] **Step 3: Implement the internal full-state command and capability checks.** White state preserves power, brightness, and relative temperature; color state preserves power, RGB, and native brightness.
+- [x] **Step 4: Run focused tests, `npm run typecheck`, and `npm run lint`.**
+- [x] **Step 5: Commit** as `feat: apply lighting presets to collective targets`.
 
 ### Task 5: Documentation and full validation
 

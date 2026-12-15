@@ -7,7 +7,7 @@ import { StateStore } from '../src/server/state-store.js';
 import { DeviceRuntime, type RuntimeClient, type RuntimeDataPoints } from '../src/server/device-runtime.js';
 import type { DeviceRegistration } from '../src/server/state-schema.js';
 import type { DeviceAlias } from '../src/shared/capabilities.js';
-import type { CommandResult, CommandTarget, LightingCommand } from '../src/shared/contracts.js';
+import type { CommandResult, CommandTarget, DeviceCommand, LightingCommand, LightingState } from '../src/shared/contracts.js';
 import { encodeColor } from '../src/server/profiles.js';
 
 const network = { localAddress: '192.168.68.72', netmask: '255.255.252.0' };
@@ -118,7 +118,7 @@ async function createContext(options: {
 
 interface CommandApi {
   submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult | undefined;
-  submitCollectiveCommand?(commandId: string, target: CommandTarget, deviceId: string, action: LightingCommand): CommandResult | undefined;
+  submitCollectiveCommand?(commandId: string, target: CommandTarget, deviceId: string, action: DeviceCommand): CommandResult | undefined;
   commandResults(): readonly CommandResult[];
 }
 
@@ -204,6 +204,43 @@ test('runs a collective request in parallel and stores one result with independe
     assert.deepEqual(context.clients[0]!.writes, [{ '20': false }]);
     assert.deepEqual(context.clients[1]!.writes, [{ '20': false }]);
     assert.ok(Math.abs(context.clients[0]!.writeStartedAt[0]! - context.clients[1]!.writeStartedAt[0]!) < 100);
+  } finally {
+    await context.close();
+  }
+});
+
+test('applies complete white and RGB states through one existing queue command', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 600, '23': 700 });
+    const api = collectiveCommandApi(context.runtime);
+    const target: CommandTarget = { type: 'device', deviceId: registration.publicId };
+    const whiteState: LightingState = { power: false, mode: 'white', brightness: 320, temperature: 120 };
+    api.submitCollectiveCommand('white-state-preset', target, registration.publicId, { type: 'apply-state', state: whiteState });
+    await waitForCommand(context.runtime, 'white-state-preset', 'confirmed');
+    assert.deepEqual(client.writes[0], { '20': false, '21': 'white', '22': 320, '23': 120 });
+
+    const colorState: LightingState = {
+      power: true,
+      mode: 'colour',
+      color: { red: 255, green: 0, blue: 0 },
+      brightness: 430,
+    };
+    api.submitCollectiveCommand('color-state-favorite', target, registration.publicId, { type: 'apply-state', state: colorState });
+    await waitForCommand(context.runtime, 'color-state-favorite', 'confirmed');
+    assert.deepEqual(client.writes[1], { '20': true, '21': 'colour', '24': encodeColor({ hue: 0, saturation: 1000, value: 430 }) });
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 430,
+    });
+
+    const unsupportedState: LightingState = { power: true, mode: 'white', brightness: 5, temperature: 120 };
+    const unsupported = api.submitCollectiveCommand('unsupported-state', target, registration.publicId, {
+      type: 'apply-state', state: unsupportedState,
+    });
+    assert.equal(unsupported?.status, 'unsupported');
+    assert.equal(client.writes.length, 2);
   } finally {
     await context.close();
   }
@@ -391,10 +428,19 @@ test('ignores events from a replaced connection and advances runtime revision on
     const afterKnownState = revision();
     assert.ok(afterKnownState > 0);
 
+    const beforeDuplicateReport = context.runtime.listDevices([registration])[0]!;
     firstClient.emit({ '22': 400, '25': 'ignored' });
-    assert.equal(revision(), afterKnownState);
+    const afterDuplicateReport = context.runtime.listDevices([registration])[0]!;
+    assert.deepEqual(afterDuplicateReport.state, beforeDuplicateReport.state);
+    assert.equal(revision(), afterKnownState + Number(afterDuplicateReport.lastSeenAt !== beforeDuplicateReport.lastSeenAt));
+
+    const beforeBrightnessChange = context.runtime.listDevices([registration])[0]!;
+    const beforeBrightnessRevision = revision();
     firstClient.emit({ '22': 500 });
-    assert.equal(revision(), afterKnownState + 1);
+    const afterBrightnessChange = context.runtime.listDevices([registration])[0]!;
+    assert.equal(revision(), beforeBrightnessRevision +
+      Number(JSON.stringify(afterBrightnessChange.state) !== JSON.stringify(beforeBrightnessChange.state)) +
+      Number(afterBrightnessChange.lastSeenAt !== beforeBrightnessChange.lastSeenAt));
 
     const moved = { ...registration, identity: { ...registration.identity, host: '192.168.68.81' } };
     await context.runtime.sync([moved]);

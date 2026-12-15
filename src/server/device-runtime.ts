@@ -561,8 +561,25 @@ export class DeviceRuntime {
       case 'brightness': return capabilities.white.brightness.maximum >= 10 && capabilities.color.brightness.maximum >= 10;
       case 'mode': return capabilities.modes.includes(action.value);
       case 'temperature': return capabilities.modes.includes('white');
-      case 'apply-state': return false;
+      case 'apply-state': {
+        if (!capabilities.power) return false;
+        if (action.state.mode === 'white') {
+          return capabilities.modes.includes('white') &&
+            this.supportsRange(capabilities.white.brightness, action.state.brightness) &&
+            this.supportsRange(capabilities.white.temperature, action.state.temperature);
+        }
+        return capabilities.modes.includes('colour') &&
+          this.supportsRange(capabilities.color.brightness, action.state.brightness) &&
+          this.supportsRange(capabilities.color.red, action.state.color.red) &&
+          this.supportsRange(capabilities.color.green, action.state.color.green) &&
+          this.supportsRange(capabilities.color.blue, action.state.color.blue);
+      }
     }
+  }
+
+  private supportsRange(range: { readonly minimum: number; readonly maximum: number; readonly step: number }, value: number): boolean {
+    return Number.isInteger(value) && value >= range.minimum && value <= range.maximum &&
+      (value - range.minimum) % range.step === 0;
   }
 
   private recordCommandResult(result: CommandResult): CommandResult {
@@ -652,7 +669,22 @@ export class DeviceRuntime {
   }
 
   private commandPoints(state: RuntimeState, action: DeviceCommand): RuntimeDataPoints | undefined {
-    if (action.type === 'apply-state') return undefined;
+    if (action.type === 'apply-state') {
+      if (action.state.mode === 'white') {
+        return {
+          '20': action.state.power,
+          '21': 'white',
+          '22': action.state.brightness,
+          '23': action.state.temperature,
+        } as RuntimeDataPoints;
+      }
+      const color = rgbToHsv(action.state.color);
+      return {
+        '20': action.state.power,
+        '21': 'colour',
+        '24': encodeColor({ ...color, value: action.state.brightness }),
+      } as RuntimeDataPoints;
+    }
     if (action.type === 'power') return { '20': action.value } as RuntimeDataPoints;
     if (action.type === 'color') {
       const requestedColor = rgbToHsv(action.color);
