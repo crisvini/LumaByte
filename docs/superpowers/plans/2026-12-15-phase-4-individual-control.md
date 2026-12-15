@@ -94,11 +94,11 @@
 - `GET /api/v1/state` includes bounded updated command results.
 - Validation, unknown device, unsupported capability, runtime failure, and command outcomes use stable public shapes without private detail.
 
-- [ ] Write API tests for each action, malformed/extra fields, group target rejection, missing device, offline/unsupported result shape, HTTP 202, state polling, local-origin guard, and redaction.
-- [ ] Run `npm run test:poc` and confirm the route and result expectations fail.
-- [ ] Implement the route and connect it to the runtime service without changing production bind/security settings.
-- [ ] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
-- [ ] Commit as `feat: add individual lighting commands API`.
+- [x] Write API tests for each action, malformed/extra fields, group target rejection, missing device, offline/unsupported result shape, HTTP 202, state polling, local-origin guard, and redaction.
+- [x] Run `npm run test:poc` and confirm the route and result expectations fail.
+- [x] Implement the route and connect it to the runtime service without changing production bind/security settings.
+- [x] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
+- [x] Commit as `feat: add individual lighting commands API`.
 
 ### Task 5: Documentation, full verification, and production API session
 

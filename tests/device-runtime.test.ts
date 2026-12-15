@@ -392,6 +392,22 @@ test('returns unavailable immediately and does not replay a command after reconn
   }
 });
 
+test('advances the public state revision when a command result is added without changing lamp state', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    const before = context.runtime.stateRevision;
+    client.connected = false;
+    const result = commandApi(context.runtime).submitCommand('unavailable-revision', registration.publicId, { type: 'power', value: false });
+    assert.equal(result.status, 'unavailable');
+    assert.equal(context.runtime.stateRevision, before + 1);
+  } finally {
+    await context.close();
+  }
+});
+
 test('reports unsupported and failed operations without exposing driver details', async () => {
   const context = await createContext({ commandIntervalMs: 0 });
   try {

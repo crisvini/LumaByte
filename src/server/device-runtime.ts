@@ -505,8 +505,10 @@ export class DeviceRuntime {
   }
 
   private recordCommandResult(result: CommandResult): CommandResult {
+    const previous = this.commandResultsById.get(result.commandId);
     if (!this.commandResultsById.has(result.commandId)) this.commandResultOrder.push(result.commandId);
     this.commandResultsById.set(result.commandId, structuredClone(result));
+    if (JSON.stringify(previous) !== JSON.stringify(result)) this.revision += 1;
     while (this.commandResultOrder.length > maximumCommandResults) {
       const removableIndex = this.commandResultOrder.findIndex(commandId => {
         const current = this.commandResultsById.get(commandId);

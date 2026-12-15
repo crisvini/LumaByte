@@ -32,6 +32,14 @@ test('rejects external origins and cross-site fetches', async () => {
       headers: { host: 'localhost:4780', 'sec-fetch-site': 'cross-site' },
     });
     assert.equal(crossSite.statusCode, 403);
+
+    const externalCommand = await isolatedServer.inject({
+      method: 'POST',
+      url: '/api/v1/commands',
+      headers: { host: 'localhost:4780', origin: 'http://example.invalid', 'content-type': 'application/json' },
+      payload: { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
+    });
+    assert.equal(externalCommand.statusCode, 403);
   } finally {
     await isolatedServer.close();
   }

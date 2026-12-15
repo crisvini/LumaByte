@@ -45,3 +45,26 @@ test('rejects malformed fields, extra keys, and values outside proven ranges', (
     expect(parse(value)).toBeUndefined();
   }
 });
+
+test('validates an individual device target and rejects collective targets', () => {
+  const parse = (validation as unknown as Record<string, unknown>)['parseLightingCommandRequest'];
+  expect(parse, 'parseLightingCommandRequest must be exported').toBeTypeOf('function');
+  if (typeof parse !== 'function') return;
+  const requestParser = parse as Parser;
+
+  expect(requestParser({
+    target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' },
+    action: { type: 'power', value: true },
+  })).toEqual({
+    target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' },
+    action: { type: 'power', value: true },
+  });
+  for (const value of [
+    { target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
+    { target: { type: 'device', deviceId: 'not-a-uuid' }, action: { type: 'power', value: true } },
+    { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001', host: '192.0.2.1' }, action: { type: 'power', value: true } },
+    { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true }, extra: true },
+  ]) {
+    expect(requestParser(value)).toBeUndefined();
+  }
+});

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
-import type { Device, Group, LightingState, Preferences, Preset } from '../shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, Device, Group, LightingCommand, LightingState, Preferences, Preset } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import {
@@ -10,6 +10,7 @@ import {
   parseDevicePatch,
   parseGroupCreate,
   parseGroupPatch,
+  parseLightingCommandRequest,
   parsePreferencesPatch,
   parsePresetCreate,
   parsePresetPatch,
@@ -32,6 +33,8 @@ export interface DeviceRegistrationSeed {
 export interface DeviceApiService {
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[];
   readonly stateRevision?: number;
+  submitCommand?(commandId: string, deviceId: string, action: LightingCommand): CommandResult;
+  commandResults?(): readonly CommandResult[];
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
   sync(registrations: readonly DeviceRegistration[]): void | Promise<void>;
@@ -56,6 +59,7 @@ interface NormalizedStateResponse {
   readonly presets: readonly Preset[];
   readonly favorites: readonly string[];
   readonly preferences: Preferences;
+  readonly commands: readonly CommandResult[];
 }
 
 const displayNames: Readonly<Record<DeviceAlias, string>> = {
@@ -64,6 +68,41 @@ const displayNames: Readonly<Record<DeviceAlias, string>> = {
 };
 
 const protocols = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
+const publicCommandStatuses = new Set<CommandMemberStatus>(['requested', 'pending', 'confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
+
+function normalizeCommandResult(value: unknown, registrations: readonly DeviceRegistration[], expectedDeviceId?: string): CommandResult | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (!validResourceId(candidate.commandId) || typeof candidate.target !== 'object' || candidate.target === null || Array.isArray(candidate.target)) return undefined;
+  const target = candidate.target as Record<string, unknown>;
+  if (target.type !== 'device' || !validResourceId(target.deviceId) ||
+      (expectedDeviceId !== undefined && target.deviceId !== expectedDeviceId) ||
+      !registrations.some(registration => registration.publicId === target.deviceId) ||
+      typeof candidate.status !== 'string' || !publicCommandStatuses.has(candidate.status as CommandMemberStatus) ||
+      !Array.isArray(candidate.results)) return undefined;
+  const result = candidate.results.find(item => typeof item === 'object' && item !== null && !Array.isArray(item) &&
+    (item as Record<string, unknown>).deviceId === target.deviceId) as Record<string, unknown> | undefined;
+  if (!result || typeof result.status !== 'string' || !publicCommandStatuses.has(result.status as CommandMemberStatus)) return undefined;
+  const status = candidate.status as CommandMemberStatus;
+  const memberStatus = result.status as CommandMemberStatus;
+  if (memberStatus !== status) return undefined;
+  return {
+    commandId: candidate.commandId,
+    target: { type: 'device', deviceId: target.deviceId },
+    status,
+    results: [{ deviceId: target.deviceId, status: memberStatus }],
+  };
+}
+
+function normalizedCommandResults(services: ApiServices, snapshot: AppSnapshot): readonly CommandResult[] {
+  if (!services.devices.commandResults) return [];
+  const results = services.devices.commandResults();
+  if (!Array.isArray(results)) throw new Error('Command results are invalid');
+  return results.slice(-100).flatMap(result => {
+    const normalized = normalizeCommandResult(result, snapshot.registrations);
+    return normalized ? [normalized] : [];
+  });
+}
 
 function isSafeText(value: unknown, maximumLength: number): value is string {
   if (typeof value !== 'string' || value.length < 1 || value.length > maximumLength) return false;
@@ -203,8 +242,10 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
   server.get('/api/v1/state', async (): Promise<NormalizedStateResponse> => {
     const snapshot = services.store.snapshot;
     let devices: readonly Device[];
+    let commands: readonly CommandResult[];
     try {
       devices = normalizedDevices(services, snapshot);
+      commands = normalizedCommandResults(services, snapshot);
     } catch {
       throw serviceUnavailable('device_runtime_unavailable', 'Device state is temporarily unavailable');
     }
@@ -218,6 +259,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       presets: snapshot.presets,
       favorites: snapshot.preferences.favoriteDeviceIds,
       preferences: snapshot.preferences,
+      commands,
     };
   });
 
@@ -229,6 +271,27 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw serviceUnavailable('discovery_unavailable', 'Local device discovery is unavailable');
+    }
+  });
+
+  server.post('/api/v1/commands', async (request, reply) => {
+    const body = parseLightingCommandRequest(request.body);
+    if (!body) failValidation();
+    const registration = requireDevice(services.store.snapshot, body.target.deviceId);
+    if (!services.devices.submitCommand) {
+      throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+    }
+    const commandId = randomUUID();
+    try {
+      const rawResult = services.devices.submitCommand(commandId, registration.publicId, body.action);
+      const result = normalizeCommandResult(rawResult, [registration], registration.publicId);
+      if (!result || result.commandId !== commandId) {
+        throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+      }
+      return reply.code(202).send(result);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
     }
   });
 

@@ -38,6 +38,11 @@ export interface PreferencesPatchBody {
   readonly favoriteDeviceIds: readonly string[];
 }
 
+export interface LightingCommandRequestBody {
+  readonly target: { readonly type: 'device'; readonly deviceId: string };
+  readonly action: LightingCommand;
+}
+
 export interface CandidateRegistration {
   readonly alias: DeviceAlias;
   readonly identity: DeviceIdentity;
@@ -115,6 +120,15 @@ export function parseLightingCommand(value: unknown): LightingCommand | undefine
       : undefined;
   }
   return undefined;
+}
+
+export function parseLightingCommandRequest(value: unknown): LightingCommandRequestBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['target', 'action'])) return undefined;
+  const target = record(body.target);
+  if (!target || !exactKeys(target, ['type', 'deviceId']) || target.type !== 'device' || !validId(target.deviceId)) return undefined;
+  const action = parseLightingCommand(body.action);
+  return action ? { target: { type: 'device', deviceId: target.deviceId }, action } : undefined;
 }
 
 function validCandidateId(value: unknown): value is string {

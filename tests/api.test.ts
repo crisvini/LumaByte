@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildServer } from '../src/server/app.js';
 import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
+import type { CommandMemberStatus, CommandResult, LightingCommand } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
 
 const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
@@ -15,9 +16,36 @@ async function createApiContext() {
   const store = await StateStore.open({ directory, server: serverSettings });
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
   let runtimeRevision = 0;
+  let nextCommandStatus: CommandMemberStatus = 'requested';
+  const commandResults = new Map<string, CommandResult>();
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
     advanceStateRevision() { runtimeRevision += 1; },
+    setNextCommandStatus(status: CommandMemberStatus) { nextCommandStatus = status; },
+    setCommandStatus(commandId: string, status: CommandMemberStatus) {
+      const current = commandResults.get(commandId);
+      if (!current) return;
+      commandResults.set(commandId, {
+        ...current,
+        status,
+        results: current.results.map(result => ({ ...result, status })),
+      });
+      runtimeRevision += 1;
+    },
+    commandResults() { return [...commandResults.values()]; },
+    submitCommand(commandId: string, deviceId: string, action: LightingCommand) {
+      void action;
+      const result = {
+        commandId,
+        target: { type: 'device', deviceId },
+        status: nextCommandStatus,
+        results: [{ deviceId, status: nextCommandStatus, message: 'private driver detail' }],
+        privateDeviceId: 'synthetic-device-1',
+      } as unknown as CommandResult;
+      commandResults.set(commandId, result);
+      runtimeRevision += 1;
+      return result;
+    },
     listDevices(registrations: typeof store.snapshot.registrations) {
       return registrations.map(registration => ({
         id: registration.publicId,
@@ -74,6 +102,7 @@ test('returns normalized state and safe discovery candidates without private ide
       presets: [],
       favorites: [],
       preferences: { favoriteDeviceIds: [] },
+      commands: [],
     });
 
     const discovered = await context.server.inject({ method: 'POST', url: '/api/v1/discover', headers: mutationHeaders, payload: {} });
@@ -82,6 +111,92 @@ test('returns normalized state and safe discovery candidates without private ide
       candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
     });
     assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('accepts only individual device commands and exposes normalized results from state', async () => {
+  const context = await createApiContext();
+  try {
+    const device = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const deviceId = device.json().id as string;
+    const actions: LightingCommand[] = [
+      { type: 'power', value: true },
+      { type: 'color', color: { red: 255, green: 0, blue: 0 } },
+      { type: 'brightness', percent: 75 },
+      { type: 'mode', value: 'white' },
+      { type: 'temperature', value: 0 },
+    ];
+    const accepted = [] as Array<{ commandId: string; status: string }>;
+    for (const action of actions) {
+      const response = await context.server.inject({
+        method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+        payload: { target: { type: 'device', deviceId }, action },
+      });
+      assert.equal(response.statusCode, 202);
+      const result = response.json() as { commandId: string; target: { type: string; deviceId: string }; status: string; results: Array<{ deviceId: string; status: string }> };
+      assert.match(result.commandId, /^[0-9a-f-]{36}$/i);
+      assert.equal(result.target.type, 'device');
+      assert.equal(result.target.deviceId, deviceId);
+      assert.equal(result.status, 'requested');
+      assert.deepEqual(result.results, [{ deviceId, status: 'requested' }]);
+      accepted.push({ commandId: result.commandId, status: result.status });
+      assert.doesNotMatch(response.body, /private driver detail|synthetic-device-1|localKey|host|rawPayload/i);
+    }
+
+    context.devices.setCommandStatus(accepted[0]!.commandId, 'confirmed');
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.equal(state.json().commands.length, 5);
+    assert.equal(state.json().commands[0].status, 'confirmed');
+    assert.equal(state.json().revision, context.store.snapshot.revision + 6);
+    assert.doesNotMatch(state.body, /private driver detail|synthetic-device-1|localKey|host|rawPayload/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('returns valid unavailable outcomes with HTTP 202 for registered devices', async () => {
+  const context = await createApiContext();
+  try {
+    const device = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const deviceId = device.json().id as string;
+    context.devices.setNextCommandStatus('unavailable');
+    const response = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'device', deviceId }, action: { type: 'power', value: false } },
+    });
+    assert.equal(response.statusCode, 202);
+    assert.equal(response.json().status, 'unavailable');
+    assert.deepEqual(response.json().results, [{ deviceId, status: 'unavailable' }]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('rejects group and unknown device targets with stable errors', async () => {
+  const context = await createApiContext();
+  try {
+    const groupTarget = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
+    });
+    assert.equal(groupTarget.statusCode, 400);
+    assert.deepEqual(groupTarget.json(), { error: { code: 'invalid_request', message: 'Request validation failed' } });
+
+    const unknownDevice = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'device', deviceId: '00000000-0000-4000-8000-000000000001' }, action: { type: 'power', value: true } },
+    });
+    assert.equal(unknownDevice.statusCode, 404);
+    assert.deepEqual(unknownDevice.json(), { error: { code: 'not_found', message: 'Device not found' } });
   } finally {
     await context.close();
   }
@@ -146,7 +261,7 @@ test('registers a discovered device with a stable public ID and rejects duplicat
     const commandRoute = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders, payload: {},
     });
-    assert.equal(commandRoute.statusCode, 404);
+    assert.equal(commandRoute.statusCode, 400);
   } finally {
     await context.close();
   }
