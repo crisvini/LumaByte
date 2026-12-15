@@ -11,3 +11,4 @@ credentials/
 playwright-report/
 test-results/
 .superpowers/
+.worktrees/
