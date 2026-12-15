@@ -2,14 +2,15 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLocalTuyaClient } from '@open-tuya/local';
-import { discoverOnInterface } from './discovery.js';
-import { prepareValidation } from './validation.js';
+import { discoverOnInterface, matchesKnownDevice } from './discovery.js';
+import { runPhysicalValidation } from './validation.js';
+import { createInterface } from 'node:readline/promises';
 import { spawn } from 'node:child_process';
 import { isPrivateOnSubnet } from './network.js';
 
 type Alias = 'bulb-1' | 'bulb-2';
 type Version = '3.1' | '3.2' | '3.3' | '3.4' | '3.5';
-type Device = { id: string; cloudProductId?: string; lanProductKey?: string; host?: string; version?: Version };
+type Device = { id: string; cloudProductId?: string; lanProductKey?: string; observedProductKey?: string; host?: string; version?: Version };
 type Config = { localAddress: string; netmask: string; devices: Record<Alias, Device> };
 const configPath = join(process.env.LOCALAPPDATA ?? '', 'LumaByte', 'poc-devices.json');
 async function loadConfig(): Promise<Config> {
@@ -54,6 +55,12 @@ async function main(): Promise<void> {
   const selected = process.argv[3] === '--device' ? process.argv[4] : undefined;
   const aliases: Alias[] = command === 'validate' && process.argv[3] === '--both' && process.argv.length === 4 ? ['bulb-1','bulb-2'] : selected === 'bulb-1' || selected === 'bulb-2' ? [selected] : [];
   if (!aliases.length || (selected && process.argv.length !== 5)) throw new Error('Specify --device bulb-1 or bulb-2, or validate --both');
+  let found: Awaited<ReturnType<typeof discoverOnInterface>> | undefined;
+  if (command === 'validate') {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Physical validation requires an interactive terminal');
+    console.log('Checking device announcements on the authorized Ethernet interface...');
+    found = await discoverOnInterface(c.localAddress, c.netmask, c.devices);
+  }
   let failed = false;
   for (const alias of aliases) {
     const d = c.devices[alias];
@@ -71,13 +78,31 @@ async function main(): Promise<void> {
         console.log(`${alias}: LAN read succeeded; protocol ${d.version}${d.version === '3.1' ? ' (read alone does not prove the key)' : ''}`);
         console.log(JSON.stringify(points, null, 2));
       } else {
-        const prepared = prepareValidation(alias, points);
-        console.log(`${alias}: snapshot is suitable for preparing ${prepared.stages.join(', ')}; no physical validation performed.`);
-        console.log(`${alias}: writes blocked: product association is unresolved and physical test execution is not implemented.`);
+        const observed = found?.accepted.get(alias) ?? found?.unverified.get(alias) ?? found?.mismatches.get(alias);
+        if (!observed || !matchesKnownDevice(observed, d)) throw new Error('Device announcement changed or was not observed');
+        const rl = createInterface({input:process.stdin,output:process.stdout});
+        const controller = new AbortController();
+        const interrupt = () => { controller.abort(); rl.close(); };
+        process.on('SIGINT', interrupt);
+        rl.on('SIGINT', interrupt);
+        const ask = async (message:string) => {
+          const answer = await rl.question(`${message} [y/N] `, {signal:controller.signal});
+          return ['y','yes','s','sim'].includes(answer.trim().toLowerCase());
+        };
+        try {
+          console.log(`${alias} (${d.host}): tests change power, RGB, brightness, white and temperature; initial state will be restored.`);
+          await runPhysicalValidation(alias, client, ask, ask, true, controller.signal);
+          console.log(`${alias}: physical observations accepted and initial state read back.`);
+        } finally { process.off('SIGINT', interrupt); rl.close(); }
       }
-    } catch { console.error(`${alias}: read or preparation failed; no physical validation performed.`); failed = true; }
+    } catch (error) {
+      const detail = error instanceof AggregateError ? error.cause : error;
+      const code = detail && typeof detail === 'object' && 'code' in detail && typeof detail.code === 'string' && /^[A-Z_]+$/.test(detail.code) ? ` (${detail.code})` : '';
+      console.error(`${alias}: ${error instanceof AggregateError ? 'restoration could not be confirmed' : 'validation or read failed; check the light and its initial state'}${code}.`);
+      failed = true;
+    }
     finally { key?.fill(0); await client?.close(); }
   }
-  if (failed || command === 'validate') process.exitCode = 1;
+  if (failed) process.exitCode = 1;
 }
 main().catch((error: unknown) => { const safe = error instanceof Error && /^(Usage:|Physical validation|Invalid local configuration|Discovery blocked:|Specify --device|Configure a verified|Credential unavailable|Credential helper|Connection did not become ready)/.test(error.message) ? error.message : 'PoC failed. Check local configuration, network and credentials.'; console.error(safe); process.exitCode = 1; });

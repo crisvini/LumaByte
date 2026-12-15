@@ -50,3 +50,7 @@ export async function discoverOnInterface(local: string, mask: string, expected:
     await Promise.all(sockets.map(socket => new Promise<void>(resolve => { try { socket.close(() => resolve()); } catch { resolve(); } })));
   }
 }
+
+export function matchesKnownDevice(device: DiscoveredTuyaDevice, expected: {id:string; observedProductKey?:string; host?:string; version?:string}): boolean {
+  return Boolean(expected.observedProductKey) && device.deviceId === expected.id && device.productKey === expected.observedProductKey && device.host === expected.host && device.version === expected.version;
+}
