@@ -1,0 +1,88 @@
+export type LightingMode = 'white' | 'colour';
+
+export type DeviceAvailability = 'online' | 'offline' | 'unknown';
+
+export interface NumericRange {
+  readonly minimum: number;
+  readonly maximum: number;
+  readonly step: number;
+}
+
+export interface DeviceCapabilities {
+  readonly power: boolean;
+  readonly modes: readonly LightingMode[];
+  readonly white: {
+    readonly brightness: NumericRange;
+    readonly temperature: NumericRange & { readonly unit: 'relative' };
+  };
+  readonly color: {
+    readonly hue: NumericRange;
+    readonly saturation: NumericRange;
+    readonly value: NumericRange;
+  };
+}
+
+export interface HsvColor {
+  readonly hue: number;
+  readonly saturation: number;
+  readonly value: number;
+}
+
+export type LightingState =
+  | {
+      readonly power: boolean;
+      readonly mode: 'white';
+      readonly brightness: number;
+      readonly temperature: number;
+    }
+  | {
+      readonly power: boolean;
+      readonly mode: 'colour';
+      readonly color: HsvColor;
+    };
+
+export interface Device {
+  readonly id: string;
+  readonly name: string;
+  readonly model: string;
+  readonly availability: DeviceAvailability;
+  readonly capabilities: DeviceCapabilities;
+  readonly state: LightingState | null;
+  readonly lastSeenAt?: string;
+}
+
+export interface Group {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceIds: readonly string[];
+}
+
+export type PresetCategory = 'preset' | 'favorite';
+
+export interface Preset {
+  readonly id: string;
+  readonly name: string;
+  readonly category: PresetCategory;
+  readonly state: LightingState;
+}
+
+export type CommandTarget =
+  | { readonly type: 'device'; readonly deviceId: string }
+  | { readonly type: 'group'; readonly groupId: string }
+  | { readonly type: 'selection'; readonly deviceIds: readonly string[] }
+  | { readonly type: 'all' };
+
+export type CommandMemberStatus = 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'failed';
+
+export interface CommandMemberResult {
+  readonly deviceId: string;
+  readonly status: CommandMemberStatus;
+  readonly message?: string;
+}
+
+export interface CommandResult {
+  readonly commandId: string;
+  readonly target: CommandTarget;
+  readonly status: 'pending' | 'confirmed' | 'partial' | 'failed';
+  readonly results: readonly CommandMemberResult[];
+}
