@@ -107,10 +107,10 @@
 - Create: `docs/phase-4-individual-control.md`
 - Test: all automated suites and the production API build.
 
-- [ ] Update docs with the exact command schema, DPs, reconciliation states, boundaries, and separate simulated/physical evidence.
-- [ ] Run `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`, and `npm run test:e2e` with process-local portable Node PATH.
-- [ ] Start the real production build on loopback; verify discovery, both device states, commands through HTTP, polling, restart read-only behavior, and restoration of each initial state. Do not print identity or state-record data.
-- [ ] Check `git diff --check`, source/docs/build output for forbidden private material, and final branch/status.
+- [x] Update docs with the exact command schema, DPs, reconciliation states, boundaries, and separate simulated/physical evidence.
+- [x] Run `npm test`, `npm run typecheck`, `npm run lint`, `npm run build`, and `npm run test:e2e` with process-local portable Node PATH.
+- [x] Start the real production build on loopback; verify discovery, both device states, commands through HTTP, polling, restart read-only behavior, and restoration of each initial state. Do not print identity or state-record data. Discovery returned one candidate per scan despite two registered/online devices; record the discrepancy.
+- [x] Check `git diff --check`, source/docs/build output for forbidden private material, and final branch/status. The ID-shape scan was clear; all six assignment-shaped matches were synthetic fixtures.
 - [ ] Commit as `docs: document Phase 4 individual lighting control`.
 - [ ] Push `phase-4-individual-control` to GitHub without merging it.
 

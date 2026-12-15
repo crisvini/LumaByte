@@ -10,13 +10,15 @@ The backend uses the Fastify 5 compatible `@fastify/static` 11.x line; compatibi
 | --- | --- | --- |
 | Strict typecheck | `npm run typecheck` | Web, server, shared contracts, tests, and tool configuration |
 | Lint | `npm run lint` | TypeScript and JavaScript source/configuration |
-| Unit and component tests | `npm run test:web` | Vitest contracts, runtime configuration, and React Testing Library |
-| PoC regression | `npm run test:poc` | Discovery, profiles, network checks, guarded validation and restoration using synthetic clients |
+| Unit and component tests | `npm run test:web` | Vitest contracts, color conversion, command validation, runtime configuration, and React Testing Library |
+| PoC and backend regression | `npm run test:poc` | Discovery, profiles, color state, partial DP events, command queue/reconciliation, API outcomes, network checks, guarded validation and restoration using synthetic clients |
 | Windows task manager | `npm run test:management` | Absolute paths, task settings, ownership checks, and non-mutating status; does not install or remove a task |
 | Credential store | `npm run test:powershell` | DPAPI helper behavior with fictional key material only |
 | Complete automated suite | `npm test` | Vitest, PoC/backend regression, credential, and management-script tests |
 | Browser smoke | `npm run test:e2e` | Playwright against the production frontend build |
 | Production build | `npm run build` | Strict typecheck, Vite frontend, and TypeScript backend |
+
+Automated command-runtime tests use fake clients and synthetic data. They cover conversion and rounding, independent brightness, relative temperature limits, explicit mode changes, validation, queue ordering and coalescing, offline rejection, timeout read-before-retry, command status reconciliation, partial/external reports, stale connection events, state revisions, and API redaction. These simulations do not establish physical lighting behavior.
 
 Install the Chromium test browser once when needed:
 
@@ -26,9 +28,11 @@ npx playwright install chromium
 
 ## Physical evidence and LAN scope
 
-The accepted Phase 1 physical results are recorded in [phase-0-1-progress.md](phase-0-1-progress.md). They cover both lamps' LAN reads, power, RGB, brightness, native white, relative color temperature, parallel operation, recovery, and partial failure. Phase 3 backend tests use simulated clients and do not send lamp commands. The Phase 3 read-only production check confirmed two known states, and its results are recorded in [phase-3-local-backend.md](phase-3-local-backend.md) separately from simulations.
+The accepted Phase 1 physical results are recorded in [phase-0-1-progress.md](phase-0-1-progress.md). They cover both lamps' LAN reads, power, RGB, brightness, native white, relative color temperature, parallel operation, recovery, and partial failure. Phase 3 production evidence is recorded in [phase-3-local-backend.md](phase-3-local-backend.md). Phase 4 production API and physical readback evidence is recorded separately in [phase-4-individual-control.md](phase-4-individual-control.md); do not combine it with fixture-based tests.
 
-Device discovery and control use the local LAN. Internet disconnection is not a required test condition. Keep Windows Firewall enabled and Smart Life bindings intact. Report physical evidence separately from test fixtures and simulations.
+In the Phase 4 production session, both registered lamps were online and had known state. The real API confirmed command results for both; two discovery scans each returned one candidate. Restoration commands were confirmed, and the normalized state did not change across a production restart. This is device read/event evidence, not a new visual observation. Reconnect and external-report tests remain simulated.
+
+Device discovery and control use the local LAN. Internet disconnection is not a required test condition. Keep Windows Firewall enabled and Smart Life bindings intact. Startup/reconnect state checks are read-only, and command writes use the existing DeviceRuntime connection.
 
 ## Test data and secrets
 

@@ -85,38 +85,37 @@ The development server uses loopback port 4781 and development data under Local 
 
 ### Shared contract boundary
 
-The shared contracts represent only proven capabilities. Both profiles support power, white and color modes, white brightness from 10–1000, RGB channels from 0–255, and relative CCT from 0–1000. RGB is the canonical application representation; HEX is derived for display. The server translates this contract to and from the lamps' DP24 HSV wire encoding. Kelvin calibration is unspecified. Device protocol identifiers and raw Data Points remain inside the server; API contracts do not contain keys or session material. Command results support pending, confirmed, unavailable, unsupported, superseded, and failed per-device outcomes.
+The shared contracts represent only proven capabilities. Both profiles support power, white and color modes, white brightness from 10–1000, color brightness from 0–1000, RGB channels from 0–255, and relative CCT from 0–1000. RGB is the canonical application representation and contains full-value color; normalized color state carries brightness separately in its native range. Command brightness inputs use integer percentages from 1–100 and map to the native range. The server translates this contract to and from the lamps' DP24 HSV wire encoding. Kelvin calibration is unspecified. Device protocol identifiers and raw Data Points remain inside the server; API contracts do not contain keys or session material. Command results support requested, pending, confirmed, unavailable, unsupported, superseded, and failed outcomes.
 
 ## 5. Phase 3 — Local Backend
 
-Phase 3 is implemented on the `phase-3-local-backend` review branch. It adds production static serving on `127.0.0.1:4780`, the metadata API, isolated versioned JSON persistence with backup recovery, idempotent production import of PoC registrations, DPAPI CurrentUser reads, read-only `@open-tuya/local` state monitoring, authorized Ethernet discovery, rotating redacted logs, health diagnostics, and Windows Task Scheduler management scripts. The actual scheduled task remains unregistered until the owner runs `Install` locally.
+Phase 3 was reviewed and approved, and `phase-3-local-backend` is integrated into `main`. It adds production static serving on `127.0.0.1:4780`, the metadata API, isolated versioned JSON persistence with backup recovery, idempotent production import of PoC registrations, DPAPI CurrentUser reads, read-only `@open-tuya/local` state monitoring, authorized Ethernet discovery, rotating redacted logs, health diagnostics, and Windows Task Scheduler management scripts. The scheduled task remains unregistered; its definitive installation and bundle optimization are Phase 7 work.
 
-The API includes `GET /api/v1/health`, `GET /api/v1/state`, `POST /api/v1/discover`, CRUD routes for devices/groups/presets, and `PATCH /api/v1/preferences`. State responses are normalized and no-store. Device state remains unknown (`null`) until read; DP24 HSV is private adapter data and public color state is canonical RGB. No lighting command or aggregate execution route exists.
+The API includes health and state, discovery and metadata operations, preferences, and the Phase 4 individual command route. State responses are normalized and no-store. Device state remains unknown (`null`) until read; DP24 HSV is private adapter data and public color state is canonical RGB with independent brightness. No aggregate command or preset-application route exists.
 
-The documented API, storage, security, and Windows lifecycle details are in [phase-3-local-backend.md](phase-3-local-backend.md). Phase 3 simulations and any physical read-only evidence are listed separately in [testing.md](testing.md).
+The Phase 3 API, storage, security, and Windows lifecycle are documented in [phase-3-local-backend.md](phase-3-local-backend.md). Phase 4 command behavior is documented in [phase-4-individual-control.md](phase-4-individual-control.md). Evidence is separated in [testing.md](testing.md).
 
-## 6. Future phases
+## 6. Phase 4 and future phases
 
-These phases remain roadmap only. Do not begin them until Phase 3 has been reviewed and the owner authorizes the next phase.
+Phase 4 individual lighting control is implemented on the `phase-4-individual-control` branch and is pending review. It reuses Phase 3's backend, profiles, CLI, credential store, and DeviceRuntime connections. It adds only individual device command execution and supporting tests. Do not begin Phase 5 until Phase 4 has been reviewed and the owner authorizes it.
 
-- **Phase 4 — Individual control:** Power, RGB, brightness, native white, and relative CCT according to each confirmed profile. Reconcile command results with device reads/events.
 - **Phase 5 — Group control:** Groups, temporary selections, all devices, favorites, presets, mixed state, and per-device partial results.
 - **Phase 6 — Complete interface:** Responsive device and group layouts, accessible controls, SVG bulb visual, and the full Reactive Obsidian Aero system.
-- **Phase 7 — Stabilization:** Windows installation and lifecycle, performance, accessibility, visual review, network recovery, and capability status per device.
+- **Phase 7 — Stabilization:** Windows installation and lifecycle, performance, accessibility, visual review, network recovery, and capability status per device. Definitive Task Scheduler installation and bundle optimization remain here.
 
-### Implemented backend and API invariants
+### Phase 4 individual command invariants
 
-- Production serves the built web app and API from one Node.js process on `127.0.0.1:4780`; browser requests use relative URLs. HTTP remains local to the PC. Do not add CORS, LAN exposure, proxy trust, inbound firewall rules, or remote hosting.
-- `GET /api/v1/health` reports application version, mode, storage, device availability, and safe diagnostics. Storage degradation returns 503; a disconnected lamp does not. `GET /api/v1/state` returns a no-cache snapshot with boot ID, revision, normalized devices and capabilities, groups, favorites, and preferences.
-- `POST /api/v1/discover` serializes one bounded discovery window on the authorized Ethernet interface and returns only safe candidate metadata. Device, group, and preset collections use `POST`, `PATCH /:id`, and `DELETE /:id`; `PATCH /api/v1/preferences` updates the unique favorite-device list. Device registration uses private identities and Local Keys only inside the backend.
-- There is no `/api/v1/commands` route in Phase 3. Phase 4 and Phase 5 own all lighting-command execution and aggregated results.
-- Validate IDs, payloads, targets, capabilities, and numeric ranges on the server. Validate `Host` against `localhost` or `127.0.0.1` and the active port; ignore proxy headers. Reject external `Origin` and cross-site `Sec-Fetch-Site` requests. Mutations require the exact local origin and `application/json`, including an empty JSON object for deletion. Keep `GET` free of mutations.
+- `POST /api/v1/commands` accepts one registered device target and power, color, brightness, mode, or temperature. Group targets and preset application are excluded. Validation occurs in the server; responses use normalized public contracts.
+- Public RGB channels are full-value color and color state stores native brightness separately. Brightness commands accept integer percent and map to native DP22 white brightness or DP24 HSV value in 10-unit steps. Temperature uses relative DP23 (0–1000, warmest at 0 and coolest at 1000). Never infer Kelvin values.
+- Power writes DP20; mode writes DP21; white brightness writes DP22; relative temperature writes DP23; color and color brightness write DP24. No other DP is writable by the Phase 4 command path.
+- Each device has one ordered 150 ms rate-limited queue. Unsent same-property color/brightness updates are coalesced, the last valid value is sent, and an unavailable device does not accumulate or replay commands.
+- Results distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded. HTTP 202 and device ACK are not physical confirmation. Confirm by read or matching event; after a timeout, read before one retry. Per-mode confirmed settings are retained only in memory and restored after an explicit mode change.
+- Partial DP events merge into the existing known values. Events from replaced connections and older responses cannot replace newer state. Snapshot revision advances when persisted metadata, public lamp state, availability, or command result changes. Physical state and command results are not persisted per update.
+- Startup and reconnect remain read-only. The existing Fastify loopback and local request protections remain in force; discovery and device communication stay on the authorized Ethernet/LAN path.
 
-### Phase 4 and 5 command invariants (not implemented)
+### Phase 3 persistence, security, and diagnostics
 
-- Keep one ordered command queue per device. Group operations may run across devices concurrently and return a partial outcome for each member. During continuous slider input, send at most one intermediate update every 150 ms, replace obsolete queued values, and send the last value when input ends. Preserve visible result ordering and ignore callbacks from an old connection.
-- Startup and reconnect read the current device state and do not replay earlier commands. Confirm changes with a read or correlated device event. On timeout, read again before retrying; an acknowledgement alone remains pending. Keep per-mode confirmed settings and restore them only after an explicit mode change supported by the profile.
-- Phase 3 stores versioned JSON for devices, groups, presets, favorites, preferences, and server settings under the mode-specific Local AppData directory. The single writer validates snapshots and references, flushes a same-directory temporary file, and atomically replaces the primary while retaining a valid backup. A valid backup recovers a corrupt primary; if neither is valid, the store reports degraded health and blocks mutations. Physical state begins unknown after restart.
+- Phase 3 stores versioned JSON for devices, groups, presets, favorites, preferences, and server settings under mode-specific Local AppData. The single writer validates snapshots and references, flushes a same-directory temporary file, and atomically replaces the primary while retaining a valid backup. Physical state begins unknown after restart.
 - Local Keys remain protected by DPAPI CurrentUser. An unreadable credential makes only the affected lamp unavailable. API projections are allowlisted; keys, DPAPI blobs, raw payloads, and verbose driver errors do not enter static assets, API responses, or logs.
 - Phase 3 rotates at most three 2 MiB local log files. Logs contain fixed event codes, mode, optional coarse lamp alias, and bounded counts. Health and startup diagnostics cover port conflicts, storage degradation, unavailable credentials, and disconnected lamps.
 
@@ -148,7 +147,8 @@ The eventual interface is responsive: three-column desktop at 1200 px and above,
 
 ### Automated checks
 
-- **Shared and unit tests:** Canonical RGB and HEX conversion, server-side HSV parsing/encoding, device capability contracts, relative CCT, brightness bounds, target resolution, mixed state, pending, confirmed and superseded command results, and per-device failures. Fixtures must identify simulated data.
+- **Shared and unit tests:** Canonical RGB and HEX conversion, server-side HSV parsing/encoding, independent color brightness, relative CCT, brightness bounds, strict individual command validation, requested/pending/confirmed/failed/unavailable/unsupported/superseded outcomes, API redaction, and revision changes.
+- **Command runtime simulations:** Exact DP20–24 mappings, one queue per device, ordering and 150 ms coalescing, final-value delivery, offline rejection/no replay, timeout reread before retry, partial/external reports, stale connection events, and preservation of the last confirmed state.
 - **PoC regression:** Existing discovery, subnet validation, per-device profiles, safe command stages, restoration, interruption, and credential-store behavior. These tests use synthetic inputs and do not write to physical lamps.
 - **Web tests:** Observable React behavior with React Testing Library in Vitest.
 - **End-to-end:** Playwright smoke coverage of the initial local page and built assets, using local fonts.
@@ -157,9 +157,9 @@ The eventual interface is responsive: three-column desktop at 1200 px and above,
 
 ### Physical evidence and network scope
 
-The Phase 1 physical report is accepted evidence for the two supported profiles. Phase 3 performs read-only discovery and state checks only; it does not repeat lighting writes. In production verification, the built UI returned 200, health reported both lamps online, and the state endpoint contained two known states before and after a graceful restart. The discovery endpoint returned one authorized candidate. Full details are in [phase-3-local-backend.md](phase-3-local-backend.md). Automated runtime and API tests use fixtures and fake clients, clearly labeled as simulations. Internet-disconnection checks are excluded. Firewall rules and Smart Life bindings remain unchanged.
+The Phase 1 physical report is accepted evidence for the two supported profiles. Phase 3 performs read-only discovery and state checks; Phase 4 exercises individual API commands and read/event reconciliation. In the Phase 4 production session, two registered lamps were online with known state and both accepted individual commands; two discovery API scans each returned one candidate. That discrepancy remains unresolved. Production and physical outcomes are recorded separately in [testing.md](testing.md), [phase-3-local-backend.md](phase-3-local-backend.md), and [phase-4-individual-control.md](phase-4-individual-control.md). Automated runtime and API tests use fixtures and fake clients, clearly labeled as simulations. Internet-disconnection checks are excluded. Firewall rules and Smart Life bindings remain unchanged.
 
-Phase 3 exit criteria are: production static UI and typed API, normalized device state, loopback-only HTTP, DPAPI reuse, validated atomic JSON persistence and recovery, read-only reconnecting device clients, safe diagnostics and logs, Windows lifecycle scripts, passing typecheck/lint/tests/build, preserved PoC functionality, and updated documentation.
+Phase 4 exit criteria are: individual control for both supported devices, independent RGB brightness, native white and relative temperature, reconciled command results and external reports, safe offline handling, preserved PoC functionality, passing typecheck/lint/tests/build, and updated documentation. Phase 5/6 work is excluded.
 
 ## 9. Security and operational constraints
 

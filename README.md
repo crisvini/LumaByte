@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–2 are complete. Phase 3 adds the local Fastify backend and metadata API; this branch is available for review. The web page remains a foundation screen. Lighting commands and the final control interface are not implemented.
+Phases 0–3 are complete. Phase 4 individual lighting control is implemented on `phase-4-individual-control` and pending review. The web page remains a foundation screen; the complete control interface is planned for Phase 6.
 
 ## Requirements
 
@@ -47,12 +47,15 @@ The backend exposes:
 
 - `GET /api/v1/health` and `GET /api/v1/state`
 - `POST /api/v1/discover`
+- `POST /api/v1/commands` for one registered `device` target and the `power`, `color`, `brightness`, `mode`, and `temperature` actions
 - `POST`, `PATCH /:id`, and `DELETE /:id` for `/devices`, `/groups`, and `/presets`
 - `PATCH /api/v1/preferences`
 
-The API returns normalized device state and verified capabilities. Unknown device state is `null`; DP24 HSV stays inside the adapter and public color state uses RGB. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. API deletes require the JSON body `{}`. There is no lighting-command route in Phase 3.
+A command request is `{ "target": { "type": "device", "deviceId": "<public UUID>" }, "action": { ... } }`. The server validates the discriminated action, returns HTTP 202 with a command ID and initial result, and exposes updated bounded command results through `GET /api/v1/state`. Statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded. HTTP acceptance and a device ACK do not establish physical confirmation.
 
-See [Phase 3 backend details](docs/phase-3-local-backend.md) for request shapes, storage, diagnostics, and the Windows task lifecycle.
+RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Group commands and preset application are not implemented in Phase 4.
+
+See [Phase 4 individual control](docs/phase-4-individual-control.md), [Phase 3 backend details](docs/phase-3-local-backend.md), and the [consolidated development plan](docs/lumabyte-plan.md).
 
 ## Windows startup task
 
@@ -60,7 +63,7 @@ The task is optional and has not been registered in this checkout. Run `scripts/
 
 The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Remove preserves application data. Closing the browser does not stop the backend.
 
-The PoC CLI and credential helpers retain their existing local configuration and DPAPI CurrentUser store. Production imports its registered device identities from the existing local PoC file without copying credential material. The backend reads lamps over the authorized LAN; Phase 3 does not issue lighting writes. Do not place full device IDs or Local Keys in repository files, shell arguments, environment variables, logs, documentation, or build output.
+The PoC CLI and credential helpers retain their existing local configuration and DPAPI CurrentUser store. Production imports its registered device identities from the existing local PoC file without copying credential material. The backend reads and controls lamps over the authorized LAN using the DeviceRuntime connection. Startup/reconnect only read state and never replay commands. Do not place full device IDs or Local Keys in repository files, shell arguments, environment variables, logs, documentation, or build output.
 
 ## Project structure
 
