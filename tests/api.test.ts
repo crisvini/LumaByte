@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { buildServer } from '../src/server/app.js';
+import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
+import { StateStore } from '../src/server/state-store.js';
+
+const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
+const mutationHeaders = { host: 'localhost:4781', origin: 'http://localhost:4781', 'content-type': 'application/json' };
+
+async function createApiContext() {
+  const directory = await mkdtemp(join(tmpdir(), 'lumabyte-api-'));
+  const store = await StateStore.open({ directory, server: serverSettings });
+  const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
+  const deviceService = {
+    listDevices(registrations: typeof store.snapshot.registrations) {
+      return registrations.map(registration => ({
+        id: registration.publicId,
+        name: registration.name,
+        model: registration.alias === 'bulb-1' ? 'LED BULB W5K' : 'Luminaria A60',
+        availability: 'unknown' as const,
+        capabilities: verifiedLampCapabilities[registration.alias],
+        state: null,
+      }));
+    },
+    async discover() {
+      return [{ id: 'candidate-opaque-1', alias: 'bulb-1' as const, name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' as const }];
+    },
+    consumeCandidate(candidateId: string) {
+      return candidateId === 'candidate-opaque-1' ? seed : undefined;
+    },
+    sync() {},
+  };
+  const options = {
+    mode: 'development',
+    port: 4781,
+    apiServices: { store, devices: deviceService, bootId: 'synthetic-boot-id' },
+  };
+  const server = Reflect.apply(buildServer, undefined, [options]) as ReturnType<typeof buildServer>;
+  return {
+    server,
+    store,
+    async close() {
+      await server.close();
+      await store.close();
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+test('returns normalized state and safe discovery candidates without private identity fields', async () => {
+  const context = await createApiContext();
+  try {
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.equal(state.headers['cache-control'], 'no-store');
+    assert.deepEqual(state.json(), {
+      bootId: 'synthetic-boot-id',
+      revision: 0,
+      devices: [],
+      groups: [],
+      presets: [],
+      favorites: [],
+      preferences: { favoriteDeviceIds: [] },
+    });
+
+    const discovered = await context.server.inject({ method: 'POST', url: '/api/v1/discover', headers: mutationHeaders, payload: {} });
+    assert.equal(discovered.statusCode, 200);
+    assert.deepEqual(discovered.json(), {
+      candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
+    });
+    assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('registers a discovered device with a stable public ID and rejects duplicate registration', async () => {
+  const context = await createApiContext();
+  try {
+    const create = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    assert.equal(create.statusCode, 201);
+    const device = create.json() as { id: string; name: string; model: string; availability: string; state: null };
+    assert.match(device.id, /^[0-9a-f-]{36}$/i);
+    assert.equal(device.name, 'Desk lamp');
+    assert.equal(device.model, 'LED BULB W5K');
+    assert.equal(device.availability, 'unknown');
+    assert.equal(device.state, null);
+    assert.doesNotMatch(create.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+
+    const duplicate = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Second name' },
+    });
+    assert.equal(duplicate.statusCode, 409);
+    assert.equal(context.store.snapshot.registrations.length, 1);
+
+    const renamed = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/devices/${device.id}`, headers: mutationHeaders,
+      payload: { name: 'Reading lamp' },
+    });
+    assert.equal(renamed.statusCode, 200);
+    assert.equal(renamed.json().name, 'Reading lamp');
+
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.equal(state.headers['cache-control'], 'no-store');
+    assert.equal(state.json().devices[0].name, 'Reading lamp');
+    assert.equal(state.json().devices[0].availability, 'unknown');
+    assert.equal(state.json().devices[0].state, null);
+    assert.doesNotMatch(state.body, /synthetic-device-1|"deviceId"|"host"|"productKey"|"localKey"/i);
+
+    const commandRoute = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders, payload: {},
+    });
+    assert.equal(commandRoute.statusCode, 404);
+  } finally {
+    await context.close();
+  }
+});
+
+test('creates, updates, and removes groups, presets, and favorite preferences', async () => {
+  const context = await createApiContext();
+  try {
+    const createdDevice = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const deviceId = (createdDevice.json() as { id: string }).id;
+
+    const groupCreate = await context.server.inject({
+      method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Desk', deviceIds: [deviceId] },
+    });
+    assert.equal(groupCreate.statusCode, 201);
+    const groupId = (groupCreate.json() as { id: string }).id;
+    const groupPatch = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders,
+      payload: { name: 'Office' },
+    });
+    assert.equal(groupPatch.statusCode, 200);
+    assert.equal(groupPatch.json().name, 'Office');
+
+    const presetCreate = await context.server.inject({
+      method: 'POST', url: '/api/v1/presets', headers: mutationHeaders,
+      payload: { name: 'Night', category: 'preset', state: { power: true, mode: 'white', brightness: 400, temperature: 20 } },
+    });
+    assert.equal(presetCreate.statusCode, 201);
+    const presetId = (presetCreate.json() as { id: string }).id;
+    const presetPatch = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/presets/${presetId}`, headers: mutationHeaders,
+      payload: { name: 'Red', category: 'favorite', state: { power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 } } },
+    });
+    assert.equal(presetPatch.statusCode, 200);
+    assert.equal(presetPatch.json().category, 'favorite');
+
+    const preferences = await context.server.inject({
+      method: 'PATCH', url: '/api/v1/preferences', headers: mutationHeaders,
+      payload: { favoriteDeviceIds: [deviceId] },
+    });
+    assert.equal(preferences.statusCode, 200);
+    assert.deepEqual(preferences.json(), { favoriteDeviceIds: [deviceId] });
+
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.deepEqual(state.json().favorites, [deviceId]);
+    assert.equal(state.json().groups[0].name, 'Office');
+    assert.equal(state.json().presets[0].name, 'Red');
+
+    const groupDelete = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(groupDelete.statusCode, 204);
+    const presetDelete = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/presets/${presetId}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(presetDelete.statusCode, 204);
+
+    const remainingGroup = await context.server.inject({
+      method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Temporary', deviceIds: [deviceId] },
+    });
+    assert.equal(remainingGroup.statusCode, 201);
+    const deviceDelete = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/devices/${deviceId}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(deviceDelete.statusCode, 204);
+    assert.equal(context.store.snapshot.groups.length, 0);
+    assert.deepEqual(context.store.snapshot.preferences.favoriteDeviceIds, []);
+    assert.equal(context.store.snapshot.presets.length, 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('returns typed not-found responses for absent resources and candidates', async () => {
+  const context = await createApiContext();
+  try {
+    const unknownCandidate = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'unknown-candidate', name: 'Lamp' },
+    });
+    assert.equal(unknownCandidate.statusCode, 404);
+    assert.deepEqual(unknownCandidate.json(), { error: { code: 'candidate_not_found', message: 'Discovery candidate not found' } });
+
+    const unknownGroup = await context.server.inject({
+      method: 'PATCH', url: '/api/v1/groups/00000000-0000-4000-8000-000000000001', headers: mutationHeaders,
+      payload: { name: 'Missing' },
+    });
+    assert.equal(unknownGroup.statusCode, 404);
+    assert.equal(unknownGroup.json().error.code, 'not_found');
+  } finally {
+    await context.close();
+  }
+});

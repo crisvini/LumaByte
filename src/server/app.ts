@@ -3,20 +3,18 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ApiError } from './api-errors.js';
+import { registerApi, type ApiServices } from './api.js';
 import type { RuntimeMode } from './runtime-config.js';
+
+export { ApiError } from './api-errors.js';
 
 export interface BuildServerOptions {
   readonly mode?: RuntimeMode;
   readonly port?: number;
   readonly webRoot?: string;
   readonly onClose?: () => Promise<void>;
-}
-
-export class ApiError extends Error {
-  constructor(readonly statusCode: number, readonly code: string, message: string) {
-    super(message);
-    this.name = 'ApiError';
-  }
+  readonly apiServices?: ApiServices;
 }
 
 interface SafeErrorBody {
@@ -115,6 +113,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   }
 
   server.get('/api/v1/health', async () => ({ service: 'LumaByte', status: 'ok' as const }));
+  if (options.apiServices) registerApi(server, options.apiServices);
   server.addHook('onClose', async () => options.onClose?.());
   return server;
 }
