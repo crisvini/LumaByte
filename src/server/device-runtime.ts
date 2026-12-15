@@ -3,18 +3,21 @@ import { createLocalTuyaClient, type CreateLocalTuyaClientOptions, type LocalTuy
 import type { DiscoveredTuyaDevice } from '@open-tuya/local';
 import { networkInterfaces } from 'node:os';
 import { setInterval } from 'node:timers';
-import type { Device, LightingState } from '../shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, Device, LightingCommand, LightingState } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { discoverOnInterface } from './discovery.js';
 import { isPrivateOnSubnet } from './network.js';
 import { StateStore } from './state-store.js';
 import type { AuthorizedNetwork, DeviceIdentity, DeviceRegistration, TuyaProtocolVersion } from './state-schema.js';
 import { normalizeDataPoints } from './state-adapter.js';
+import { percentToNativeBrightness, rgbToHsv } from './state-adapter.js';
 import { decodeColor } from './profiles.js';
+import { encodeColor } from './profiles.js';
+import { DeviceCommandQueue, type QueuedCommand } from './command-queue.js';
 import { DpapiCredentialReader, type CredentialReader } from './credential-reader.js';
 
 export type RuntimeDataPoints = Parameters<Parameters<LocalTuyaClient['onDataPoints']>[0]>[0];
-export type RuntimeClient = Pick<LocalTuyaClient, 'connected' | 'onDataPoints' | 'close'>;
+export type RuntimeClient = Pick<LocalTuyaClient, 'connected' | 'onDataPoints' | 'close' | 'readDataPoints' | 'writeDataPoints'>;
 export type RuntimeClientOptions = Pick<CreateLocalTuyaClientOptions, 'deviceId' | 'host' | 'version' | 'localKey'>;
 export type RuntimeClientFactory = (options: RuntimeClientOptions) => RuntimeClient;
 
@@ -54,6 +57,8 @@ export interface DeviceRuntimeOptions {
   readonly monitorIntervalMs?: number;
   readonly scanIntervalMs?: number;
   readonly connectionTimeoutMs?: number;
+  readonly commandIntervalMs?: number;
+  readonly commandConfirmationTimeoutMs?: number;
   readonly candidateLifetimeMs?: number;
   readonly onStatusChange?: (event: { readonly alias: DeviceAlias; readonly availability: Device['availability']; readonly diagnostic?: DeviceRuntimeDiagnostic }) => void | Promise<void>;
   readonly onDiscoveryCompleted?: (count: number) => void | Promise<void>;
@@ -65,6 +70,13 @@ interface RuntimeState {
   client?: RuntimeClient;
   unsubscribe?: () => void;
   readonly dataPoints: Record<string, unknown>;
+  readonly pendingConfirmations: Map<string, { readonly expected: RuntimeDataPoints; readonly timer?: NodeJS.Timeout }>;
+  readonly modeMemory: {
+    white?: { readonly brightness?: number; readonly temperature?: number };
+    colour?: { readonly hue: number; readonly saturation: number; readonly value: number };
+  };
+  observationRevision: number;
+  queue?: DeviceCommandQueue<LightingCommand>;
   state: LightingState | null;
   availability: Device['availability'];
   lastSeenAt?: string;
@@ -85,6 +97,16 @@ const names: Readonly<Record<DeviceAlias, string>> = {
 };
 
 const protocolVersions = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
+const maximumCommandResults = 100;
+const terminalCommandStatuses = new Set<CommandMemberStatus>(['confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
+
+function isTimeout(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'REQUEST_TIMED_OUT';
+}
+
+function expectedPointsMatch(current: Readonly<Record<string, unknown>>, expected: RuntimeDataPoints): boolean {
+  return Object.entries(expected).every(([key, value]) => current[key] === value);
+}
 
 function signature(registration: DeviceRegistration): string {
   const { deviceId, host, version } = registration.identity;
@@ -132,6 +154,10 @@ export class DeviceRuntime {
   private readonly scanIntervalMs: number;
   private readonly connectionTimeoutMs: number;
   private readonly candidateLifetimeMs: number;
+  private readonly commandIntervalMs: number;
+  private readonly commandConfirmationTimeoutMs: number;
+  private readonly commandResultsById = new Map<string, CommandResult>();
+  private readonly commandResultOrder: string[] = [];
   private syncQueue: Promise<void> = Promise.resolve();
   private scanTask: Promise<readonly RuntimeCandidate[]> | undefined;
   private monitorTimer: NodeJS.Timeout | undefined;
@@ -153,6 +179,8 @@ export class DeviceRuntime {
     this.scanIntervalMs = options.scanIntervalMs ?? 120_000;
     this.connectionTimeoutMs = options.connectionTimeoutMs ?? 15_000;
     this.candidateLifetimeMs = options.candidateLifetimeMs ?? 300_000;
+    this.commandIntervalMs = options.commandIntervalMs ?? 150;
+    this.commandConfirmationTimeoutMs = options.commandConfirmationTimeoutMs ?? 5_500;
   }
 
   async start(): Promise<void> {
@@ -185,6 +213,32 @@ export class DeviceRuntime {
     return [...this.states.values()]
       .filter(state => state.diagnostic !== undefined)
       .map(state => ({ alias: state.registration.alias, status: state.diagnostic! }));
+  }
+
+  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult {
+    const state = this.states.get(deviceId);
+    let status: CommandMemberStatus = 'requested';
+    if (!state || !state.client?.connected || state.availability === 'offline') status = 'unavailable';
+    else if (!this.supports(state.registration.alias, action)) status = 'unsupported';
+
+    const result = this.recordCommandResult({
+      commandId,
+      target: { type: 'device', deviceId },
+      status,
+      results: [{ deviceId, status }],
+    });
+    if (status !== 'requested' || !state?.queue) return structuredClone(result);
+
+    const coalesceKey = action.type === 'color' || action.type === 'brightness' ? action.type : undefined;
+    state.queue.enqueue({ commandId, value: action, ...(coalesceKey && { coalesceKey }) });
+    return structuredClone(result);
+  }
+
+  commandResults(): readonly CommandResult[] {
+    return this.commandResultOrder.flatMap(commandId => {
+      const result = this.commandResultsById.get(commandId);
+      return result ? [structuredClone(result)] : [];
+    });
   }
 
   sync(registrations: readonly DeviceRegistration[]): Promise<void> {
@@ -298,6 +352,9 @@ export class DeviceRuntime {
       registration,
       signature: signature(registration),
       dataPoints: {},
+      pendingConfirmations: new Map(),
+      modeMemory: {},
+      observationRevision: 0,
       state: null,
       availability: 'unknown',
       attemptedAt: Date.now(),
@@ -341,6 +398,13 @@ export class DeviceRuntime {
         if (this.closed || this.states.get(registration.publicId) !== state) return;
         this.applyDataPoints(state, points);
       });
+      state.queue = new DeviceCommandQueue({
+        intervalMs: this.commandIntervalMs,
+        canSend: () => this.isActiveAndConnected(state),
+        execute: command => this.executeCommand(state, command),
+        onSuperseded: commandId => this.setCommandStatus(commandId, 'superseded'),
+        onUnavailable: commandId => this.setCommandStatus(commandId, 'unavailable'),
+      });
       this.refreshStateAvailability(state);
     } catch {
       this.setStatus(state, 'offline', 'device_disconnected');
@@ -354,6 +418,7 @@ export class DeviceRuntime {
   }
 
   private applyDataPoints(state: RuntimeState, points: RuntimeDataPoints): void {
+    state.observationRevision += 1;
     for (const [key, value] of Object.entries(points)) {
       if (!['20', '21', '22', '23', '24'].includes(key)) continue;
       if (key === '20' && typeof value !== 'boolean') continue;
@@ -375,6 +440,10 @@ export class DeviceRuntime {
     if (JSON.stringify(nextState) !== JSON.stringify(state.state)) {
       state.state = nextState;
       this.revision += 1;
+    }
+    this.rememberModeState(state);
+    for (const [commandId, confirmation] of state.pendingConfirmations) {
+      if (expectedPointsMatch(state.dataPoints, confirmation.expected)) this.finishCommand(state, commandId, 'confirmed');
     }
     state.lastSeenAt = new Date().toISOString();
     state.connectedOnce = true;
@@ -400,6 +469,10 @@ export class DeviceRuntime {
     if (state.availability !== availability) this.revision += 1;
     state.availability = availability;
     state.diagnostic = diagnostic;
+    if (availability === 'offline') {
+      state.queue?.markUnavailable();
+      for (const commandId of state.pendingConfirmations.keys()) this.finishCommand(state, commandId, 'unavailable');
+    }
     if (!changed || !this.options.onStatusChange) return;
     this.notify(this.options.onStatusChange({ alias: state.registration.alias, availability, ...(diagnostic && { diagnostic }) }));
   }
@@ -409,7 +482,202 @@ export class DeviceRuntime {
   }
 
   private async closeState(state: RuntimeState): Promise<void> {
+    state.queue?.close();
+    for (const commandId of this.commandResultOrder) {
+      const result = this.commandResultsById.get(commandId);
+      if (result?.target.type === 'device' && result.target.deviceId === state.registration.publicId &&
+          (result.status === 'requested' || result.status === 'pending')) this.setCommandStatus(commandId, 'unavailable');
+    }
+    for (const commandId of state.pendingConfirmations.keys()) this.finishCommand(state, commandId, 'unavailable');
     state.unsubscribe?.();
     await state.client?.close().catch(() => undefined);
+  }
+
+  private supports(alias: DeviceAlias, action: LightingCommand): boolean {
+    const capabilities = verifiedLampCapabilities[alias];
+    switch (action.type) {
+      case 'power': return capabilities.power;
+      case 'color': return capabilities.modes.includes('colour');
+      case 'brightness': return capabilities.white.brightness.maximum >= 10 && capabilities.color.brightness.maximum >= 10;
+      case 'mode': return capabilities.modes.includes(action.value);
+      case 'temperature': return capabilities.modes.includes('white');
+    }
+  }
+
+  private recordCommandResult(result: CommandResult): CommandResult {
+    if (!this.commandResultsById.has(result.commandId)) this.commandResultOrder.push(result.commandId);
+    this.commandResultsById.set(result.commandId, structuredClone(result));
+    while (this.commandResultOrder.length > maximumCommandResults) {
+      const removableIndex = this.commandResultOrder.findIndex(commandId => {
+        const current = this.commandResultsById.get(commandId);
+        return current !== undefined && terminalCommandStatuses.has(current.status as CommandMemberStatus);
+      });
+      if (removableIndex < 0) break;
+      const [removedId] = this.commandResultOrder.splice(removableIndex, 1);
+      if (removedId) this.commandResultsById.delete(removedId);
+    }
+    return result;
+  }
+
+  private setCommandStatus(commandId: string, status: CommandMemberStatus): void {
+    const current = this.commandResultsById.get(commandId);
+    if (!current || current.status === status) return;
+    this.recordCommandResult({
+      ...current,
+      status,
+      results: current.results.map(result => ({ ...result, status })),
+    });
+  }
+
+  private finishCommand(state: RuntimeState, commandId: string, status: CommandMemberStatus): void {
+    const confirmation = state.pendingConfirmations.get(commandId);
+    if (confirmation?.timer) clearTimeout(confirmation.timer);
+    state.pendingConfirmations.delete(commandId);
+    this.setCommandStatus(commandId, status);
+  }
+
+  private waitForConfirmation(state: RuntimeState, commandId: string, expected: RuntimeDataPoints): void {
+    const confirmation = state.pendingConfirmations.get(commandId);
+    if (!confirmation) return;
+    if (expectedPointsMatch(state.dataPoints, expected)) {
+      this.finishCommand(state, commandId, 'confirmed');
+      return;
+    }
+    if (confirmation.timer) clearTimeout(confirmation.timer);
+    const timer = setTimeout(() => this.finishCommand(state, commandId, 'failed'), this.commandConfirmationTimeoutMs);
+    timer.unref();
+    state.pendingConfirmations.set(commandId, { expected, timer });
+  }
+
+  private rememberModeState(state: RuntimeState): void {
+    const brightness = state.dataPoints['22'];
+    const temperature = state.dataPoints['23'];
+    if (state.dataPoints['21'] === 'white') {
+      state.modeMemory.white = {
+        ...(Number.isInteger(brightness) && Number(brightness) >= 10 && Number(brightness) <= 1000 && { brightness: Number(brightness) }),
+        ...(Number.isInteger(temperature) && Number(temperature) >= 0 && Number(temperature) <= 1000 && { temperature: Number(temperature) }),
+      };
+    }
+    const color = state.dataPoints['24'];
+    if (typeof color === 'string') {
+      try {
+        state.modeMemory.colour = decodeColor(color);
+      } catch {
+        // Invalid reports are excluded from the runtime cache before this point.
+      }
+    }
+  }
+
+  private isActiveAndConnected(state: RuntimeState): boolean {
+    return !this.closed && this.states.get(state.registration.publicId) === state && state.client?.connected === true;
+  }
+
+  private commandPoints(state: RuntimeState, action: LightingCommand): RuntimeDataPoints | undefined {
+    if (action.type === 'power') return { '20': action.value } as RuntimeDataPoints;
+    if (action.type === 'color') {
+      const requestedColor = rgbToHsv(action.color);
+      let currentColor = state.modeMemory.colour;
+      const wireColor = state.dataPoints['24'];
+      if (typeof wireColor === 'string') {
+        try {
+          currentColor = decodeColor(wireColor);
+        } catch {
+          currentColor = state.modeMemory.colour;
+        }
+      }
+      return {
+        '21': 'colour',
+        '24': encodeColor({ hue: requestedColor.hue, saturation: requestedColor.saturation, value: Math.max(10, currentColor?.value ?? 1000) }),
+      } as RuntimeDataPoints;
+    }
+    if (action.type === 'brightness') {
+      const brightness = percentToNativeBrightness(action.percent);
+      if (state.dataPoints['21'] === 'white') return { '22': brightness } as RuntimeDataPoints;
+      if (state.dataPoints['21'] === 'colour') {
+        const color = state.modeMemory.colour;
+        if (!color) return undefined;
+        return { '24': encodeColor({ ...color, value: brightness }) } as RuntimeDataPoints;
+      }
+      return undefined;
+    }
+    if (action.type === 'mode') {
+      if (action.value === 'white') {
+        const white = state.modeMemory.white;
+        return {
+          '21': 'white',
+          ...(white?.brightness !== undefined && { '22': white.brightness }),
+          ...(white?.temperature !== undefined && { '23': white.temperature }),
+        } as RuntimeDataPoints;
+      }
+      const color = state.modeMemory.colour;
+      return { '21': 'colour', ...(color && { '24': encodeColor(color) }) } as RuntimeDataPoints;
+    }
+    return { '21': 'white', '23': action.value } as RuntimeDataPoints;
+  }
+
+  private async executeCommand(state: RuntimeState, command: QueuedCommand<LightingCommand>): Promise<void> {
+    if (!this.isActiveAndConnected(state)) {
+      this.setCommandStatus(command.commandId, 'unavailable');
+      return;
+    }
+    const points = this.commandPoints(state, command.value);
+    if (!points) {
+      this.setCommandStatus(command.commandId, 'unsupported');
+      return;
+    }
+    this.setCommandStatus(command.commandId, 'pending');
+    state.pendingConfirmations.set(command.commandId, { expected: points });
+
+    try {
+      await state.client?.writeDataPoints(points);
+    } catch (error) {
+      if (!isTimeout(error)) {
+        this.finishCommand(state, command.commandId, this.isActiveAndConnected(state) ? 'failed' : 'unavailable');
+        return;
+      }
+
+      const readSucceeded = await this.readCurrentState(state);
+      if (expectedPointsMatch(state.dataPoints, points)) {
+        this.finishCommand(state, command.commandId, 'confirmed');
+        return;
+      }
+      if (!readSucceeded || !this.isActiveAndConnected(state)) {
+        if (!this.isActiveAndConnected(state)) this.finishCommand(state, command.commandId, 'unavailable');
+        else this.waitForConfirmation(state, command.commandId, points);
+        return;
+      }
+
+      try {
+        await state.client?.writeDataPoints(points);
+      } catch (retryError) {
+        if (!isTimeout(retryError)) {
+          this.finishCommand(state, command.commandId, this.isActiveAndConnected(state) ? 'failed' : 'unavailable');
+          return;
+        }
+        const retryReadSucceeded = await this.readCurrentState(state);
+        if (expectedPointsMatch(state.dataPoints, points)) this.finishCommand(state, command.commandId, 'confirmed');
+        else if (!this.isActiveAndConnected(state)) this.finishCommand(state, command.commandId, 'unavailable');
+        else if (retryReadSucceeded) this.finishCommand(state, command.commandId, 'failed');
+        else this.waitForConfirmation(state, command.commandId, points);
+        return;
+      }
+    }
+
+    await this.readCurrentState(state);
+    if (expectedPointsMatch(state.dataPoints, points)) this.finishCommand(state, command.commandId, 'confirmed');
+    else this.waitForConfirmation(state, command.commandId, points);
+  }
+
+  private async readCurrentState(state: RuntimeState): Promise<boolean> {
+    if (!this.isActiveAndConnected(state) || !state.client) return false;
+    const observationRevision = state.observationRevision;
+    try {
+      const points = await state.client.readDataPoints();
+      if (!this.isActiveAndConnected(state)) return false;
+      if (state.observationRevision === observationRevision) this.applyDataPoints(state, points);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

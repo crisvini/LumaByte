@@ -7,6 +7,8 @@ import { StateStore } from '../src/server/state-store.js';
 import { DeviceRuntime, type RuntimeClient, type RuntimeDataPoints } from '../src/server/device-runtime.js';
 import type { DeviceRegistration } from '../src/server/state-schema.js';
 import type { DeviceAlias } from '../src/shared/capabilities.js';
+import type { CommandResult, LightingCommand } from '../src/shared/contracts.js';
+import { encodeColor } from '../src/server/profiles.js';
 
 const network = { localAddress: '192.168.68.72', netmask: '255.255.252.0' };
 const registration: DeviceRegistration = {
@@ -25,6 +27,12 @@ class FakeClient implements RuntimeClient {
   connected = true;
   closed = false;
   private listeners = new Set<(points: RuntimeDataPoints) => void>();
+  readonly dataPoints: Record<string, unknown> = {};
+  readonly writes: Record<string, unknown>[] = [];
+  readonly operations: string[] = [];
+  readonly writeStartedAt: number[] = [];
+  readBehavior?: () => RuntimeDataPoints | Promise<RuntimeDataPoints>;
+  writeBehavior?: (points: RuntimeDataPoints) => Promise<void>;
 
   onDataPoints(listener: (points: RuntimeDataPoints) => void): () => void {
     this.listeners.add(listener);
@@ -32,6 +40,7 @@ class FakeClient implements RuntimeClient {
   }
 
   emit(points: RuntimeDataPoints): void {
+    Object.assign(this.dataPoints, points);
     for (const listener of this.listeners) listener(points);
   }
 
@@ -39,6 +48,19 @@ class FakeClient implements RuntimeClient {
     const listener = this.listeners.values().next().value as ((points: RuntimeDataPoints) => void) | undefined;
     assert.ok(listener);
     return listener;
+  }
+
+  async readDataPoints(): Promise<RuntimeDataPoints> {
+    this.operations.push('read');
+    return this.readBehavior ? await this.readBehavior() : { ...this.dataPoints } as RuntimeDataPoints;
+  }
+
+  async writeDataPoints(points: RuntimeDataPoints): Promise<void> {
+    this.operations.push('write');
+    this.writeStartedAt.push(Date.now());
+    this.writes.push({ ...points });
+    if (this.writeBehavior) return this.writeBehavior(points);
+    this.emit(points);
   }
 
   async close(): Promise<void> {
@@ -50,6 +72,8 @@ class FakeClient implements RuntimeClient {
 async function createContext(options: {
   readonly credentialReader?: { read(alias: DeviceAlias): Promise<Buffer> };
   readonly scan?: ConstructorParameters<typeof DeviceRuntime>[0]['scan'];
+  readonly commandIntervalMs?: number;
+  readonly commandConfirmationTimeoutMs?: number;
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-runtime-'));
   const store = await StateStore.open({
@@ -60,7 +84,7 @@ async function createContext(options: {
   const clients: FakeClient[] = [];
   const clientHosts: string[] = [];
   const credentialReader = options.credentialReader ?? { async read() { return Buffer.from('1234567890abcdef'); } };
-  const runtime = new DeviceRuntime({
+  const runtimeOptions = {
     store,
     credentialReader,
     isAuthorizedNetworkActive: () => true,
@@ -72,7 +96,10 @@ async function createContext(options: {
     },
     monitorIntervalMs: 10,
     scanIntervalMs: 60_000,
-  });
+    ...(options.commandIntervalMs !== undefined && { commandIntervalMs: options.commandIntervalMs }),
+    ...(options.commandConfirmationTimeoutMs !== undefined && { commandConfirmationTimeoutMs: options.commandConfirmationTimeoutMs }),
+  } as ConstructorParameters<typeof DeviceRuntime>[0];
+  const runtime = new DeviceRuntime(runtimeOptions);
   return {
     directory,
     store,
@@ -87,7 +114,29 @@ async function createContext(options: {
   };
 }
 
-test('uses one read-only client per registered device and applies reports to normalized state', async () => {
+interface CommandApi {
+  submitCommand(commandId: string, deviceId: string, action: LightingCommand): CommandResult;
+  commandResults(): readonly CommandResult[];
+}
+
+function commandApi(runtime: DeviceRuntime): CommandApi {
+  const api = runtime as unknown as Partial<CommandApi>;
+  assert.equal(typeof api.submitCommand, 'function');
+  assert.equal(typeof api.commandResults, 'function');
+  return api as CommandApi;
+}
+
+async function waitForCommand(runtime: DeviceRuntime, commandId: string, status: CommandResult['status']): Promise<CommandResult> {
+  const api = commandApi(runtime);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const result = api.commandResults().find(item => item.commandId === commandId);
+    if (result?.status === status) return result;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail(`Command did not reach ${status}`);
+}
+
+test('uses one client per registered device and applies reports to normalized state', async () => {
   const context = await createContext();
   try {
     await context.runtime.start();
@@ -96,7 +145,7 @@ test('uses one read-only client per registered device and applies reports to nor
     const device = context.runtime.listDevices([registration])[0];
     assert.equal(device.availability, 'online');
     assert.deepEqual(device.state, { power: true, mode: 'white', brightness: 400, temperature: 650 });
-    assert.equal('writeDataPoints' in context.clients[0], false);
+    assert.equal(typeof context.clients[0]?.writeDataPoints, 'function');
     await context.runtime.sync([registration]);
     assert.equal(context.clients.length, 1);
   } finally {
@@ -163,6 +212,236 @@ test('ignores events from a replaced connection and advances runtime revision on
     oldConnectionEvent({ '20': false, '21': 'white', '22': 900, '23': 900 });
     assert.deepEqual(context.runtime.listDevices([moved])[0]?.state, currentState);
     assert.equal(revision(), currentRevision);
+  } finally {
+    await context.close();
+  }
+});
+
+test('executes supported actions only on DPs 20–24 and restores confirmed mode settings on explicit mode changes', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650, '24': encodeColor({ hue: 30, saturation: 1000, value: 370 }) });
+    const api = commandApi(context.runtime);
+    const issue = async (id: string, action: LightingCommand): Promise<CommandResult> => {
+      const initial = api.submitCommand(id, registration.publicId, action);
+      assert.equal(initial.commandId, id);
+      assert.equal(initial.status, 'requested');
+      assert.deepEqual(initial.results[0], { deviceId: registration.publicId, status: 'requested' });
+      return waitForCommand(context.runtime, id, 'confirmed');
+    };
+
+    await issue('power-command', { type: 'power', value: false });
+    await issue('color-command', { type: 'color', color: { red: 0, green: 255, blue: 0 } });
+    await issue('brightness-command', { type: 'brightness', percent: 37 });
+    await issue('temperature-command', { type: 'temperature', value: 1000 });
+    await issue('color-mode-command', { type: 'mode', value: 'colour' });
+    await issue('white-mode-command', { type: 'mode', value: 'white' });
+
+    assert.deepEqual(client.writes, [
+      { '20': false },
+      { '21': 'colour', '24': encodeColor({ hue: 120, saturation: 1000, value: 370 }) },
+      { '24': encodeColor({ hue: 120, saturation: 1000, value: 370 }) },
+      { '21': 'white', '23': 1000 },
+      { '21': 'colour', '24': encodeColor({ hue: 120, saturation: 1000, value: 370 }) },
+      { '21': 'white', '22': 400, '23': 1000 },
+    ]);
+    assert.ok(client.writes.every(write => Object.keys(write).every(dp => ['20', '21', '22', '23', '24'].includes(dp))));
+    assert.equal(api.commandResults().length, 6);
+  } finally {
+    await context.close();
+  }
+});
+
+test('coalesces unsent color and brightness updates and sends at least 150 ms apart', async () => {
+  const context = await createContext({ commandIntervalMs: 150 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'colour', '24': encodeColor({ hue: 0, saturation: 1000, value: 500 }) });
+    const api = commandApi(context.runtime);
+    api.submitCommand('color-first', registration.publicId, { type: 'color', color: { red: 0, green: 255, blue: 0 } });
+    api.submitCommand('color-obsolete', registration.publicId, { type: 'color', color: { red: 0, green: 0, blue: 255 } });
+    api.submitCommand('color-final', registration.publicId, { type: 'color', color: { red: 255, green: 128, blue: 0 } });
+    api.submitCommand('brightness-obsolete', registration.publicId, { type: 'brightness', percent: 30 });
+    api.submitCommand('brightness-final', registration.publicId, { type: 'brightness', percent: 77 });
+
+    assert.equal((await waitForCommand(context.runtime, 'color-obsolete', 'superseded')).status, 'superseded');
+    assert.equal((await waitForCommand(context.runtime, 'color-final', 'confirmed')).status, 'confirmed');
+    assert.equal((await waitForCommand(context.runtime, 'brightness-obsolete', 'superseded')).status, 'superseded');
+    await waitForCommand(context.runtime, 'brightness-final', 'confirmed');
+
+    assert.equal(client.writes.length, 3);
+    assert.deepEqual(client.writes[2], { '24': encodeColor({ hue: 30, saturation: 1000, value: 770 }) });
+    assert.ok(client.writeStartedAt.slice(1).every((time, index) => time - client.writeStartedAt[index]! >= 148));
+  } finally {
+    await context.close();
+  }
+});
+
+test('serializes each lamp independently while allowing separate clients to write concurrently', async () => {
+  const context = await createContext({ commandIntervalMs: 150 });
+  try {
+    await context.runtime.start();
+    const secondRegistration: DeviceRegistration = {
+      ...registration,
+      publicId: '00000000-0000-4000-8000-000000000002',
+      alias: 'bulb-2',
+      name: 'Hall lamp',
+      identity: { ...registration.identity, deviceId: 'synthetic-device-id-2', host: '192.168.68.81', version: '3.3' },
+    };
+    const registrations = [registration, secondRegistration];
+    const snapshot = await context.store.update(current => ({ ...current, registrations }));
+    await context.runtime.sync(snapshot.registrations);
+    assert.equal(context.clients.length, 2);
+
+    context.clients[0]!.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    context.clients[1]!.emit({ '20': true, '21': 'colour', '24': encodeColor({ hue: 240, saturation: 1000, value: 600 }) });
+    const api = commandApi(context.runtime);
+    api.submitCommand('first-lamp-command', registration.publicId, { type: 'power', value: false });
+    api.submitCommand('second-lamp-command', secondRegistration.publicId, { type: 'brightness', percent: 75 });
+    await waitForCommand(context.runtime, 'first-lamp-command', 'confirmed');
+    await waitForCommand(context.runtime, 'second-lamp-command', 'confirmed');
+
+    assert.deepEqual(context.clients[0]!.writes, [{ '20': false }]);
+    assert.deepEqual(context.clients[1]!.writes, [{ '24': encodeColor({ hue: 240, saturation: 1000, value: 750 }) }]);
+    assert.ok(Math.abs(context.clients[0]!.writeStartedAt[0]! - context.clients[1]!.writeStartedAt[0]!) < 100);
+  } finally {
+    await context.close();
+  }
+});
+
+test('reads after a timed-out write before retrying and confirms an already applied value without a duplicate', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    let attempts = 0;
+    client.writeBehavior = async points => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMED_OUT' });
+      client.emit(points);
+    };
+    const initial = commandApi(context.runtime).submitCommand('timeout-command', registration.publicId, { type: 'power', value: false });
+    assert.equal(initial.status, 'requested');
+    await waitForCommand(context.runtime, 'timeout-command', 'confirmed');
+    assert.deepEqual(client.operations.slice(-4), ['write', 'read', 'write', 'read']);
+    assert.equal(client.writes.length, 2);
+  } finally {
+    await context.close();
+  }
+
+  const alreadyApplied = await createContext();
+  try {
+    await alreadyApplied.runtime.start();
+    const client = alreadyApplied.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async points => {
+      client.emit(points);
+      throw Object.assign(new Error('timeout'), { code: 'REQUEST_TIMED_OUT' });
+    };
+    commandApi(alreadyApplied.runtime).submitCommand('already-applied-timeout', registration.publicId, { type: 'power', value: false });
+    await waitForCommand(alreadyApplied.runtime, 'already-applied-timeout', 'confirmed');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(client.writes.length, 1);
+    assert.deepEqual(client.operations.slice(-2), ['write', 'read']);
+  } finally {
+    await alreadyApplied.close();
+  }
+});
+
+test('does not treat ACK as confirmation and recognizes a matching external device report', async () => {
+  const context = await createContext({ commandConfirmationTimeoutMs: 500 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async () => undefined;
+    const initial = commandApi(context.runtime).submitCommand('pending-command', registration.publicId, { type: 'power', value: false });
+    assert.equal(initial.status, 'requested');
+    await waitForCommand(context.runtime, 'pending-command', 'pending');
+    assert.equal(context.runtime.listDevices([registration])[0]?.state?.power, true);
+
+    client.emit({ '20': false });
+    assert.equal((await waitForCommand(context.runtime, 'pending-command', 'confirmed')).status, 'confirmed');
+    assert.equal(context.runtime.listDevices([registration])[0]?.state?.power, false);
+  } finally {
+    await context.close();
+  }
+});
+
+test('returns unavailable immediately and does not replay a command after reconnect', async () => {
+  const context = await createContext();
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.connected = false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const result = commandApi(context.runtime).submitCommand('offline-command', registration.publicId, { type: 'power', value: false });
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.results[0]?.status, 'unavailable');
+
+    client.connected = true;
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(client.writes.length, 0);
+    assert.equal(commandApi(context.runtime).commandResults().find(item => item.commandId === 'offline-command')?.status, 'unavailable');
+  } finally {
+    await context.close();
+  }
+});
+
+test('reports unsupported and failed operations without exposing driver details', async () => {
+  const context = await createContext({ commandIntervalMs: 0 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'scene', '22': 400, '23': 650 });
+    const api = commandApi(context.runtime);
+    const unsupported = api.submitCommand('unsupported-command', registration.publicId, { type: 'brightness', percent: 50 });
+    assert.equal(unsupported.status, 'requested');
+    assert.equal((await waitForCommand(context.runtime, 'unsupported-command', 'unsupported')).status, 'unsupported');
+    assert.equal(client.writes.length, 0);
+
+    client.emit({ '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async () => { throw new Error('private driver detail'); };
+    api.submitCommand('failed-command', registration.publicId, { type: 'power', value: false });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(api.commandResults().find(item => item.commandId === 'failed-command')?.status, 'failed');
+    assert.doesNotMatch(JSON.stringify(api.commandResults()), /private driver detail/i);
+  } finally {
+    await context.close();
+  }
+
+  const expired = await createContext({ commandConfirmationTimeoutMs: 40 });
+  try {
+    await expired.runtime.start();
+    const client = expired.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async () => undefined;
+    commandApi(expired.runtime).submitCommand('unconfirmed-command', registration.publicId, { type: 'power', value: false });
+    assert.equal((await waitForCommand(expired.runtime, 'unconfirmed-command', 'failed')).status, 'failed');
+    assert.equal(expired.runtime.listDevices([registration])[0]?.state?.power, true);
+  } finally {
+    await expired.close();
+  }
+});
+
+test('starts the physical-confirmation timeout after the write and first read complete', async () => {
+  const context = await createContext({ commandIntervalMs: 0, commandConfirmationTimeoutMs: 30 });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    client.writeBehavior = async points => {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      client.emit(points);
+    };
+    commandApi(context.runtime).submitCommand('slow-ack-command', registration.publicId, { type: 'power', value: false });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(commandApi(context.runtime).commandResults().find(item => item.commandId === 'slow-ack-command')?.status, 'pending');
+    await waitForCommand(context.runtime, 'slow-ack-command', 'confirmed');
   } finally {
     await context.close();
   }

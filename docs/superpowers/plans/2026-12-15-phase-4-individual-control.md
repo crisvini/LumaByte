@@ -77,11 +77,11 @@
 - `DeviceRuntime.commandResults()` returns recent bounded public results.
 - One queue per device serializes the current `RuntimeClient`; command writes may contain only string keys `20` through `24`.
 
-- [ ] Write tests for each supported action's exact DP writes, two-device concurrency isolation, per-device order, 150 ms rate limit and replacement, final-value delivery, offline rejection/no replay, timeout read-before-retry, ACK-pending behavior, correlated confirmation, external reports, per-mode restoration, and no cross-connection callbacks.
-- [ ] Run `npm run test:poc` and confirm the new command expectations fail.
-- [ ] Implement queue/coalescing, mode memory, safe write projection, read/event confirmation, and timeout reconciliation on the existing client.
-- [ ] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
-- [ ] Commit as `feat: execute reconciled commands on device runtime`.
+- [x] Write tests for each supported action's exact DP writes, two-device concurrency isolation, per-device order, 150 ms rate limit and replacement, final-value delivery, offline rejection/no replay, timeout read-before-retry, ACK-pending behavior, correlated confirmation, external reports, per-mode restoration, and no cross-connection callbacks.
+- [x] Run `npm run test:poc` and confirm the new command expectations fail.
+- [x] Implement queue/coalescing, mode memory, safe write projection, read/event confirmation, and timeout reconciliation on the existing client.
+- [x] Run `npm run test:poc`, `npm run typecheck`, and `npm run lint`.
+- [x] Commit as `feat: execute reconciled commands on device runtime`.
 
 ### Task 4: Command API and state results
 
