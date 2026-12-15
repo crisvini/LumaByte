@@ -53,6 +53,12 @@ async function createApiContext() {
 test('returns normalized state and safe discovery candidates without private identity fields', async () => {
   const context = await createApiContext();
   try {
+    const health = await context.server.inject({ method: 'GET', url: '/api/v1/health', headers: { host: 'localhost:4781' } });
+    assert.equal(health.statusCode, 200);
+    assert.equal(health.json().service, 'LumaByte');
+    assert.equal(health.json().mode, 'development');
+    assert.deepEqual(health.json().devices, { online: 0, offline: 0, unknown: 0 });
+
     const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.equal(state.statusCode, 200);
     assert.equal(state.headers['cache-control'], 'no-store');

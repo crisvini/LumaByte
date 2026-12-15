@@ -20,6 +20,7 @@ import type { AppSnapshot, DeviceIdentity, DeviceRegistration, TuyaProtocolVersi
 import { isValidLightingState } from './state-schema.js';
 import { StateStore } from './state-store.js';
 import { isPrivateOnSubnet } from './network.js';
+import type { RuntimeDiagnostic } from './device-runtime.js';
 
 export type DiscoveryCandidate = PublicDiscoveryCandidate;
 
@@ -33,6 +34,7 @@ export interface DeviceApiService {
   discover(): Promise<readonly DiscoveryCandidate[]>;
   consumeCandidate(candidateId: string): DeviceRegistrationSeed | undefined;
   sync(registrations: readonly DeviceRegistration[]): void | Promise<void>;
+  diagnostics?(): readonly RuntimeDiagnostic[];
 }
 
 export interface ApiServices {

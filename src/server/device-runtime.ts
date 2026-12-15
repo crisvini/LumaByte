@@ -54,6 +54,8 @@ export interface DeviceRuntimeOptions {
   readonly scanIntervalMs?: number;
   readonly connectionTimeoutMs?: number;
   readonly candidateLifetimeMs?: number;
+  readonly onStatusChange?: (event: { readonly alias: DeviceAlias; readonly availability: Device['availability']; readonly diagnostic?: DeviceRuntimeDiagnostic }) => void | Promise<void>;
+  readonly onDiscoveryCompleted?: (count: number) => void | Promise<void>;
 }
 
 interface RuntimeState {
@@ -258,6 +260,8 @@ export class DeviceRuntime {
       await this.sync(updated.registrations);
     }
 
+    this.notify(this.options.onDiscoveryCompleted?.(newCandidates.length));
+
     return newCandidates;
   }
 
@@ -294,13 +298,11 @@ export class DeviceRuntime {
 
     const network = this.options.store.snapshot.network;
     if (!network || !identity.host || !identity.version || !identity.deviceId) {
-      state.availability = 'offline';
-      state.diagnostic = 'configuration_incomplete';
+      this.setStatus(state, 'offline', 'configuration_incomplete');
       return;
     }
     if (!this.networkActive(network) || !isPrivateOnSubnet(identity.host, network.localAddress, network.netmask)) {
-      state.availability = 'offline';
-      state.diagnostic = 'network_unavailable';
+      this.setStatus(state, 'offline', 'network_unavailable');
       return;
     }
 
@@ -308,14 +310,12 @@ export class DeviceRuntime {
     try {
       key = await this.credentialReader.read(registration.alias);
     } catch {
-      state.availability = 'offline';
-      state.diagnostic = 'credentials_unavailable';
+      this.setStatus(state, 'offline', 'credentials_unavailable');
       return;
     }
     if (key.length !== 16) {
       key.fill(0);
-      state.availability = 'offline';
-      state.diagnostic = 'credentials_unavailable';
+      this.setStatus(state, 'offline', 'credentials_unavailable');
       return;
     }
 
@@ -332,14 +332,12 @@ export class DeviceRuntime {
         if (this.closed || this.states.get(registration.publicId) !== state) return;
         state.lastSeenAt = new Date().toISOString();
         state.state = normalizeDataPoints(registration.alias, points);
-        state.diagnostic = undefined;
         state.connectedOnce = true;
-        state.availability = 'online';
+        this.setStatus(state, 'online');
       });
       this.refreshStateAvailability(state);
     } catch {
-      state.availability = 'offline';
-      state.diagnostic = 'device_disconnected';
+      this.setStatus(state, 'offline', 'device_disconnected');
     } finally {
       key.fill(0);
     }
@@ -353,16 +351,26 @@ export class DeviceRuntime {
     if (state.diagnostic === 'credentials_unavailable' || state.diagnostic === 'network_unavailable' || state.diagnostic === 'configuration_incomplete') return;
     if (state.client?.connected) {
       state.connectedOnce = true;
-      state.availability = 'online';
-      state.diagnostic = undefined;
+      this.setStatus(state, 'online');
       return;
     }
     if (state.connectedOnce || Date.now() - state.attemptedAt >= this.connectionTimeoutMs) {
-      state.availability = 'offline';
-      state.diagnostic = 'device_disconnected';
+      this.setStatus(state, 'offline', 'device_disconnected');
       return;
     }
-    state.availability = 'unknown';
+    this.setStatus(state, 'unknown');
+  }
+
+  private setStatus(state: RuntimeState, availability: Device['availability'], diagnostic?: DeviceRuntimeDiagnostic): void {
+    const changed = state.availability !== availability || state.diagnostic !== diagnostic;
+    state.availability = availability;
+    state.diagnostic = diagnostic;
+    if (!changed || !this.options.onStatusChange) return;
+    this.notify(this.options.onStatusChange({ alias: state.registration.alias, availability, ...(diagnostic && { diagnostic }) }));
+  }
+
+  private notify(result: void | Promise<void> | undefined): void {
+    if (result && typeof result.then === 'function') void result.catch(() => undefined);
   }
 
   private async closeState(state: RuntimeState): Promise<void> {

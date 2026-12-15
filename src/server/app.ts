@@ -3,8 +3,10 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifiedLampCapabilities } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import { registerApi, type ApiServices } from './api.js';
+import { createHealthReport } from './health.js';
 import type { RuntimeMode } from './runtime-config.js';
 
 export { ApiError } from './api-errors.js';
@@ -112,7 +114,32 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     server.setNotFoundHandler((_request, reply) => rejectRequest(reply, 404, 'not_found', 'Route not found'));
   }
 
-  server.get('/api/v1/health', async () => ({ service: 'LumaByte', status: 'ok' as const }));
+  server.get('/api/v1/health', async (_request, reply) => {
+    const apiServices = options.apiServices;
+    if (!apiServices) return { service: 'LumaByte', status: 'ok' as const };
+    const snapshot = apiServices.store.snapshot;
+    let devices;
+    try {
+      devices = apiServices.devices.listDevices(snapshot.registrations);
+    } catch {
+      devices = snapshot.registrations.map(registration => ({
+        id: registration.publicId,
+        name: registration.name,
+        model: registration.alias,
+        availability: 'unknown' as const,
+        capabilities: verifiedLampCapabilities[registration.alias],
+        state: null,
+      }));
+    }
+    const health = createHealthReport({
+      mode: snapshot.server.mode,
+      port,
+      storage: apiServices.store.health,
+      devices,
+      runtimeDiagnostics: apiServices.devices.diagnostics?.() ?? [],
+    });
+    return reply.code(health.httpStatus).send(health.body);
+  });
   if (options.apiServices) registerApi(server, options.apiServices);
   server.addHook('onClose', async () => options.onClose?.());
   return server;

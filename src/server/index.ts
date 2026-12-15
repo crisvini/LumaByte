@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildServer } from './app.js';
 import { DpapiCredentialReader } from './credential-reader.js';
 import { DeviceRuntime } from './device-runtime.js';
+import { createRotatingLogger, type LocalLogger } from './local-logger.js';
 import { importPocRegistration } from './poc-import.js';
 import { loadServerConfiguration } from './runtime-config.js';
 import { StateStore } from './state-store.js';
@@ -14,16 +15,26 @@ async function main(): Promise<void> {
   let store: StateStore | undefined;
   let devices: DeviceRuntime | undefined;
   let server: FastifyInstance | undefined;
+  let logger: LocalLogger | undefined;
   let configuredPort = 4780;
+  let mode: 'development' | 'production' = 'production';
 
   try {
     const configuration = loadServerConfiguration();
     configuredPort = configuration.port;
+    mode = configuration.mode;
     const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
     store = await StateStore.open({
       directory: configuration.dataDirectory,
       server: { mode: configuration.mode, host: configuration.host, port: configuration.port },
     });
+    try {
+      logger = await createRotatingLogger(configuration.dataDirectory);
+      if (store.health.status === 'degraded') await logger.record({ code: 'storage_unavailable', mode });
+      else if (store.health.status === 'recovered') await logger.record({ code: 'storage_recovered', mode });
+    } catch {
+      logger = undefined;
+    }
 
     if (configuration.mode === 'production') {
       try {
@@ -39,7 +50,21 @@ async function main(): Promise<void> {
       }
     }
 
-    devices = new DeviceRuntime({ store, credentialReader: new DpapiCredentialReader() });
+    devices = new DeviceRuntime({
+      store,
+      credentialReader: new DpapiCredentialReader(),
+      onStatusChange: event => {
+        const code = event.diagnostic === 'credentials_unavailable'
+          ? 'credential_unavailable'
+          : event.diagnostic === 'network_unavailable'
+            ? 'network_unavailable'
+            : event.availability === 'online'
+              ? 'device_connected'
+              : 'device_disconnected';
+        return logger?.record({ code, mode, alias: event.alias });
+      },
+      onDiscoveryCompleted: count => logger?.record({ code: 'device_discovery_completed', mode, count }),
+    });
     await devices.start();
     server = buildServer({
       mode: configuration.mode,
@@ -47,10 +72,13 @@ async function main(): Promise<void> {
       apiServices: { store, devices, bootId: randomUUID() },
       onClose: async () => {
         await devices?.close();
+        await logger?.record({ code: 'server_stopped', mode });
+        await logger?.close();
         await store?.close();
       },
     });
     await server.listen({ host: configuration.host, port: configuration.port });
+    await logger?.record({ code: 'server_started', mode });
 
     const shutdown = (): void => {
       void server?.close().catch(() => {
@@ -61,10 +89,12 @@ async function main(): Promise<void> {
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
   } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (code === 'EADDRINUSE') await logger?.record({ code: 'port_in_use', mode });
     await server?.close().catch(() => undefined);
     await devices?.close().catch(() => undefined);
+    await logger?.close().catch(() => undefined);
     await store?.close().catch(() => undefined);
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     const message = code === 'EADDRINUSE'
       ? `Port ${configuredPort} is already in use.`
       : error instanceof Error && error.message === 'Production web build is missing; run npm run build:web'
