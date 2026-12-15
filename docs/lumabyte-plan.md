@@ -204,3 +204,7 @@ Distribuir a influência artística em cerca de **50% Liquid Glass** para profun
 ### Progresso de execução — 15 de dezembro de 2026
 
 O registro técnico em [phase-0-1-progress.md](phase-0-1-progress.md) contém a preparação do Node portátil, o teste DPAPI com chave fictícia e os bloqueios reais da PoC. As Fases 0 e 1 continuam abertas: faltam identidade local completa, firmware e mapa do portal, importação das chaves reais, descoberta segura, leituras autenticadas e validação física e offline. Nenhuma passagem para a Fase 2 foi concedida.
+
+### Atualização LAN — 15 de dezembro de 2026
+
+As duas credenciais DPAPI foram verificadas sem exposição. Ambas as unidades foram observadas e responderam a leituras LAN: `bulb-1` em protocolo anunciado 3.5 e `bulb-2` em 3.3. Os identificadores de produto anunciados divergem dos informados no portal e permanecem sob investigação. O [relatório técnico](phase-0-1-progress.md) distingue DPs observados de hipóteses e descreve a sequência física ainda não executada. Permanecem pendentes os modelos, firmware, confirmações físicas e teste sem internet; os critérios de passagem não foram cumpridos.
