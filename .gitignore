@@ -4,6 +4,9 @@ coverage/
 *.log
 .env*
 !.env.example
+!.env.production.example
 .local/
 credentials/
 *.tmp
+playwright-report/
+test-results/

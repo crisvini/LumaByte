@@ -1,6 +1,6 @@
 type Access = 'rw' | 'wr';
 type DataPoint = { code: string; access: Access; type: 'bool' | 'enum' | 'value' | 'string' | 'raw'; min?: number; max?: number; step?: number; scale?: number; maxLength?: number; unit?: string; values?: readonly string[] };
-type Profile = { modelId: string; declared: Readonly<Partial<Record<number, DataPoint>>>; physicalValidation: 'pending' };
+type Profile = { modelId: string; declared: Readonly<Partial<Record<number, DataPoint>>>; physicalValidation: 'verified' | 'pending' };
 const common: Record<number, DataPoint> = {
   20:{code:'switch_led',access:'rw',type:'bool'},
   21:{code:'work_mode',access:'rw',type:'enum',values:['white','colour','scene','music']},
@@ -24,8 +24,8 @@ const additional: Record<number, DataPoint> = {
   210:{code:'random_timing',access:'rw',type:'raw',maxLength:255},
 };
 export const profiles: Readonly<Record<'bulb-1'|'bulb-2', Profile>> = {
-  'bulb-1': {modelId:'eyjjmo',declared:{...common,28:{code:'control_data',access:'wr',type:'string',maxLength:255},...additional},physicalValidation:'pending'},
-  'bulb-2': {modelId:'0000010eze',declared:{...common,28:{code:'control_data',access:'rw',type:'string',maxLength:255}},physicalValidation:'pending'},
+  'bulb-1': {modelId:'eyjjmo',declared:{...common,28:{code:'control_data',access:'wr',type:'string',maxLength:255},...additional},physicalValidation:'verified'},
+  'bulb-2': {modelId:'0000010eze',declared:{...common,28:{code:'control_data',access:'rw',type:'string',maxLength:255}},physicalValidation:'verified'},
 };
 type HSV = {hue:number; saturation:number; value:number};
 export function decodeColor(value: string): HSV {
