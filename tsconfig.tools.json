@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true
+  },
+  "include": ["eslint.config.js", "playwright.config.ts", "tests/e2e/**/*.ts", "scripts/dev.mjs"],
+  "exclude": ["node_modules", "dist"]
+}

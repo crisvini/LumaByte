@@ -1,10 +1,58 @@
-﻿{
-  "name": "lumabyte-poc",
-  "version": "0.1.0",
+{
+  "name": "lumabyte",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24 <25" },
-  "scripts": { "build": "tsc", "typecheck": "tsc --noEmit", "test": "node --test dist/tests/*.test.js", "poc": "npm run build --silent && node dist/src/server/poc.js" },
-  "dependencies": { "@open-tuya/local": "0.2.2" },
-  "devDependencies": { "@types/node": "24.10.1", "typescript": "6.0.3" }
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "dev": "npm run build:server --silent && node scripts/dev.mjs",
+    "dev:web": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "dev:server": "node --env-file-if-exists=.env.development --watch dist/src/server/index.js",
+    "build": "npm run typecheck && npm run build:web && npm run build:server",
+    "build:web": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node --env-file-if-exists=.env.production dist/src/server/index.js",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "lint": "eslint . --ext .js,.mjs,.ts,.tsx",
+    "typecheck": "tsc -p tsconfig.web.json && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tools.json",
+    "test": "npm run test:web && npm run test:poc && npm run test:powershell",
+    "test:web": "vitest run",
+    "test:poc": "npm run build:server --silent && node --test dist/tests/*.test.js",
+    "test:powershell": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File tests/CredentialStore.Tests.ps1",
+    "test:e2e": "npm run build:web --silent && playwright test",
+    "poc": "npm run build:server --silent && node dist/src/server/poc.js"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@open-tuya/local": "0.2.2",
+    "antd": "6.7.4",
+    "fastify": "5.12.10",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.0",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "jsdom": "31.3.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "description": "Local LAN control for LumaByte lighting devices"
 }

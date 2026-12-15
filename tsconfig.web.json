@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client", "vitest/globals", "node"],
+    "noEmit": true
+  },
+  "include": [
+    "src/web/**/*.ts",
+    "src/web/**/*.tsx",
+    "src/shared/**/*.ts",
+    "src/server/runtime-config.ts",
+    "tests/setup.ts",
+    "tests/unit/**/*.ts",
+    "tests/web/**/*.ts",
+    "tests/web/**/*.tsx"
+  ],
+  "exclude": ["node_modules", "dist"]
+}
