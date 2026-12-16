@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–5 are complete and integrated into `main`. Phase 6 delivers the Reactive Obsidian Aero interface on `phase-6-reactive-obsidian-aero`; that branch is published for owner review and has not been merged. Phase 7 has not started.
+Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is in progress on `phase-7-stabilization`.
 
 ## Requirements
 
@@ -59,7 +59,7 @@ See [Phase 5 collective control](docs/phase-5-collective-control.md), [Phase 4 i
 
 ## Phase 6 interface
 
-The built application provides a dark Reactive Obsidian Aero workspace with device and group browsing, temporary multi-device selections, contextual lighting controls, SVG bulb visuals, discovery and registration, and device/group/preset/favorite management. State comes from the existing `/api/v1` API; the interface does not create a second device-control path. HTTP 202 is shown as Requested until the device state or event confirms the command.
+The built application provides a Light Mode Liquid Glass workspace with device and group browsing, temporary multi-device selections, contextual lighting controls, editable HEX and RGB colors, SVG bulb visuals, discovery and registration, and device/group/preset/favorite management. State comes from the existing `/api/v1` API; the interface does not create a second device-control path. HTTP 202 is shown as Requested until the device state or event confirms the command.
 
 Production UI and API share the loopback server at `http://localhost:4780`. To start the built application from PowerShell without changing the global PATH:
 
@@ -73,7 +73,7 @@ The Phase 6 E2E screenshots use explicitly simulated fixtures and are available 
 
 ## Windows startup task
 
-The task is optional and has not been registered in this checkout. Run `scripts/lumabyte.ps1 -Action Install` locally to create it. Install first attempts an AtStartup task under the current Windows account and may show a local password prompt; if that is unavailable it creates an AtLogon task with an interactive token. The password is never passed through chat, script arguments, or repository files.
+Run `scripts/lumabyte.ps1 -Action Install` to prefer an AtStartup task under the current Windows account using a local credential prompt. Use `scripts/lumabyte.ps1 -Action Install -InteractiveLogon` to install an AtLogon task with the current user's interactive token and no password prompt. AtLogon starts the service after the user signs in, independently of the browser. The password is never passed through chat, script arguments, or repository files. The task references the checkout from which it was installed; keep that checkout and its production build available.
 
 The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Remove preserves application data. Closing the browser does not stop the backend.
 

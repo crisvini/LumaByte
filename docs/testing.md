@@ -24,6 +24,8 @@ Phase 5 validation with the portable Node.js 24.24.0 installation passed `npm ru
 
 Phase 6 validation with Node.js 24.24.0/npm 11.21.3 passed `npm run typecheck`, `npm run lint`, `npm test` (82 Vitest tests and 70 Node/PoC tests, plus the fictional-key credential and non-mutating management checks), `npm run build`, and `npm run test:e2e` (15 Chromium scenarios). The E2E run includes light Liquid Glass material, logo and favicon metadata, scrollbars inset in the control frames without arrows, pending discovery glass, control access, and screenshots at the requested desktop, tablet, and mobile sizes. The frontend bundle is 1002.02 kB minified JavaScript (317.17 kB gzip). Simulated screenshot comparisons are linked from `phase-6-interface.md`. The zoom check uses a 512×384 CSS viewport representing a 200% zoomed 1024×768 window.
 
+Phase 7 checks passed `npm run typecheck`, `npm run lint`, `npm test` (85 Vitest and 70 Node tests plus both PowerShell checks), `npm run build`, and `npm run test:e2e` (19 Chromium scenarios with simulated devices). The browser checks include on-demand management, discovery, and color-picker loading, keyboard focus on the picker, and the narrow discovery label. Production read-only and scheduled-task observations, performance measurements, and remaining limits are in [Phase 7 stabilization](phase-7-stabilization.md).
+
 Install the Chromium test browser once when needed:
 
 ```powershell
