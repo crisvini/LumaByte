@@ -81,7 +81,7 @@ test('shows a color draft on the device bulb as a preview before command dispatc
   await screen.findByRole('article', { name: 'Desk lamp' });
   fireEvent.click(screen.getByRole('button', { name: 'Open controls for Desk lamp' }));
   const controlPanel = within(screen.getByRole('complementary', { name: 'Lighting controls' }));
-  const hex = controlPanel.getByRole('textbox', { name: 'HEX color' });
+  const hex = await controlPanel.findByRole('textbox', { name: 'HEX color' });
   await waitFor(() => expect(hex).toBeEnabled());
 
   fireEvent.change(hex, { target: { value: '#00FF00' } });

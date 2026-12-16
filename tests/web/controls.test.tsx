@@ -92,6 +92,35 @@ test('keeps controls disabled until a target is explicitly selected', () => {
   expect(onCommand).not.toHaveBeenCalled();
 });
 
+test('disables controls when no online target member supports the operation', () => {
+  const limited: Device = { ...redDevice, capabilities: { ...redDevice.capabilities, power: false, modes: ['white'] } };
+  renderControls({ target: { type: 'device', deviceId: firstId }, devices: [limited] });
+
+  expect(screen.getByRole('button', { name: 'Power on' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Color mode' })).toBeDisabled();
+  expect(screen.getByRole('textbox', { name: 'HEX color' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'White mode' })).toBeEnabled();
+});
+
+test('keeps collective controls available when an online member supports them', () => {
+  const limited: Device = { ...redDevice, capabilities: { ...redDevice.capabilities, power: false, modes: ['white'] } };
+  const supported = device(secondId, 'Corner lamp', redState);
+  renderControls({ target: { type: 'all' }, devices: [limited, supported] });
+
+  expect(screen.getByRole('button', { name: 'Power on' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Color mode' })).toBeEnabled();
+  expect(screen.getByRole('textbox', { name: 'HEX color' })).toBeEnabled();
+});
+
+test('disables white mode and temperature when unsupported', () => {
+  const colorOnly: Device = { ...redDevice, capabilities: { ...redDevice.capabilities, modes: ['colour'] } };
+  renderControls({ target: { type: 'device', deviceId: firstId }, devices: [colorOnly] });
+
+  expect(screen.getByRole('button', { name: 'White mode' })).toBeDisabled();
+  expect(screen.getByRole('spinbutton', { name: 'Relative temperature value' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Color mode' })).toBeEnabled();
+});
+
 test('sends explicit power actions and labels HTTP acceptance as requested', async () => {
   const target: CommandTarget = { type: 'device', deviceId: firstId };
   const onCommand = vi.fn(async (commandTarget: CommandTarget) => accepted(commandTarget, 'requested'));

@@ -1,5 +1,5 @@
 import { CheckOutlined, CloseOutlined, ControlOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, ColorPicker, Divider, Input, InputNumber, Select, Slider, Space, Tag } from 'antd';
+import { Alert, Button, Card, Divider, Input, InputNumber, Select, Slider, Space, Tag } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aggregateLightingState } from '../../shared/aggregate-state.js';
 import type { AggregateAttribute, CommandMemberStatus, CommandResult, CommandTarget, Device, Group, LightingCommandRequest, Preset, RgbColor } from '../../shared/contracts.js';
@@ -17,6 +17,7 @@ type RgbFields = { readonly red: number | null; readonly green: number | null; r
 type PreviewField = 'color' | 'brightness' | 'temperature';
 
 export interface ControlPanelProps {
+  readonly idPrefix?: string;
   readonly target: CommandTarget | null;
   readonly devices: readonly Device[];
   readonly groups: readonly Group[];
@@ -125,6 +126,7 @@ function statusBadgeColor(status: CommandMemberStatus): string | undefined {
 }
 
 export function ControlPanel({
+  idPrefix = 'lighting-control',
   target,
   devices,
   groups,
@@ -366,6 +368,10 @@ export function ControlPanel({
 
   const selectTarget = (value: string) => onTargetChange(targetFromOption(value, devices, groups, selectedIds));
   const targetReady = activeTarget !== null && members.length > 0 && onlineCount > 0;
+  const onlineMembers = members.filter(member => member.availability === 'online');
+  const canPower = targetReady && onlineMembers.some(member => member.capabilities.power);
+  const canColor = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('colour'));
+  const canWhite = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('white'));
   const hasUniformColor = aggregate.color.status === 'uniform';
   const hasUniformBrightness = aggregate.brightness.status === 'uniform';
   const hasUniformTemperature = aggregate.temperature.status === 'uniform';
@@ -381,11 +387,12 @@ export function ControlPanel({
 
   return (
     <Card className="control-panel">
-      <label className="control-field-label" htmlFor="lighting-target">Lighting target</label>
+      <label className="control-field-label" htmlFor={`${idPrefix}-lighting-target`}>Lighting target</label>
       <Select
-        id="lighting-target"
+        id={`${idPrefix}-lighting-target`}
         aria-label="Lighting target"
         className="target-select"
+        classNames={{ popup: { root: 'control-target-popup' } }}
         placeholder="Choose a target"
         value={targetOption(target)}
         virtual={false}
@@ -410,8 +417,8 @@ export function ControlPanel({
       <section className="control-section" aria-label="Power controls">
         <div className="control-section-heading"><h3>Power</h3><span>Explicit command</span></div>
         <Space.Compact block>
-          <Button className="power-control" icon={<CheckOutlined aria-hidden="true" />} disabled={!targetReady} onClick={() => sendImmediate({ type: 'power', value: true })} aria-label="Power on">On</Button>
-          <Button className="power-control" icon={<CloseOutlined aria-hidden="true" />} disabled={!targetReady} onClick={() => sendImmediate({ type: 'power', value: false })} aria-label="Power off">Off</Button>
+          <Button className="power-control" icon={<CheckOutlined aria-hidden="true" />} disabled={!canPower} onClick={() => sendImmediate({ type: 'power', value: true })} aria-label="Power on">On</Button>
+          <Button className="power-control" icon={<CloseOutlined aria-hidden="true" />} disabled={!canPower} onClick={() => sendImmediate({ type: 'power', value: false })} aria-label="Power off">Off</Button>
         </Space.Compact>
       </section>
 
@@ -420,8 +427,8 @@ export function ControlPanel({
       <section className="control-section" aria-label="Lighting mode controls">
         <div className="control-section-heading"><h3>Mode</h3><span>{aggregate.mode.status === 'uniform' ? (aggregate.mode.value === 'colour' ? 'Color mode' : 'White mode') : aggregateAttributeLabel(aggregate.mode)}</span></div>
         <div className="mode-controls">
-          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'colour' ? 'is-selected' : ''} disabled={!targetReady} onClick={() => sendImmediate({ type: 'mode', value: 'colour' })}>Color mode</Button>
-          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'white' ? 'is-selected' : ''} disabled={!targetReady} onClick={() => sendImmediate({ type: 'mode', value: 'white' })}>White mode</Button>
+          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'colour' ? 'is-selected' : ''} disabled={!canColor} onClick={() => sendImmediate({ type: 'mode', value: 'colour' })}>Color mode</Button>
+          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'white' ? 'is-selected' : ''} disabled={!canWhite} onClick={() => sendImmediate({ type: 'mode', value: 'white' })}>White mode</Button>
         </div>
       </section>
 
@@ -431,43 +438,43 @@ export function ControlPanel({
           {dirty.current.has('color') && <Tag color="processing">Preview</Tag>}
         </div>
         <div className="color-picker-row">
-          <ColorPicker
-            value={colorDraft ? formatHexColor(colorDraft) : undefined}
-            format="hex"
-            disabledAlpha
-            disabled={!targetReady}
-            onChange={color => {
-              const rgb = color.toRgb();
-              updateColorDraft({ red: rgb.r, green: rgb.g, blue: rgb.b });
-            }}
-            onChangeComplete={color => {
-              const rgb = color.toRgb();
-              updateColorDraft({ red: rgb.r, green: rgb.g, blue: rgb.b }, true);
-            }}
-          >
-            <Button className="color-picker-trigger" aria-label="Choose RGB color">
-              <span className="color-picker-swatch" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
-              Choose color
-            </Button>
-          </ColorPicker>
+          <label className={`color-picker-trigger native-color-trigger${canColor ? '' : ' is-disabled'}`}>
+            <input
+              className="native-color-input"
+              type="color"
+              aria-label="Choose color"
+              value={colorDraft ? formatHexColor(colorDraft) : '#303238'}
+              disabled={!canColor}
+              onInput={event => {
+                const color = parseHexColor(event.currentTarget.value);
+                if (color) updateColorDraft(color);
+              }}
+              onChange={event => {
+                const color = parseHexColor(event.currentTarget.value);
+                if (color) updateColorDraft(color, true);
+              }}
+            />
+            <span className="color-picker-swatch" aria-hidden="true" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
+            <span>Choose color</span>
+          </label>
           <span className="confirmed-color-copy">{hasUniformColor ? formatHexColor(aggregate.color.value) : 'No uniform color'}</span>
         </div>
-        <label className="control-field-label" htmlFor="hex-color">HEX</label>
+        <label className="control-field-label" htmlFor={`${idPrefix}-hex-color`}>HEX</label>
         <Input
-          id="hex-color"
+          id={`${idPrefix}-hex-color`}
           aria-label="HEX color"
           className="hex-input"
           value={hexDraft}
           placeholder={hasUniformColor ? '#RRGGBB' : 'Choose a color'}
           maxLength={7}
           status={colorError ? 'error' : undefined}
-          disabled={!targetReady}
+          disabled={!canColor}
           onChange={event => onHexChange(event.target.value)}
           onBlur={() => flush('color')}
           onPressEnter={() => flush('color')}
         />
         {colorError && <span className="field-error" role="alert">{colorError}</span>}
-        <div className="rgb-inputs" aria-label="RGB color channels">
+        <div className="rgb-inputs" role="group" aria-label="RGB color channels">
           {(['red', 'green', 'blue'] as const).map(channel => (
             <label className="rgb-field" key={channel}>
               <span>{channel === 'red' ? 'R' : channel === 'green' ? 'G' : 'B'}</span>
@@ -476,7 +483,7 @@ export function ControlPanel({
                 min={0}
                 max={255}
                 value={rgbDraft[channel]}
-                disabled={!targetReady}
+                disabled={!canColor}
                 onChange={value => onRgbChange(channel, typeof value === 'number' ? value : null)}
                 onBlur={() => flush('color')}
                 onPressEnter={() => flush('color')}
@@ -504,13 +511,13 @@ export function ControlPanel({
 
       <section className="control-section" aria-label="Brightness control">
         <div className="control-section-heading">
-          <label htmlFor="brightness-slider">Brightness</label>
+          <label htmlFor={`${idPrefix}-brightness-slider`}>Brightness</label>
           <Tag color={dirty.current.has('brightness') ? 'processing' : aggregateStatusColor(aggregate.brightness)}>
             {dirty.current.has('brightness') ? 'Preview' : hasUniformBrightness ? `${Math.round(aggregate.brightness.value / 10)}% confirmed` : aggregateAttributeLabel(aggregate.brightness)}
           </Tag>
         </div>
         <Slider
-          id="brightness-slider"
+          id={`${idPrefix}-brightness-slider`}
           ariaLabelForHandle="Brightness slider"
           min={1}
           max={100}
@@ -538,19 +545,19 @@ export function ControlPanel({
 
       <section className="control-section temperature-control" aria-label="Relative color temperature control">
         <div className="control-section-heading">
-          <label htmlFor="temperature-slider">Relative temperature</label>
+          <label htmlFor={`${idPrefix}-temperature-slider`}>Relative temperature</label>
           <Tag color={dirty.current.has('temperature') ? 'processing' : aggregateStatusColor(aggregate.temperature)}>
             {dirty.current.has('temperature') ? 'Preview' : hasUniformTemperature ? `${aggregate.temperature.value} / 1000 confirmed` : aggregateAttributeLabel(aggregate.temperature)}
           </Tag>
         </div>
         <div className="temperature-scale" aria-hidden="true"><span>Warm</span><span>Neutral</span><span>Cool</span></div>
         <Slider
-          id="temperature-slider"
+          id={`${idPrefix}-temperature-slider`}
           ariaLabelForHandle="Relative temperature slider"
           min={0}
           max={1000}
           value={temperatureDraft ?? 500}
-          disabled={!targetReady}
+          disabled={!canWhite}
           tooltip={{ formatter: value => `${value} / 1000 relative` }}
           onChange={value => updateTemperatureDraft(sliderValue(value))}
           onChangeComplete={value => updateTemperatureDraft(sliderValue(value), true)}
@@ -562,7 +569,7 @@ export function ControlPanel({
           max={1000}
           value={temperatureDraft}
           placeholder="Set relative value"
-          disabled={!targetReady}
+          disabled={!canWhite}
           onChange={value => { if (typeof value === 'number') updateTemperatureDraft(value); }}
           onBlur={() => flush('temperature')}
           onPressEnter={() => flush('temperature')}

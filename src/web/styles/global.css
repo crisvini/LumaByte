@@ -21,6 +21,7 @@
   --error: #b42318;
   --information: #286a8a;
   --focus-outline: #426a92;
+  --control-border: #738196;
   --glass-primary: rgba(255, 255, 255, 0.42);
   --glass-elevated: rgba(255, 255, 255, 0.58);
   --glass-interactive: rgba(235, 245, 255, 0.38);
@@ -415,16 +416,16 @@ textarea:focus-visible,
 }
 
 .favorite-button.ant-btn {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   flex: 0 0 auto;
-  color: #b5b6be;
+  color: var(--text-secondary);
   font-size: 17px;
 }
 
 .favorite-button.ant-btn:hover,
 .favorite-button.ant-btn[aria-label^='Remove'] {
-  color: #ff7a85;
+  color: var(--error);
 }
 
 .device-card-visual-row {
@@ -1393,7 +1394,7 @@ textarea:focus-visible,
 
   .main-header-actions .ant-btn {
     min-width: 0;
-    flex: 1 1 50%;
+    flex: 1 1 auto;
     padding-inline: 8px;
     font-size: 0.78rem;
   }
@@ -1490,6 +1491,69 @@ textarea:focus-visible,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.control-target-popup.ant-select-dropdown {
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+.control-target-prompt-copy {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.control-panel-loading {
+  min-height: 96px;
+}
+
+.native-color-trigger {
+  position: relative;
+  display: inline-flex;
+  min-width: 112px;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  padding: 8px 12px;
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgb(255 255 255 / 34%), rgb(255 255 255 / 4%) 72%), var(--glass-interactive);
+  box-shadow: inset 0 1px 0 var(--glass-reflection), 0 6px 16px rgb(53 76 111 / 7.5%);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+}
+
+.native-color-trigger:focus-within {
+  outline: 2px solid var(--focus-outline);
+  outline-offset: 3px;
+}
+
+.native-color-trigger.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.native-color-input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: inherit;
+  opacity: 0;
+}
+
+.native-color-trigger .color-picker-swatch {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border: 1px solid rgb(24 37 54 / 22%);
+  border-radius: 50%;
+  box-shadow: inset 0 1px 2px rgb(255 255 255 / 52%);
 }
 
 .control-scroll,
@@ -1873,7 +1937,7 @@ html {
 
 .ant-input::placeholder,
 .ant-input-number-input::placeholder {
-  color: #657286;
+  color: var(--text-secondary);
 }
 
 .ant-select-selection-item,
@@ -1910,18 +1974,18 @@ html {
 }
 
 .control-section .ant-slider-rail {
-  border: 1px solid rgba(46, 63, 88, 0.14);
-  background: rgba(99, 119, 150, 0.15);
+  border: 1px solid var(--control-border);
+  background: var(--smoked-glass);
   box-shadow: inset 0 1px 2px rgba(53, 76, 111, 0.08);
 }
 
 .control-section .ant-slider-track {
-  background: linear-gradient(90deg, rgba(107, 143, 190, 0.8), rgba(71, 106, 150, 0.96));
+  background: #476a96;
   box-shadow: 0 0 10px rgba(83, 121, 173, 0.16);
 }
 
 .control-section .ant-slider-handle::after {
-  border: 1px solid rgba(71, 106, 150, 0.42);
+  border: 2px solid #476a96;
   background: linear-gradient(145deg, #fff, #e8eff8 78%);
   box-shadow: 0 2px 8px rgba(53, 76, 111, 0.18), inset 0 1px 1px rgba(255, 255, 255, 0.96);
 }
@@ -2423,6 +2487,62 @@ html {
 .ant-tag {
   border-color: rgba(112, 153, 196, 0.16);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.56);
+}
+
+.ant-tag-success {
+  border-color: #9fcdb1 !important;
+  background-color: #e7f4ec !important;
+  color: #19734a !important;
+}
+
+.ant-tag-warning {
+  border-color: #d8c18d !important;
+  background-color: #fff5de !important;
+  color: #805a10 !important;
+}
+
+.ant-tag-error {
+  border-color: #e2aaa5 !important;
+  background-color: #fdeceb !important;
+  color: #b42318 !important;
+}
+
+.ant-tag-processing {
+  border-color: #9dc7d4 !important;
+  background-color: #e8f4f8 !important;
+  color: #286a8a !important;
+}
+
+.ant-input,
+.ant-input-number,
+.ant-input-number-input,
+.ant-select-selector,
+.ant-radio-button-wrapper,
+.ant-checkbox-wrapper .ant-checkbox-inner {
+  border-color: var(--control-border) !important;
+}
+
+.ant-checkbox-checked .ant-checkbox-inner,
+.ant-checkbox-indeterminate .ant-checkbox-inner {
+  border-color: #476a96 !important;
+  background-color: #476a96 !important;
+}
+
+.native-color-trigger {
+  border-color: var(--control-border);
+}
+
+.control-section .ant-slider-rail {
+  border-color: var(--control-border);
+  background: var(--smoked-glass);
+}
+
+.control-section .ant-slider-track {
+  background: #476a96;
+}
+
+.control-section .ant-slider-handle::after {
+  border-color: #476a96;
 }
 
 @media (max-width: 1199px) {

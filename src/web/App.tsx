@@ -7,18 +7,22 @@ import {
   SearchOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
-import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Drawer, Empty, Skeleton, Tag, Typography } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResult, CommandTarget, Device, LightingCommandRequest } from '../shared/contracts.js';
+import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Select, Skeleton, Tag, Typography } from 'antd';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
 import { resolveTargetDevices } from './lighting.js';
-import { ControlPanel } from './components/ControlPanel.js';
-import { DiscoveryDrawer } from './components/DiscoveryDrawer.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
-import { ManagementDialogs, type ManagementTab } from './components/ManagementDialogs.js';
+import { LazyLoadBoundary } from './components/LazyLoadBoundary.js';
+import type { ManagementTab } from './components/ManagementDialogs.js';
 import { themeConfig } from './theme.js';
 import { useLumabyte } from './use-lumabyte.js';
+
+const ManagementDialogs = lazy(() => import('./components/ManagementDialogs.js').then(module => ({ default: module.ManagementDialogs })));
+const DiscoveryDrawer = lazy(() => import('./components/DiscoveryDrawer.js').then(module => ({ default: module.DiscoveryDrawer })));
+const ControlPanel = lazy(() => import('./components/ControlPanel.js').then(module => ({ default: module.ControlPanel })));
+const ControlDrawer = lazy(() => import('./components/ControlDrawer.js').then(module => ({ default: module.ControlDrawer })));
 
 type Section = 'all' | 'devices' | 'groups' | 'favorites';
 
@@ -37,6 +41,65 @@ const sectionIcons = {
 } satisfies Record<Section, React.ReactNode>;
 
 const { Title, Text } = Typography;
+
+interface InitialTargetPickerProps {
+  readonly idPrefix: string;
+  readonly devices: readonly Device[];
+  readonly groups: readonly Group[];
+  readonly selectedIds: readonly string[];
+  readonly onTargetChange: (target: CommandTarget | null) => void;
+}
+
+function InitialTargetPicker({ idPrefix, devices, groups, selectedIds, onTargetChange }: InitialTargetPickerProps) {
+  const targetOptions = [
+    ...(devices.length > 0 ? [{
+      label: 'Collective',
+      options: [
+        { value: 'all', label: 'All Lights' },
+        ...(selectedIds.length > 0 ? [{ value: 'selection', label: `Temporary selection · ${selectedIds.length}` }] : []),
+      ],
+    }] : []),
+    ...(devices.length > 0 ? [{
+      label: 'Devices',
+      options: devices.map(device => ({ value: `device:${device.id}`, label: device.name })),
+    }] : []),
+    ...(groups.length > 0 ? [{
+      label: 'Groups',
+      options: groups.map(group => ({ value: `group:${group.id}`, label: group.name })),
+    }] : []),
+  ];
+
+  const selectTarget = (value: string) => {
+    if (value === 'all') {
+      onTargetChange({ type: 'all' });
+    } else if (value === 'selection' && selectedIds.length > 0) {
+      onTargetChange({ type: 'selection', deviceIds: [...new Set(selectedIds)] });
+    } else if (value.startsWith('device:')) {
+      const deviceId = value.slice('device:'.length);
+      if (devices.some(device => device.id === deviceId)) onTargetChange({ type: 'device', deviceId });
+    } else if (value.startsWith('group:')) {
+      const groupId = value.slice('group:'.length);
+      if (groups.some(group => group.id === groupId)) onTargetChange({ type: 'group', groupId });
+    }
+  };
+
+  return (
+    <Card className="control-panel control-target-prompt">
+      <label className="control-field-label" htmlFor={`${idPrefix}-target-picker`}>Lighting target</label>
+      <Select
+        id={`${idPrefix}-target-picker`}
+        aria-label="Lighting target"
+        className="target-select control-target-select"
+        classNames={{ popup: { root: 'control-target-popup' } }}
+        placeholder="Choose a target"
+        virtual={false}
+        options={targetOptions}
+        onChange={value => selectTarget(String(value))}
+      />
+      <p className="control-target-prompt-copy">Choose a target to load its current state and lighting controls. Target selection never changes lighting.</p>
+    </Card>
+  );
+}
 
 function pendingDeviceIds(commands: readonly CommandResult[]): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -74,7 +137,9 @@ export function App({ api }: AppProps) {
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [discoveryLoaded, setDiscoveryLoaded] = useState(false);
   const [managementOpen, setManagementOpen] = useState(false);
+  const [managementLoaded, setManagementLoaded] = useState(false);
   const [managementTab, setManagementTab] = useState<ManagementTab>('devices');
   const [discoveryCandidates, setDiscoveryCandidates] = useState<readonly DiscoveryCandidate[]>([]);
   const [previewTargets, setPreviewTargets] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
@@ -216,7 +281,13 @@ export function App({ api }: AppProps) {
 
   const openManagement = (tab: ManagementTab) => {
     setManagementTab(tab);
+    setManagementLoaded(true);
     setManagementOpen(true);
+  };
+
+  const openDiscovery = () => {
+    setDiscoveryLoaded(true);
+    setDiscoveryOpen(true);
   };
 
   const controlPanelProps = {
@@ -230,6 +301,15 @@ export function App({ api }: AppProps) {
     onCommand: sendCommand,
     onPreviewChange: updatePreview,
   };
+  const renderControlContent = (idPrefix: string) => target === null
+    ? <InitialTargetPicker idPrefix={idPrefix} devices={devices} groups={groups} selectedIds={selectedIds} onTargetChange={onTargetChange} />
+    : (
+      <LazyLoadBoundary>
+        <Suspense fallback={<Card className="control-panel control-panel-loading"><span role="status">Loading lighting controls…</span></Card>}>
+          <ControlPanel {...controlPanelProps} idPrefix={idPrefix} />
+        </Suspense>
+      </LazyLoadBoundary>
+    );
   const sectionTitle = sectionLabels[section];
 
   return (
@@ -274,7 +354,7 @@ export function App({ api }: AppProps) {
                   Controls
                 </Button>
                 <Button className="manage-button" onClick={() => openManagement('devices')}>Manage</Button>
-                <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={() => setDiscoveryOpen(true)} aria-label="Discover devices">
+                <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
                   Discover devices
                 </Button>
               </div>
@@ -361,7 +441,7 @@ export function App({ api }: AppProps) {
                   <div className="empty-bulb" aria-hidden="true"><BulbOutlined /></div>
                   <Title level={3}>No lights are registered yet</Title>
                   <Text className="secondary-copy">Discover devices on your local network to begin.</Text>
-                  <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={() => setDiscoveryOpen(true)} aria-label="Discover devices">
+                  <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
                     Discover devices
                   </Button>
                 </Card>
@@ -379,14 +459,20 @@ export function App({ api }: AppProps) {
                 <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
                 <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
               </div>
-              <ControlPanel {...controlPanelProps} />
+              {renderControlContent('desktop-control')}
             </div>
           </aside>
 
-          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section', body: 'control-scroll' }}>
-            {controlsOpen && <ControlPanel {...controlPanelProps} />}
-          </Drawer>
-          <DiscoveryDrawer
+          {controlsOpen && (
+            <LazyLoadBoundary>
+              <Suspense fallback={null}>
+                <ControlDrawer open onClose={() => setControlsOpen(false)}>
+                  {renderControlContent('drawer-control')}
+                </ControlDrawer>
+              </Suspense>
+            </LazyLoadBoundary>
+          )}
+          {discoveryLoaded && <LazyLoadBoundary><Suspense fallback={<span role="status">Loading discovery…</span>}><DiscoveryDrawer
             open={discoveryOpen}
             onClose={() => setDiscoveryOpen(false)}
             candidates={discoveryCandidates}
@@ -394,8 +480,8 @@ export function App({ api }: AppProps) {
             error={discoveryError}
             onDiscover={scanForDevices}
             onRegister={registerCandidate}
-          />
-          <ManagementDialogs
+          /></Suspense></LazyLoadBoundary>}
+          {managementLoaded && <LazyLoadBoundary><Suspense fallback={<span role="status">Loading management…</span>}><ManagementDialogs
             open={managementOpen}
             onClose={() => setManagementOpen(false)}
             initialTab={managementTab}
@@ -421,7 +507,7 @@ export function App({ api }: AppProps) {
             onSavePreset={savePreset}
             onDeletePreset={async presetId => { await mutate(client => client.deletePreset(presetId)); }}
             onToggleFavorite={toggleDeviceFavorite}
-          />
+          /></Suspense></LazyLoadBoundary>}
         </div>
       </AntApp>
     </ConfigProvider>

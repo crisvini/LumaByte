@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { Device, Group, LightingMode, Preset, RgbColor } from '../../shared/contracts.js';
 import { ApiRequestError, type GroupCreateRequest, type PresetCreateRequest } from '../api.js';
 import { formatHexColor, parseHexColor } from '../lighting.js';
+import { containDialogTabFocus } from './focusManagement.js';
 
 export type ManagementTab = 'devices' | 'groups' | 'presets';
 
@@ -138,7 +139,7 @@ function DeviceManagement({
         );
       })}
 
-      <Modal title="Rename device" open={deviceDraft !== null} onCancel={() => setDeviceDraft(null)} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }}>
+      <Modal title="Rename device" open={deviceDraft !== null} onCancel={() => setDeviceDraft(null)} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }} modalRender={node => <div style={{ display: 'contents' }} onKeyDown={containDialogTabFocus}>{node}</div>}>
         {deviceDraft && <Form key={deviceDraft.id} layout="vertical" initialValues={{ name: deviceDraft.name }} onFinish={values => void rename(values)}>
           {editorError && <Alert className="dialog-error" type="error" showIcon title="Rename failed" description={editorError} />}
           <Form.Item name="name" label="Device name" rules={[{ required: true, whitespace: true, message: 'Enter a device name.' }, { max: 48, message: 'Device names can contain up to 48 characters.' }]}>
@@ -201,7 +202,7 @@ function GroupManagement({ devices, groups, onSaveGroup, onDeleteGroup, reportEr
           </div>
         </Card>
       ))}
-      <Modal title={draft?.id ? 'Edit group' : 'Create group'} open={draft !== null} onCancel={() => setDraft(null)} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }}>
+      <Modal title={draft?.id ? 'Edit group' : 'Create group'} open={draft !== null} onCancel={() => setDraft(null)} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }} modalRender={node => <div style={{ display: 'contents' }} onKeyDown={containDialogTabFocus}>{node}</div>}>
         {draft && <Form key={draft.id ?? 'new-group'} layout="vertical" initialValues={{ name: draft.name, deviceIds: draft.deviceIds }} onFinish={values => void save(values)}>
           {editorError && <Alert className="dialog-error" type="error" showIcon title="Group change failed" description={editorError} />}
           <Form.Item name="name" label="Group name" rules={[{ required: true, whitespace: true, message: 'Enter a group name.' }, { max: 48, message: 'Group names can contain up to 48 characters.' }]}>
@@ -284,7 +285,7 @@ function PresetEditor({ draft, busy, error, onClose, onSave }: { readonly draft:
   const mode = Form.useWatch('mode', form) ?? draft?.mode ?? 'colour';
 
   return (
-    <Modal title={draft?.id ? 'Edit saved lighting' : 'Create saved lighting'} open={draft !== null} onCancel={onClose} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }}>
+    <Modal title={draft?.id ? 'Edit saved lighting' : 'Create saved lighting'} open={draft !== null} onCancel={onClose} footer={null} destroyOnHidden classNames={{ container: 'glass-modal-container' }} modalRender={node => <div style={{ display: 'contents' }} onKeyDown={containDialogTabFocus}>{node}</div>}>
       {draft && <Form key={draft.id ?? 'new-preset'} form={form} layout="vertical" initialValues={draft} onFinish={values => onSave(values)}>
         {error && <Alert className="dialog-error" type="error" showIcon title="Saved lighting change failed" description={error} />}
         <Form.Item name="name" label="Saved lighting name" rules={[{ required: true, whitespace: true, message: 'Enter a name.' }, { max: 48, message: 'Names can contain up to 48 characters.' }]}>
@@ -331,7 +332,7 @@ export function ManagementDialogs({
   ];
 
   return (
-    <Drawer title="Manage lights" open={open} onClose={onClose} placement="right" size={540} classNames={{ section: 'glass-drawer-section' }}>
+    <Drawer title="Manage lights" open={open} onClose={onClose} placement="right" size={540} classNames={{ section: 'glass-drawer-section' }} onKeyDown={containDialogTabFocus}>
       <div className="management-drawer-content">
         <p className="management-intro">Organize devices and saved lighting. These changes update local metadata and never issue a lighting command.</p>
         {error && <Alert className="management-error" type="error" showIcon title="Change failed" description={error} closable onClose={clearError} />}
