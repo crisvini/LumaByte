@@ -29,23 +29,25 @@ test('loads discovery code only when the discovery workflow opens', async ({ pag
   expect(scripts.length).toBeGreaterThan(initialScripts);
 });
 
-test('opens the color picker on first use and loads its code on demand', async ({ page }) => {
+test('loads lighting controls only after the user chooses a target', async ({ page }) => {
   await installSimulatedApi(page);
   const scripts: string[] = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname.endsWith('.js')) scripts.push(request.url());
   });
   await page.goto('/');
-  await page.getByRole('button', { name: 'Open controls for Studio lamp' }).click();
+  await expect(page.getByRole('heading', { name: 'All Lights', level: 1 })).toBeVisible();
   const initialScripts = scripts.length;
-  const trigger = page.getByRole('button', { name: 'Choose RGB color' });
-  await trigger.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.locator('.ant-color-picker-panel')).toBeVisible();
+  await page.locator('.control-target-select').selectOption('device:simulated-device-studio');
+  await expect(page.getByLabel('Choose color')).toBeVisible();
   expect(scripts.length).toBeGreaterThan(initialScripts);
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.ant-color-picker-panel')).toBeHidden();
-  await expect(trigger).toBeFocused();
+  const chooser = page.getByLabel('Choose color');
+  await chooser.focus();
+  await expect(chooser).toBeFocused();
+  await expect(chooser).toHaveAttribute('type', 'color');
+  await expect(page.locator('.native-color-trigger')).toHaveCSS('min-height', '44px');
+  await expect(page.locator('.native-color-trigger')).toHaveCSS('outline-width', '2px');
+  await expect(page.locator('.native-color-trigger')).toHaveCSS('outline-style', 'solid');
 });
 
 test('keeps the discovery label inside its mobile button', async ({ page }) => {
@@ -71,17 +73,16 @@ test('keeps the workspace usable when a management chunk fails to load', async (
   await expect(page.getByRole('heading', { name: 'All Lights', level: 1 })).toBeVisible();
 });
 
-test('does not reopen the color picker after the target reconnects', async ({ page }) => {
+test('disables color selection when the target disconnects and restores it on reconnect', async ({ page }) => {
   const simulated = await installSimulatedApi(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Open controls for Studio lamp' }).click();
-  await page.getByRole('button', { name: 'Choose RGB color' }).click();
-  await expect(page.locator('.ant-color-picker-panel')).toBeVisible();
+  await expect(page.getByLabel('Choose color')).toBeEnabled();
   const original = simulated.snapshot.devices[0]!;
   simulated.snapshot = { ...simulated.snapshot, revision: simulated.snapshot.revision + 1, devices: [{ ...original, availability: 'offline' }, ...simulated.snapshot.devices.slice(1)] };
   await expect(page.getByRole('button', { name: 'Color mode' })).toBeDisabled();
-  await expect(page.locator('.ant-color-picker-panel')).toBeHidden();
+  await expect(page.getByLabel('Choose color')).toBeDisabled();
   simulated.snapshot = { ...simulated.snapshot, revision: simulated.snapshot.revision + 1, devices: [original, ...simulated.snapshot.devices.slice(1)] };
   await expect(page.getByRole('button', { name: 'Color mode' })).toBeEnabled();
-  await expect(page.locator('.ant-color-picker-panel')).toBeHidden();
+  await expect(page.getByLabel('Choose color')).toBeEnabled();
 });

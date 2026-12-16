@@ -31,9 +31,12 @@ test('renders the simulated local lighting workspace and selects targets without
   await page.getByRole('option', { name: 'All Lights' }).click();
   await expect(page.getByRole('heading', { name: 'All Lights', level: 3 })).toBeVisible();
   await expect(page.getByText('Target ready', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('heading', { level: 1, name: 'All Lights' }).click();
+  await expect(page.locator('.ant-select-dropdown')).toBeHidden();
   expect(simulated.commands).toHaveLength(0);
 
-  await page.screenshot({ path: 'docs/screenshots/phase-6/simulated-desktop-1440x900.png', fullPage: true });
+  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-desktop-1440x900.png', fullPage: true });
   expect(externalRequests).toEqual([]);
 
   await page.getByRole('button', { name: 'Select lights' }).click();
@@ -151,11 +154,11 @@ test('keeps narrow and zoomed simulated layouts free of horizontal overflow', as
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto('/');
   await expect(page.getByRole('article', { name: 'Studio lamp' })).toBeVisible();
-  await page.screenshot({ path: 'docs/screenshots/phase-6/simulated-tablet-1024x768.png', fullPage: true });
+  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-tablet-1024x768.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: 'docs/screenshots/phase-6/simulated-mobile-390x844.png', fullPage: true });
+  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-mobile-390x844.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.setViewportSize({ width: 512, height: 384 });

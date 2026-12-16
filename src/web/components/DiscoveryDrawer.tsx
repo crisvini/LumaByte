@@ -2,6 +2,7 @@ import { SearchOutlined } from '@ant-design/icons';
 import { Alert, App as AntApp, Button, Card, Drawer, Empty, Form, Input, Modal, Space, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { ApiRequestError, type DeviceCreateRequest, type DiscoveryCandidate } from '../api.js';
+import { containDialogTabFocus } from './focusManagement.js';
 
 const { Text } = Typography;
 
@@ -54,7 +55,7 @@ export function DiscoveryDrawer({ open, onClose, candidates, loading, error, onD
 
   return (
     <>
-      <Drawer title="Discover devices" open={open} onClose={onClose} placement="right" size={420} classNames={{ section: 'glass-drawer-section' }}>
+      <Drawer title="Discover devices" open={open} onClose={onClose} placement="right" size={420} classNames={{ section: 'glass-drawer-section' }} onKeyDown={containDialogTabFocus}>
         <div className="discovery-drawer-content">
           <div className="discovery-intro">
             <span className="discovery-icon" aria-hidden="true"><SearchOutlined /></span>
@@ -102,6 +103,7 @@ export function DiscoveryDrawer({ open, onClose, candidates, loading, error, onD
         footer={null}
         destroyOnHidden
         classNames={{ container: 'glass-modal-container' }}
+        modalRender={node => <div style={{ display: 'contents' }} onKeyDown={containDialogTabFocus}>{node}</div>}
       >
         <Form key={registrationCandidate?.id ?? 'candidate-registration'} layout="vertical" initialValues={{ name: registrationCandidate?.name ?? '' }} onFinish={values => void register(values)}>
           <p className="dialog-description">Confirm the device name. Existing local pairing information is reused.</p>

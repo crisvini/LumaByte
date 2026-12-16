@@ -7,12 +7,11 @@ import {
   SearchOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
-import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Drawer, Empty, Skeleton, Tag, Typography } from 'antd';
+import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Skeleton, Tag, Typography } from 'antd';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CommandResult, CommandTarget, Device, LightingCommandRequest } from '../shared/contracts.js';
+import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
 import { resolveTargetDevices } from './lighting.js';
-import { ControlPanel } from './components/ControlPanel.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
 import { LazyLoadBoundary } from './components/LazyLoadBoundary.js';
@@ -22,6 +21,8 @@ import { useLumabyte } from './use-lumabyte.js';
 
 const ManagementDialogs = lazy(() => import('./components/ManagementDialogs.js').then(module => ({ default: module.ManagementDialogs })));
 const DiscoveryDrawer = lazy(() => import('./components/DiscoveryDrawer.js').then(module => ({ default: module.DiscoveryDrawer })));
+const ControlPanel = lazy(() => import('./components/ControlPanel.js').then(module => ({ default: module.ControlPanel })));
+const ControlDrawer = lazy(() => import('./components/ControlDrawer.js').then(module => ({ default: module.ControlDrawer })));
 
 type Section = 'all' | 'devices' | 'groups' | 'favorites';
 
@@ -40,6 +41,50 @@ const sectionIcons = {
 } satisfies Record<Section, React.ReactNode>;
 
 const { Title, Text } = Typography;
+
+interface InitialTargetPickerProps {
+  readonly idPrefix: string;
+  readonly devices: readonly Device[];
+  readonly groups: readonly Group[];
+  readonly selectedIds: readonly string[];
+  readonly onTargetChange: (target: CommandTarget | null) => void;
+}
+
+function InitialTargetPicker({ idPrefix, devices, groups, selectedIds, onTargetChange }: InitialTargetPickerProps) {
+  const selectTarget = (value: string) => {
+    if (value === 'all') {
+      onTargetChange({ type: 'all' });
+    } else if (value === 'selection' && selectedIds.length > 0) {
+      onTargetChange({ type: 'selection', deviceIds: [...new Set(selectedIds)] });
+    } else if (value.startsWith('device:')) {
+      const deviceId = value.slice('device:'.length);
+      if (devices.some(device => device.id === deviceId)) onTargetChange({ type: 'device', deviceId });
+    } else if (value.startsWith('group:')) {
+      const groupId = value.slice('group:'.length);
+      if (groups.some(group => group.id === groupId)) onTargetChange({ type: 'group', groupId });
+    }
+  };
+
+  return (
+    <Card className="control-panel control-target-prompt">
+      <label className="control-field-label" htmlFor={`${idPrefix}-target-picker`}>Lighting target</label>
+      <select id={`${idPrefix}-target-picker`} className="control-target-select" value="" onChange={event => selectTarget(event.currentTarget.value)}>
+        <option value="">Choose a target</option>
+        {devices.length > 0 && <optgroup label="Collective">
+          <option value="all">All Lights</option>
+          {selectedIds.length > 0 && <option value="selection">Temporary selection · {selectedIds.length}</option>}
+        </optgroup>}
+        {devices.length > 0 && <optgroup label="Devices">
+          {devices.map(device => <option key={device.id} value={`device:${device.id}`}>{device.name}</option>)}
+        </optgroup>}
+        {groups.length > 0 && <optgroup label="Groups">
+          {groups.map(group => <option key={group.id} value={`group:${group.id}`}>{group.name}</option>)}
+        </optgroup>}
+      </select>
+      <p className="control-target-prompt-copy">Choose a target to load its current state and lighting controls. Target selection never changes lighting.</p>
+    </Card>
+  );
+}
 
 function pendingDeviceIds(commands: readonly CommandResult[]): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -241,6 +286,15 @@ export function App({ api }: AppProps) {
     onCommand: sendCommand,
     onPreviewChange: updatePreview,
   };
+  const renderControlContent = (idPrefix: string) => target === null
+    ? <InitialTargetPicker idPrefix={idPrefix} devices={devices} groups={groups} selectedIds={selectedIds} onTargetChange={onTargetChange} />
+    : (
+      <LazyLoadBoundary>
+        <Suspense fallback={<Card className="control-panel control-panel-loading"><span role="status">Loading lighting controls…</span></Card>}>
+          <ControlPanel {...controlPanelProps} idPrefix={idPrefix} />
+        </Suspense>
+      </LazyLoadBoundary>
+    );
   const sectionTitle = sectionLabels[section];
 
   return (
@@ -390,13 +444,19 @@ export function App({ api }: AppProps) {
                 <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
                 <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
               </div>
-              <ControlPanel {...controlPanelProps} />
+              {renderControlContent('desktop-control')}
             </div>
           </aside>
 
-          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section', body: 'control-scroll' }}>
-            {controlsOpen && <ControlPanel {...controlPanelProps} />}
-          </Drawer>
+          {controlsOpen && (
+            <LazyLoadBoundary>
+              <Suspense fallback={null}>
+                <ControlDrawer open onClose={() => setControlsOpen(false)}>
+                  {renderControlContent('drawer-control')}
+                </ControlDrawer>
+              </Suspense>
+            </LazyLoadBoundary>
+          )}
           {discoveryLoaded && <LazyLoadBoundary><Suspense fallback={<span role="status">Loading discovery…</span>}><DiscoveryDrawer
             open={discoveryOpen}
             onClose={() => setDiscoveryOpen(false)}
