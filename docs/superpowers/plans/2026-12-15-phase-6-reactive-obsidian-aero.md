@@ -64,11 +64,11 @@
 - Consumes: `useLumabyte()` snapshot and `Device` / `Group` contracts.
 - Produces: responsive shell, navigation, target summary, device cards, group cards, and `BulbVisual` driven only by confirmed `LightingState` plus explicit preview/pending flags.
 
-- [ ] Replace placeholder assertions with tests for branding, health, no devices, availability, card metadata, favorites, and preview/pending labels.
-- [ ] Run the focused component tests and confirm the placeholder fails the new product assertions.
-- [ ] Implement the shared token theme, dark ConfigProvider/App context, shell, accessible card actions, and CSS/SVG bulb with neutral offline/unknown/off state.
-- [ ] Run focused tests, typecheck, and lint.
-- [ ] Commit as `feat: build Reactive Obsidian Aero device interface`.
+- [x] Replace placeholder assertions with tests for branding, health, no devices, availability, card metadata, favorites, and preview/pending labels.
+- [x] Run the focused component tests and confirm the placeholder fails the new product assertions.
+- [x] Implement the shared token theme, dark ConfigProvider/App context, shell, accessible card actions, and CSS/SVG bulb with neutral offline/unknown/off state.
+- [x] Run focused tests, typecheck, and lint.
+- [x] Commit as `feat: build Reactive Obsidian Aero device interface`.
 
 ### Task 3: Targets, aggregate state, and lighting controls
 
