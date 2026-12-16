@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is in progress on `phase-7-stabilization`.
+Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is implemented on the existing `phase-7-stabilization` branch and is awaiting the owner's actual Windows sign-out/sign-in validation before final approval. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for confirmed results and remaining limits.
 
 ## Requirements
 
@@ -70,6 +70,8 @@ npm start
 ```
 
 The Phase 6 E2E screenshots use explicitly simulated fixtures and are available in [docs/screenshots/phase-6](docs/screenshots/phase-6/). Physical and simulated evidence, including the restoration limitation from the authorized UI session, is recorded separately in [Phase 6 interface validation](docs/phase-6-interface.md) and [Testing](docs/testing.md).
+
+Phase 7 reduced the initial JavaScript bundle and completed the WCAG 2.2 AA automated audit and responsive review while preserving the Light Mode Liquid Glass interface. Simulated final screenshots are in [docs/screenshots/phase-7](docs/screenshots/phase-7/). The real AtLogon sign-in cycle remains owner-run; no pass is claimed before its read-only post-login evidence is collected. The two historical task termination initiators and the earlier one-candidate discovery incident remain unknown because their historical logs are unavailable; current task lifecycle and discovery were separately verified. Details and measurements are in [Phase 7 stabilization](docs/phase-7-stabilization.md).
 
 ## Windows startup task
 

@@ -2,7 +2,7 @@
 
 *Your lights. Your rules.*
 
-**Reviewed:** December 15, 2026
+**Reviewed:** December 16, 2026
 **Target:** Personal lighting control in a browser on the owner's Windows 11 PC.
 
 ## 1. Product and architecture
@@ -89,7 +89,7 @@ The shared contracts represent only proven capabilities. Both profiles support p
 
 ## 5. Phase 3 — Local Backend
 
-Phase 3 was reviewed and approved, and `phase-3-local-backend` is integrated into `main`. It adds production static serving on `127.0.0.1:4780`, the metadata API, isolated versioned JSON persistence with backup recovery, idempotent production import of PoC registrations, DPAPI CurrentUser reads, read-only `@open-tuya/local` state monitoring, authorized Ethernet discovery, rotating redacted logs, health diagnostics, and Windows Task Scheduler management scripts. Phase 7 covers definitive installation and bundle optimization.
+Phase 3 was reviewed and approved, and `phase-3-local-backend` is integrated into `main`. It adds production static serving on `127.0.0.1:4780`, the metadata API, isolated versioned JSON persistence with backup recovery, idempotent production import of PoC registrations, DPAPI CurrentUser reads, read-only `@open-tuya/local` state monitoring, authorized Ethernet discovery, rotating redacted logs, health diagnostics, and Windows Task Scheduler management scripts. Phase 7 stabilization reviewed the installed task lifecycle and optimized the initial bundle; evidence and remaining validation are in [Phase 7 stabilization](phase-7-stabilization.md).
 
 The API includes health and state, discovery and metadata operations, preferences, and the individual and collective command route. State responses are normalized and no-store. Device state remains unknown (`null`) until read; DP24 HSV is private adapter data and public color state is canonical RGB with independent brightness. Phase 5 resolves every command target on the server and retains one result record per collective command.
 
@@ -97,11 +97,11 @@ The Phase 3 API, storage, security, and Windows lifecycle are documented in [pha
 
 ## 6. Phase 4, Phase 5, Phase 6, and future phases
 
-Phase 4 individual control, Phase 5 collective control, and Phase 6 are integrated into `main`. The interface reuses the Phase 3 backend, profiles, CLI, credential store, Phase 5 contracts, and existing DeviceRuntime connections. Phase 7 stabilization is in progress.
+Phase 4 individual control, Phase 5 collective control, and Phase 6 are integrated into `main`. The interface reuses the Phase 3 backend, profiles, CLI, credential store, Phase 5 contracts, and existing DeviceRuntime connections. Phase 7 stabilization is on the existing `phase-7-stabilization` branch and awaits the owner's actual AtLogon sign-out/sign-in validation for final approval. No Phase 8 is planned.
 
 - **Phase 5 — Collective lighting control:** Reviewed, approved, and integrated into `main`. Supports individual devices, permanent groups, temporary selections, all registered devices, mixed-state aggregation, per-member results, and explicit preset/favorite application. Groups remain metadata until a command is explicitly requested.
 - **Phase 6 — Light Liquid Glass interface:** Integrated into `main`. Includes responsive device/group browsing, the SVG bulb visual, individual and collective controls, temporary selections, metadata management, and revision-aware polling. See [Phase 6 interface validation](phase-6-interface.md) and [Design System](design-system.md).
-- **Phase 7 — Stabilization:** Windows installation and lifecycle, performance, accessibility, visual review, network recovery, and capability status per device. Definitive Task Scheduler installation and bundle optimization remain here.
+- **Phase 7 — Stabilization:** The existing Windows task's current lifecycle and ownership, WCAG 2.2 AA audit, responsive visual review, read-only discovery investigation, performance work, and final automated regression are documented in [Phase 7 stabilization](phase-7-stabilization.md). The final AtLogon sign-in cycle is pending owner execution. Causes of two historical task terminations and the earlier one-candidate discovery incident remain unknown because the needed historical logs are unavailable. Software stabilization is complete; no Phase 8 is planned.
 
 ### Phase 4 individual command invariants
 
@@ -159,11 +159,13 @@ The delivered application centralizes the named palette and Ant Design design/co
 
 ### Physical evidence and network scope
 
-The Phase 1 physical report is accepted evidence for the two supported profiles. Phase 3 performs read-only discovery and state checks; Phase 4 exercises individual commands and Phase 5 collective commands through the production API. The final Phase 4 retest confirmed 24 individual commands across both lamps. Phase 5 confirmed collective power, RGB, brightness, white mode, relative temperature, favorite application, selection and group targets, mixed power after an individual change, and restoration of both initial states by API read/event evidence; no visual observation was made. Earlier discovery scans each returned one candidate. The candidate discrepancy remains unresolved for Phase 7. Phase 5 physical outcomes are recorded separately in [testing.md](testing.md) and [phase-5-collective-control.md](phase-5-collective-control.md), alongside the historical Phase 3 and Phase 4 evidence. Automated runtime and API tests use fixtures and fake clients, clearly labeled as simulations. Internet-disconnection checks are excluded. Firewall rules and Smart Life bindings remain unchanged.
+The Phase 1 physical report is accepted evidence for the two supported profiles. Phase 3 performs read-only discovery and state checks; Phase 4 exercises individual commands and Phase 5 collective commands through the production API. The final Phase 4 retest confirmed 24 individual commands across both lamps. Phase 5 confirmed collective power, RGB, brightness, white mode, relative temperature, favorite application, selection and group targets, mixed power after an individual change, and restoration of both initial states by API read/event evidence; no visual observation was made. An earlier discovery run returned one candidate for two registered lamps. During Phase 7, a read-only diagnostic received and accepted announcements from both lamps and the production scanner returned both candidates. The historical one-candidate incident did not reproduce and its original cause cannot be determined without historical packet/log evidence. Phase 5 physical outcomes are recorded separately in [testing.md](testing.md) and [phase-5-collective-control.md](phase-5-collective-control.md), alongside the historical Phase 3 and Phase 4 evidence. Automated runtime and API tests use fixtures and fake clients, clearly labeled as simulations. Internet-disconnection checks are excluded. Firewall rules and Smart Life bindings remain unchanged.
 
 Phase 4 acceptance remains recorded above. Phase 5 acceptance is: all four targets resolve and deduplicate correctly; groups and request-local selections preserve metadata semantics; collective commands reuse existing queues and connections; mixed state and independent results are accurate; partial failures do not block available devices; presets/favorites apply explicitly; both real lamps respond through the production API; individual control remains compatible; typecheck, lint, tests, build, and E2E pass; and documentation is updated.
 
 Phase 6 acceptance is: the placeholder is replaced by the responsive interface; all four targets and metadata workflows are available through the existing API; confirmed state remains distinct from preview, requested, pending, failed, partial, unavailable, and unsupported outcomes; mixed attributes and partial member outcomes remain explicit; unit, component, backend regression, build, lint, and Playwright checks pass; representative simulated-fixture screenshots are captured; and physical UI testing is reported separately from simulations. Physical restoration was attempted after the authorized session, but exact final state equality was not confirmed; see [Phase 6 interface validation](phase-6-interface.md). Phase 6 is merged and Phase 7 is authorized.
+
+Phase 7 stabilization acceptance evidence is documented in [phase-7-stabilization.md](phase-7-stabilization.md). Typecheck, lint, unit/backend/PowerShell tests, production build, and 23 Chromium E2E scenarios passed. The initial JavaScript bundle decreased from 909.77 kB to 715.40 kB without changing Vite's warning threshold. The WCAG 2.2 AA axe audit found no automated violations on the reviewed views; representative glass contrast pairs, keyboard/dialog behavior, forms, reduced motion, touch targets, zoom, and responsive layouts were also checked. Current task ownership/lifecycle and read-only discovery of both registered lamps were observed. The actual AtLogon sign-out/sign-in test is still awaiting the owner and must not be marked passed in advance. The historical scheduler termination initiator and historical one-candidate discovery cause remain unknown. Software stabilization is complete pending that owner validation; no Phase 8 is planned.
 
 ## 9. Security and operational constraints
 
