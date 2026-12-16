@@ -124,11 +124,11 @@
 - [x] **Step 2: Run** `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e` with portable Node.js 24; read each result.
 - [x] **Step 3: Validate the production API physical session** on both registered lamps: record initial public states; apply collective power, RGB, brightness, white mode, temperature, and a favorite/preset; observe a deliberate individual/collective difference; restore each initial state when possible. Poll `/api/v1/state` for terminal results and identify read/event evidence separately from visual evidence. Do not induce a disconnect.
 - [x] **Step 4: Update the documentation evidence with actual results, or identify unavailable production prerequisites without inventing evidence.**
-- [ ] **Step 5: Commit** as `docs: document Phase 5 collective lighting control`.
-- [ ] **Step 6: Push `main` with the approved Phase 4 fast-forward and push `phase-5-collective-control` without merging it.**
+- [x] **Step 5: Commit** as `docs: document Phase 5 collective lighting control` (`4dab10c`).
+- [x] **Step 6: Push `main` with the approved Phase 4 fast-forward and push `phase-5-collective-control` without merging it.**
 
 ## Final checks
 
-- Verify the branch contains only Phase 5 plus the requested Phase 4 integration.
-- Verify `git status` is clean and no credential/device identity material is staged or committed.
-- Confirm the Phase 5 branch remains unmerged and report physical evidence separately from simulations.
+- [x] Verify the branch contains only Phase 5 plus the requested Phase 4 integration.
+- [x] Verify `git status` is clean and no credential/device identity material is staged or committed.
+- [x] Confirm the Phase 5 branch remains unmerged and report physical evidence separately from simulations.
