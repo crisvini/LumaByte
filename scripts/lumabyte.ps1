@@ -58,6 +58,22 @@ function Test-PortListening {
     }
 }
 
+function Get-LumaByteTaskProcessId {
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $instances = @($scheduler.GetRunningTasks(0) | Where-Object { $_.Path -eq ($taskPath + $taskName) })
+    if ($instances.Count -gt 1) { throw 'Multiple LumaByte task instances are running.' }
+    if ($instances.Count -eq 1 -and $instances[0].EnginePID -gt 0) { return [int]$instances[0].EnginePID }
+    return $null
+}
+
+function Get-LumaByteListenerProcessIds {
+    try {
+        return @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+    }
+    catch { return @() }
+}
+
 function Get-LumaByteHealth {
     try {
         $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/health" -Method Get -TimeoutSec 2
@@ -79,13 +95,30 @@ function Get-LumaByteHealth {
     return $null
 }
 
-function Wait-LumaByteHealth([int]$TimeoutSeconds = 60) {
+function Wait-LumaByteHealth([int]$TimeoutSeconds = 60, [datetime]$StartedAfter = [datetime]::MinValue) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $observedTask = $false
     while ((Get-Date) -lt $deadline) {
-        $health = Get-LumaByteHealth
-        if ($health -and $health.status -eq 'ok') { return $health }
-        if ($health -and $health.status -eq 'degraded') {
-            throw 'LumaByte started, but local storage is degraded.'
+        $taskProcessId = Get-LumaByteTaskProcessId
+        if ($taskProcessId) { $observedTask = $true }
+        elseif ($observedTask) { throw 'The LumaByte task stopped before startup completed.' }
+        elseif ($StartedAfter -ne [datetime]::MinValue -and (Get-Date) -ge $StartedAfter.AddSeconds(2)) {
+            $task = Get-LumaByteTask
+            $info = Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+            if ($task -and $task.State -ne 'Running' -and $info.LastRunTime -ge $StartedAfter.AddSeconds(-1)) {
+                throw 'The LumaByte task stopped before startup completed.'
+            }
+        }
+        $listeners = @(Get-LumaByteListenerProcessIds)
+        if ($taskProcessId -and @($listeners | Where-Object { $_ -ne $taskProcessId }).Count -gt 0) {
+            throw "Port $port is already in use by another local service."
+        }
+        if ($taskProcessId -and $listeners.Count -gt 0) {
+            $health = Get-LumaByteHealth
+            if ($health -and $health.status -eq 'ok') { return $health }
+            if ($health -and $health.status -eq 'degraded') {
+                throw 'LumaByte started, but local storage is degraded.'
+            }
         }
         Start-Sleep -Seconds 1
     }
@@ -213,11 +246,13 @@ switch ($Action) {
     'Start' {
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
+        $startedAfter = [datetime]::MinValue
         if ($task.State -ne 'Running') {
             if (Test-PortListening) { throw "Port $port is already in use by another local service." }
+            $startedAfter = Get-Date
             Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
         }
-        $null = Wait-LumaByteHealth
+        $null = Wait-LumaByteHealth -StartedAfter $startedAfter
         Write-Output 'Started'
     }
     'Stop' {
@@ -229,8 +264,9 @@ switch ($Action) {
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
         if (Test-PortListening) { throw "Port $port is already in use by another local service." }
+        $startedAfter = Get-Date
         Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
-        $null = Wait-LumaByteHealth
+        $null = Wait-LumaByteHealth -StartedAfter $startedAfter
         Write-Output 'Restarted'
     }
     'Status' { Get-StatusJson }

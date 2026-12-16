@@ -48,8 +48,25 @@ function Get-LumaByteHealth {
 }
 function Test-PortListening { return $true }
 function Start-Sleep { }
+function Get-LumaByteTaskProcessId { return 42 }
+function Get-LumaByteListenerProcessIds { return 42 }
 $result = Wait-LumaByteHealth -TimeoutSeconds 1
 Assert-Management ($result.status -eq 'ok') 'Startup must allow the owned server to listen before its health route is ready.'
+
+function Get-LumaByteHealth { return @{ status = 'ok' } }
+function Get-LumaByteListenerProcessIds { return 99 }
+$wrongListenerRejected = $false
+try { Wait-LumaByteHealth -TimeoutSeconds 1 | Out-Null }
+catch { $wrongListenerRejected = $_.Exception.Message -match 'another local service' }
+Assert-Management $wrongListenerRejected 'A healthy response from a different process must not confirm task startup.'
+
+function Get-LumaByteTaskProcessId { return $null }
+function Get-LumaByteTask { return @{ State = 'Ready' } }
+function Get-ScheduledTaskInfo { return @{ LastRunTime = (Get-Date); LastTaskResult = 1 } }
+$earlyExitRejected = $false
+try { Wait-LumaByteHealth -TimeoutSeconds 1 -StartedAfter (Get-Date).AddSeconds(-3) | Out-Null }
+catch { $earlyExitRejected = $_.Exception.Message -match 'stopped before startup' }
+Assert-Management $earlyExitRejected 'A task that exits before observation must fail startup promptly.'
 
 $script:startCalls = 0
 function Get-ScheduledTask {
