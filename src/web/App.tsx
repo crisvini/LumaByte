@@ -374,14 +374,16 @@ export function App({ api }: AppProps) {
           </main>
 
           <aside className="control-column" aria-label="Lighting controls">
-            <div className="control-column-heading">
-              <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
-              <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
+            <div className="control-scroll control-column-scroll">
+              <div className="control-column-heading">
+                <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
+                <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
+              </div>
+              <ControlPanel {...controlPanelProps} />
             </div>
-            <ControlPanel {...controlPanelProps} />
           </aside>
 
-          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section' }}>
+          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section', body: 'control-scroll' }}>
             {controlsOpen && <ControlPanel {...controlPanelProps} />}
           </Drawer>
           <DiscoveryDrawer

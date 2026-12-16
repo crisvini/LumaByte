@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { installSimulatedApi } from './simulated-api.js';
 
+test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
 async function hasHorizontalOverflow(page: import('@playwright/test').Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
 }
@@ -110,6 +112,69 @@ test('contains the sidebar scrollbar in a short desktop viewport', async ({ page
   expect(layout.overflowY).toBe('auto');
   expect(layout.scrollbarGutter).toBe('stable');
   expect(layout.bottom).toBeLessThanOrEqual(layout.viewportHeight);
+});
+
+async function expectInsetControlScroll(surface: import('@playwright/test').Locator) {
+  const panel = surface.locator('.control-panel');
+  await expect(panel).toHaveCSS('overflow-y', 'hidden');
+
+  const scrollArea = surface.locator('.control-scroll');
+  const layout = await scrollArea.evaluate(element => {
+    const surface = element.parentElement;
+    const panel = element.querySelector('.control-panel');
+    if (!(element instanceof HTMLElement) || !surface || !panel) throw new Error('Missing control frame or card.');
+    const outer = surface.getBoundingClientRect();
+    const inner = element.getBoundingClientRect();
+    return {
+      insetTop: inner.top - outer.top,
+      insetBottom: outer.bottom - inner.bottom,
+      insetRight: outer.right - inner.right,
+      clearanceFromCard: inner.right - panel.getBoundingClientRect().right,
+      hasOverflow: element.scrollHeight > element.clientHeight,
+      gutterWidth: element.offsetWidth - element.clientWidth,
+      scrollbarWidth: getComputedStyle(element).scrollbarWidth,
+      scrollbarColor: getComputedStyle(element).scrollbarColor,
+      buttonDisplay: getComputedStyle(element, '::-webkit-scrollbar-button').display,
+    };
+  });
+
+  expect(layout).toMatchObject({ hasOverflow: true, scrollbarWidth: 'auto', scrollbarColor: 'auto', buttonDisplay: 'none' });
+  expect(layout.insetTop).toBeGreaterThanOrEqual(8);
+  expect(layout.insetBottom).toBeGreaterThanOrEqual(8);
+  expect(layout.insetRight).toBeGreaterThanOrEqual(5);
+  expect(layout.clearanceFromCard).toBeGreaterThanOrEqual(8);
+  expect(layout.gutterWidth).toBeGreaterThan(0);
+  await scrollArea.hover();
+  await surface.page().mouse.wheel(0, 1500);
+  await expect.poll(() => scrollArea.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await expect(panel.locator('.control-panel-footer')).toBeInViewport();
+}
+
+test.describe('control scrollbars', () => {
+  test('insets the mobile control scrollbar into the drawer frame without arrows', async ({ page }) => {
+    await installSimulatedApi(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Controls', exact: true }).click();
+    const drawer = page.locator('.glass-drawer-section');
+    await expect(drawer).toBeVisible();
+    const wrapper = page.locator('.ant-drawer-content-wrapper');
+    await expect.poll(() => wrapper.evaluate(element => getComputedStyle(element).transform)).toBe('none');
+
+    await expectInsetControlScroll(drawer);
+  });
+
+  test('insets the desktop scrollbar into the outer control frame without arrows', async ({ page }, testInfo) => {
+    await installSimulatedApi(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+
+    const frame = page.getByRole('complementary', { name: 'Lighting controls' });
+    await expectInsetControlScroll(frame);
+    await frame.screenshot({ path: testInfo.outputPath('desktop-control-scrollbar-bottom.png') });
+    await frame.locator('.control-scroll').evaluate(element => { element.scrollTop = 0; });
+    await frame.screenshot({ path: testInfo.outputPath('desktop-control-scrollbar.png') });
+  });
 });
 
 test('elevated management dialogs use the glass material', async ({ page }) => {

@@ -26,8 +26,8 @@ Validated with the portable Node.js 24.24.0/npm 11.21.3 installation:
 | `npm run typecheck` | Passed |
 | `npm run lint` | Passed |
 | `npm test` | Passed: 82 Vitest tests, 70 backend/PoC Node tests, PowerShell credential-store tests with fictional material, and non-mutating management checks |
-| `npm run build` | Passed; Vite emitted a 1001.92 kB JavaScript chunk (317.15 kB gzip) advisory, with bundle optimization left to Phase 7 |
-| `npm run test:e2e` | Passed: 13 Chromium scenarios against explicitly simulated API fixtures, including Liquid Glass states, discovery scan material, and screenshot capture |
+| `npm run build` | Passed. Vite emitted a chunk size advisory for the 1002.02 kB JavaScript bundle (317.17 kB gzip). |
+| `npm run test:e2e` | Passed: 15 Chromium scenarios against explicitly simulated API fixtures, including Liquid Glass states, discovery scan material, inset control scrollbars, and screenshot capture |
 
 Playwright exercised 1440×900, 1024×768, 390×844, and a 512×384 CSS viewport representing a 200% zoomed 1024×768 window. It covered selection without commands, explicit temporary-selection commands without group creation, collective HTTP 202 feedback, device/group/favorite/preset management, discovery registration/privacy, partial failure with an offline simulated member, and horizontal overflow checks. All simulator IDs and records are visibly marked `SIMULATED`; these results are not physical evidence.
 
@@ -45,7 +45,7 @@ Each screenshot was inspected. The navigation, device cards, and primary actions
 
 The refined visual direction uses light mode as the only appearance: a pearl-blue canvas with restrained cyan, lavender, and warm ambient light, graphite text, 24 px backdrop blur, and layered crystal reflections. Primary, elevated, and interactive materials use centralized white-glass tokens at 0.42, 0.58, and 0.38 opacity, with spectral refraction and internal edge highlights. The supplied LumaByte logo appears directly on the sidebar with its original transparent edges and as the browser favicon. The browser tab title is `LumaByte · Local Lighting Control`; the page description identifies the app as a private local lighting controller. The discovery icon and pending scan card also use the light interactive/elevated glass materials. Device-card halos use only confirmed online, powered-on color. The existing ColorPicker, editable HEX/RGB inputs, brightness and relative-temperature sliders, and command behavior remain in place.
 
-These comparisons use the simulated API fixture. The refined desktop image shows the Studio lamp selected so the editable color controls are visible; the mobile and tablet images show the main workspace. Separate E2E assertions open the responsive controls Drawer at both 1024 px and 390 px, check the glass material and input access, verify the sidebar scrollbar stays within the viewport, and check no horizontal overflow. The earlier dark and first light Liquid Glass captures remain available to show the previous iterations.
+These comparisons use the simulated API fixture. The refined desktop image shows the Studio lamp selected so the editable color controls are visible. The mobile and tablet images show the main workspace. E2E tests open the Controls Drawer at both 1024 px and 390 px and check the glass material, input access, and horizontal overflow. Scroll tests verify that both the desktop column and the Controls Drawer place the scrollbar beside the inner card, with room inside the outer frame and without arrow buttons.
 
 | Viewport | Before | Previous dark glass | First light glass | Refined light glass |
 | --- | --- | --- | --- |

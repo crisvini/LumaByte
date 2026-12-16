@@ -99,21 +99,21 @@ textarea:focus-visible,
   top: 20px;
   height: calc(100vh - 40px);
   min-height: min(520px, calc(100vh - 40px));
-  overflow-x: hidden;
-  overflow-y: auto;
   border: 1px solid rgb(255 255 255 / 7%);
   border-radius: 22px;
   background: linear-gradient(155deg, rgb(41 43 48 / 92%), rgb(18 19 22 / 96%) 54%);
   box-shadow: inset 0 1px rgb(255 255 255 / 6%), 0 18px 60px rgb(0 0 0 / 24%);
-  scrollbar-color: #41434a transparent;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
 }
 
 .app-sidebar {
   display: flex;
   flex-direction: column;
   padding: 22px 16px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-color: #41434a transparent;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
 .brand-lockup {
@@ -622,7 +622,17 @@ textarea:focus-visible,
 }
 
 .control-column {
-  padding: 18px 15px;
+  padding: 8px 5px;
+  overflow: hidden;
+}
+
+.control-column-scroll {
+  height: 100%;
+  padding: 10px 9px;
+}
+
+.control-column-scroll > .control-panel.ant-card {
+  box-shadow: var(--glass-inset-edge);
 }
 
 .control-column-heading {
@@ -1482,6 +1492,30 @@ textarea:focus-visible,
   }
 }
 
+.control-scroll,
+.ant-drawer .ant-drawer-body.control-scroll {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-color: rgba(70, 104, 151, 0.34) transparent;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
+
+.ant-drawer .ant-drawer-body.control-scroll {
+  margin: 0 5px 8px;
+  padding: 16px 12px;
+}
+
+/* Chromium uses its Windows scrollbar when either standard property is non-auto. */
+@supports selector(::-webkit-scrollbar) {
+  .control-scroll,
+  .ant-drawer .ant-drawer-body.control-scroll {
+    scrollbar-color: auto;
+    scrollbar-width: auto;
+  }
+}
+
 .discovery-icon {
   border: 1px solid var(--glass-border);
   background-color: var(--glass-interactive);
@@ -1553,7 +1587,9 @@ html {
 }
 
 ::-webkit-scrollbar-button {
-  display: none;
+  display: none !important;
+  width: 0;
+  height: 0;
 }
 
 .app-sidebar,
