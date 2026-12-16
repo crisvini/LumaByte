@@ -203,6 +203,23 @@ function Wait-LumaByteTaskStopped([int]$TimeoutSeconds = 30) {
     throw "LumaByte did not stop and release port $port before the timeout."
 }
 
+function Get-LumaByteExceptionDiagnostic([Exception]$Exception) {
+    if (-not $Exception) { return 'UnknownException (0x80004005): no exception details were supplied.' }
+    $depth = 0
+    while ($Exception.InnerException -and $depth -lt 8) {
+        $Exception = $Exception.InnerException
+        $depth++
+    }
+    $type = $Exception.GetType().Name
+    $hresult = '0x{0:X8}' -f ($Exception.HResult -band 0xffffffffL)
+    $message = [string]$Exception.Message
+    $message = [regex]::Replace($message, '(?i)\b(password|passphrase|credential|secret|local[_ -]?key|api[_ -]?key)\b\s*[:=]\s*[^\s,;]+', '$1=[redacted]')
+    $message = [regex]::Replace($message, '[\r\n\t]+', ' ').Trim()
+    if ($message.Length -gt 240) { $message = $message.Substring(0, 240) + '…' }
+    if ([string]::IsNullOrWhiteSpace($message)) { $message = 'no exception message was supplied' }
+    return "$type ($hresult): $message"
+}
+
 function Send-LumaByteGracefulStopRequest([int]$ProcessId) {
     $client = $null
     $reader = $null
@@ -218,7 +235,9 @@ function Send-LumaByteGracefulStopRequest([int]$ProcessId) {
         if ($replyTask.Result -ne 'OK') { throw 'The server rejected the graceful stop request.' }
     }
     catch {
-        throw 'The local graceful shutdown channel did not respond; the running task was left untouched.'
+        $originalFailure = $_.Exception
+        $diagnostic = Get-LumaByteExceptionDiagnostic $originalFailure
+        throw [InvalidOperationException]::new("The local graceful shutdown channel did not respond; the running task was left untouched. Original failure: $diagnostic", $originalFailure)
     }
     finally {
         if ($reader) { $reader.Dispose() }
@@ -316,7 +335,6 @@ function Register-LumaByteBackgroundTask([Security.SecureString]$SecurePassword)
             [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
         }
         $password = $null
-        if ($SecurePassword) { $SecurePassword.Dispose() }
     }
 
     if ($registrationFailed) {
@@ -335,9 +353,29 @@ function Register-LumaByteBackgroundTask([Security.SecureString]$SecurePassword)
     }
 }
 
-function Restore-LumaByteTaskDefinition([string]$TaskXml, [bool]$WasRunning) {
+function Restore-LumaByteTaskDefinition([string]$TaskXml, [bool]$WasRunning, [Security.SecureString]$SecurePassword) {
     if ([string]::IsNullOrWhiteSpace($TaskXml)) { throw 'The saved LumaByte task definition is unavailable.' }
-    Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Xml $TaskXml -Force -ErrorAction Stop | Out-Null
+    try { [xml]$taskDefinition = $TaskXml }
+    catch { throw 'The saved LumaByte task definition could not be read.' }
+
+    $logonType = [string]$taskDefinition.Task.Principals.Principal.LogonType
+    if ($logonType -ieq 'Password') {
+        if (-not $SecurePassword) { throw 'The saved Password task cannot be restored without the locally supplied account credential.' }
+        $passwordPointer = [IntPtr]::Zero
+        $password = $null
+        try {
+            $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
+            $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Xml $TaskXml -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -Password $password -Force -ErrorAction Stop | Out-Null
+        }
+        finally {
+            if ($passwordPointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer) }
+            $password = $null
+        }
+    }
+    else {
+        Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Xml $TaskXml -Force -ErrorAction Stop | Out-Null
+    }
 
     $restored = Get-LumaByteTask
     if (-not (Test-OwnedTask $restored)) { throw 'The original LumaByte task definition could not be verified after recovery.' }
@@ -371,7 +409,8 @@ function Register-LumaByteTask {
     }
 
     $securePassword = Get-LumaByteCredential
-    return Register-LumaByteBackgroundTask $securePassword
+    try { return Register-LumaByteBackgroundTask $securePassword }
+    finally { if ($securePassword) { $securePassword.Dispose() } }
 }
 
 function Assert-ExistingServiceReady($Task) {
@@ -422,26 +461,32 @@ function Invoke-LumaByteReconfigure {
     }
 
     $securePassword = Get-LumaByteCredential
-    $securePasswordConsumed = $false
     $legacyDisabled = $false
     $legacyRemoved = $false
     $newTaskRegistered = $false
+    $migrationStage = 'prepare the existing task'
     try {
         if ($existing) {
+            $migrationStage = 'disable the existing task'
             Disable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null
             $legacyDisabled = $true
+            $migrationStage = 'gracefully stop the existing task'
             Stop-LumaByteTask
+            $migrationStage = 'remove the existing task definition'
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
             $legacyRemoved = $true
         }
 
-        $securePasswordConsumed = $true
+        $migrationStage = 'register the main checkout task'
         $null = Register-LumaByteBackgroundTask $securePassword
         $newTaskRegistered = $true
         $startedAfter = (Get-Date).AddSeconds(-1)
+        $migrationStage = 'start the main checkout task'
         Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        $migrationStage = 'verify main checkout health and devices'
         $null = Wait-LumaByteHealth -TimeoutSeconds 60 -StartedAfter $startedAfter
         $deviceCount = Wait-LumaByteDeviceReadiness -TimeoutSeconds 60
+        $migrationStage = 'verify main checkout process ownership'
         $task = Get-LumaByteTask
         if (-not (Test-BackgroundTask $task)) { throw 'The running task no longer matches the required background configuration.' }
         $taskProcessId = Get-LumaByteTaskProcessId
@@ -452,6 +497,8 @@ function Invoke-LumaByteReconfigure {
         return "ReconfiguredBackground; devicesAccessible=$deviceCount"
     }
     catch {
+        $originalFailure = $_.Exception
+        $originalDiagnostic = Get-LumaByteExceptionDiagnostic $originalFailure
         $cleanupFailed = $false
         $previousTaskRestored = $false
         $task = Get-LumaByteTask
@@ -468,7 +515,7 @@ function Invoke-LumaByteReconfigure {
 
         if ($existing -and ($legacyDisabled -or $legacyRemoved -or $newTaskRegistered)) {
             try {
-                Restore-LumaByteTaskDefinition $legacyTaskXml $legacyWasRunning
+                Restore-LumaByteTaskDefinition $legacyTaskXml $legacyWasRunning $securePassword
                 $previousTaskRestored = $true
             }
             catch {
@@ -490,10 +537,10 @@ function Invoke-LumaByteReconfigure {
         else {
             $state = 'No LumaByte task was registered.'
         }
-        throw "Background reconfiguration failed. $state Application data and DPAPI credentials were not modified. Recovery: rerun scripts/lumabyte.ps1 -Action Reconfigure from this checkout and enter the same Windows account password at the PowerShell console prompt."
+        throw [InvalidOperationException]::new("Background reconfiguration failed during '$migrationStage'. Original failure: $originalDiagnostic. $state Application data and DPAPI credentials were not modified. Recovery: rerun scripts/lumabyte.ps1 -Action Reconfigure from this checkout and enter the same Windows account password at the PowerShell console prompt.", $originalFailure)
     }
     finally {
-        if ($securePassword -and -not $securePasswordConsumed) { $securePassword.Dispose() }
+        if ($securePassword) { $securePassword.Dispose() }
     }
 }
 

@@ -48,6 +48,83 @@ $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($managementPath, [ref]$tokens, [ref]$parseErrors)
 Assert-Management ($parseErrors.Count -eq 0) 'Management script must parse.'
 
+# Configuration checks must stay read-only; Status must not register or rewrite a task.
+$scriptFunctionNames = @('Test-CurrentTaskAction', 'Get-TaskTriggerName', 'Test-BackgroundTask', 'Get-LumaByteExceptionDiagnostic')
+foreach ($functionName in $scriptFunctionNames) {
+    $scriptFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
+    Assert-Management ($null -ne $scriptFunction) "The task configuration check is missing: $functionName"
+    Invoke-Expression $scriptFunction.Extent.Text
+}
+$projectRoot = 'C:\LumaByte-test'
+$serverLauncher = Join-Path $projectRoot 'scripts\run-server.ts'
+$global:managementTestCredentialCalls = 0
+$global:managementTestTaskRegistrationCalls = 0
+$global:managementTestExpectedLauncher = $serverLauncher
+function Test-OwnedTask($Task) { return $true }
+function Get-TaskLauncherPath($Task) { return $global:managementTestExpectedLauncher }
+function Get-LumaByteCredential { $global:managementTestCredentialCalls++; throw 'A read-only check requested a credential.' }
+function Register-LumaByteBackgroundTask([Security.SecureString]$SecurePassword) { $global:managementTestTaskRegistrationCalls++ }
+$readOnlyTask = [pscustomobject]@{
+    Actions = @([pscustomobject]@{ WorkingDirectory = $projectRoot })
+    Principal = [pscustomobject]@{ LogonType = 'Password' }
+    Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } })
+    Settings = [pscustomobject]@{ RunOnlyIfLoggedOn = $false }
+}
+Assert-Management (Test-BackgroundTask $readOnlyTask) 'The valid background task should pass a read-only configuration check.'
+Assert-Management ($global:managementTestCredentialCalls -eq 0 -and $global:managementTestTaskRegistrationCalls -eq 0) 'A task configuration check must not prompt for a credential or modify Task Scheduler.'
+
+$sendFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Send-LumaByteGracefulStopRequest' }, $true)
+Assert-Management ($null -ne $sendFunction) 'The graceful stop channel client is missing.'
+Invoke-Expression $sendFunction.Extent.Text
+$failedConnectProcessId = 120000000 + (Get-Random -Minimum 1 -Maximum 70000000)
+$connectFailure = $null
+try { Send-LumaByteGracefulStopRequest $failedConnectProcessId }
+catch { $connectFailure = $_.Exception }
+Assert-Management ($connectFailure -and $connectFailure.InnerException -and $connectFailure.Message -match 'Original failure: [A-Za-z]+ \(0x[0-9A-Fa-f]{8}\):') 'A failed pipe connection must retain the original exception type and HRESULT.'
+
+$deniedConnectProcessId = 120000000 + (Get-Random -Minimum 1 -Maximum 70000000)
+$deniedPipeSecurity = [System.IO.Pipes.PipeSecurity]::new()
+$deniedPipeSecurity.SetAccessRuleProtection($true, $false)
+$guestSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-546')
+$deniedPipeSecurity.AddAccessRule([System.IO.Pipes.PipeAccessRule]::new($guestSid, [System.IO.Pipes.PipeAccessRights]::ReadWrite, [Security.AccessControl.AccessControlType]::Allow))
+$deniedPipe = [System.IO.Pipes.NamedPipeServerStream]::new("LumaByte-$deniedConnectProcessId", [System.IO.Pipes.PipeDirection]::InOut, 1, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::Asynchronous, 1024, 1024, $deniedPipeSecurity, [System.IO.HandleInheritability]::None)
+try {
+    $accessDenied = $null
+    try { Send-LumaByteGracefulStopRequest $deniedConnectProcessId }
+    catch { $accessDenied = $_.Exception }
+    Assert-Management ($accessDenied -and $accessDenied.Message -match 'Original failure: UnauthorizedAccessException \(0x80070005\):') 'An access-denied pipe connection must preserve its UnauthorizedAccessException and HRESULT.'
+}
+finally { $deniedPipe.Dispose() }
+
+$timeoutProcessId = 120000000 + (Get-Random -Minimum 1 -Maximum 70000000)
+Add-Type -TypeDefinition @'
+using System;
+using System.IO.Pipes;
+using System.Threading;
+using System.Threading.Tasks;
+public static class LumaByteManagementTestPipeAcceptor
+{
+    public static Task AcceptWithoutReply(string name)
+    {
+        return Task.Run(() => {
+            using (var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None))
+            {
+                server.WaitForConnection();
+                var request = new byte[16];
+                server.Read(request, 0, request.Length);
+                Thread.Sleep(7000);
+            }
+        });
+    }
+}
+'@
+$accept = [LumaByteManagementTestPipeAcceptor]::AcceptWithoutReply("LumaByte-$timeoutProcessId")
+$timeoutFailure = $null
+try { Send-LumaByteGracefulStopRequest $timeoutProcessId }
+catch { $timeoutFailure = $_.Exception }
+Assert-Management ($timeoutFailure -and $timeoutFailure.Message -match 'Original failure: [A-Za-z]+ \(0x[0-9A-Fa-f]{8}\): .*did not acknowledge') 'A pipe reply timeout must retain its original timeout exception.'
+$accept.Wait(10000) | Out-Null
+
 $reconfigure = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-LumaByteReconfigure' }, $true)
 Assert-Management ($null -ne $reconfigure) 'The safe migration procedure is missing.'
 $reconfigureText = $reconfigure.Extent.Text
@@ -124,6 +201,8 @@ $global:managementTestDisableCalls = 0
 $global:managementTestUnregisterCalls = 0
 $global:managementTestRestoreCalls = 0
 $global:managementTestRestoreTask = $null
+$global:managementTestRestoreUser = $null
+$global:managementTestRestorePassword = $null
 function Get-ScheduledTask {
     param([string]$TaskName, [string]$TaskPath, [string]$ErrorAction)
     if ($global:managementTestMockTask) { return $global:managementTestMockTask }
@@ -184,6 +263,8 @@ function Register-ScheduledTask {
     param([string]$TaskName, [string]$TaskPath, $InputObject, [string]$Xml, [switch]$Force, [string]$User, [string]$Password, [string]$ErrorAction)
     if ($Xml) {
         $global:managementTestRestoreCalls++
+        $global:managementTestRestoreUser = $User
+        $global:managementTestRestorePassword = $Password
         $global:managementTestMockTask = $global:managementTestRestoreTask
         return
     }
@@ -258,5 +339,127 @@ catch { $migrationCancelError = $_.Exception.Message; $promptCanceled = $migrati
 Assert-Management $promptCanceled "Canceling migration must be reported. Observed: $migrationCancelError"
 Assert-Management ($global:managementTestMockTask -eq $legacyTask -and $legacyTask.State -eq 'Ready') 'Canceling migration must leave the existing task unchanged.'
 Assert-Management ($global:managementTestDisableCalls -eq 0 -and $global:managementTestUnregisterCalls -eq 0 -and $global:managementTestRegistrationCalls -eq 0) 'Canceling migration must not modify or replace the existing task.'
+
+$restoreFunctionNames = @('Get-LumaByteTask', 'Get-CurrentUserSid', 'ConvertTo-AccountSid', 'Get-TaskLauncherPath', 'Test-OwnedTask', 'Restore-LumaByteTaskDefinition')
+$taskName = 'LumaByte'
+$taskPath = '\'
+$taskDescription = 'LumaByte local backend managed by scripts/lumabyte.ps1'
+$projectRoot = $root
+$serverLauncher = Join-Path $root 'scripts\run-server.ts'
+$nodePath = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64\node.exe'
+foreach ($functionName in $restoreFunctionNames) {
+    $restoreFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
+    Assert-Management ($null -ne $restoreFunction) "The task recovery dependency is missing: $functionName"
+    Invoke-Expression $restoreFunction.Extent.Text
+}
+$legacyLauncher = Join-Path $root 'scripts\run-server.ts'
+$global:managementTestRestoreTask = [pscustomobject]@{
+    Description = 'LumaByte local backend managed by scripts/lumabyte.ps1'
+    Actions = @([pscustomobject]@{ Execute = $legacyNodePath; Arguments = ('"' + $legacyLauncher + '" production'); WorkingDirectory = $root })
+    Principal = [pscustomobject]@{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; LogonType = 'Password' }
+    Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } })
+    Settings = [pscustomobject]@{ RunOnlyIfLoggedOn = $false }
+    State = 'Ready'
+}
+$global:managementTestMockTask = $null
+$global:managementTestRestoreCalls = 0
+$global:managementTestRestoreUser = $null
+$global:managementTestRestorePassword = $null
+$expectedFixturePassword = [guid]::NewGuid().ToString('N')
+$fixtureSecurePassword = ConvertTo-SecureString -String $expectedFixturePassword -AsPlainText -Force
+$passwordTaskXml = '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal id="Author"><UserId>' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value + '</UserId><LogonType>Password</LogonType></Principal></Principals></Task>'
+try {
+    Restore-LumaByteTaskDefinition $passwordTaskXml $false $fixtureSecurePassword
+}
+finally {
+    $fixtureSecurePassword.Dispose()
+}
+Assert-Management ($global:managementTestRestoreCalls -eq 1) 'Password task recovery must register the preserved XML definition.'
+Assert-Management ($global:managementTestRestoreUser -eq [Security.Principal.WindowsIdentity]::GetCurrent().Name) 'Password task recovery must use the current task owner account.'
+Assert-Management ($global:managementTestRestorePassword -eq $expectedFixturePassword) 'Password task recovery must supply the locally held credential to Task Scheduler.'
+
+# Exercise the migration rollback orchestration with Task Scheduler commands mocked.
+$projectRoot = $root
+$serverLauncher = Join-Path $root 'scripts\run-server.ts'
+$entryPoint = Join-Path $root 'dist\src\server\index.js'
+$nodePath = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64\node.exe'
+$taskName = 'LumaByte'
+$taskPath = '\'
+$taskDescription = 'LumaByte local backend managed by scripts/lumabyte.ps1'
+$rollbackFunctionNames = @(
+    'Assert-LumaBytePrerequisites', 'Assert-ExistingServiceReady', 'Wait-LumaByteTaskStopped',
+    'Send-LumaByteGracefulStopRequest', 'Stop-LumaByteTask', 'Get-LumaByteExceptionDiagnostic',
+    'Invoke-LumaByteReconfigure', 'Get-LumaByteTask', 'Get-CurrentUserSid', 'ConvertTo-AccountSid',
+    'Get-TaskLauncherPath', 'Test-OwnedTask', 'Test-CurrentTaskAction', 'Get-TaskTriggerName',
+    'Test-BackgroundTask', 'Get-LumaByteCredential', 'Restore-LumaByteTaskDefinition'
+)
+foreach ($functionName in $rollbackFunctionNames) {
+    $rollbackFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
+    Assert-Management ($null -ne $rollbackFunction) "The migration rollback dependency is missing: $functionName"
+    Invoke-Expression $rollbackFunction.Extent.Text
+}
+$previousCheckout = Join-Path $root '.worktrees\phase-7-stabilization'
+$previousLauncher = Join-Path $previousCheckout 'scripts\run-server.ts'
+$previousTask = [pscustomobject]@{
+    Description = $taskDescription
+    Actions = @([pscustomobject]@{ Execute = $nodePath; Arguments = ('"' + $previousLauncher + '" production'); WorkingDirectory = $previousCheckout })
+    Principal = [pscustomobject]@{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; LogonType = 'Password' }
+    Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } })
+    Settings = [pscustomobject]@{ RunOnlyIfLoggedOn = $false }
+    State = 'Running'
+}
+$global:managementTestRestoreTask = [pscustomobject]@{
+    Description = $previousTask.Description
+    Actions = $previousTask.Actions
+    Principal = $previousTask.Principal
+    Triggers = $previousTask.Triggers
+    Settings = $previousTask.Settings
+    State = 'Ready'
+}
+$global:managementTestMockTask = $previousTask
+$global:managementTestRestoreCalls = 0
+$global:managementTestRestoreUser = $null
+$global:managementTestRestorePassword = $null
+$global:managementTestDisableCalls = 0
+$global:managementTestUnregisterCalls = 0
+$global:managementTestRegistrationCalls = 0
+$global:managementTestExportXml = '<Task><Principals><Principal><LogonType>Password</LogonType></Principal></Principals></Task>'
+$global:managementTestPromptShouldCancel = $false
+function Export-ScheduledTask { return $global:managementTestExportXml }
+$global:managementTestProcessIdIndex = 0
+$global:managementTestProcessIds = [object[]]::new(3)
+$rollbackProcessId = 120000000 + (Get-Random -Minimum 1 -Maximum 70000000)
+$global:managementTestProcessIds[0] = $rollbackProcessId
+$global:managementTestProcessIds[1] = $null
+$global:managementTestProcessIds[2] = 4242
+function Get-LumaByteTaskProcessId {
+    $index = $global:managementTestProcessIdIndex
+    $global:managementTestProcessIdIndex++
+    if ($index -lt $global:managementTestProcessIds.Length) { return $global:managementTestProcessIds[$index] }
+    return 4242
+}
+$global:managementTestListenerIndex = 0
+function Get-LumaByteListenerProcessIds {
+    $index = $global:managementTestListenerIndex
+    $global:managementTestListenerIndex++
+    if ($index -eq 0) { return @($rollbackProcessId) }
+    if ($index -eq 1) { return @() }
+    return @(4242)
+}
+function Wait-LumaByteHealth { return @{ service = 'LumaByte'; status = 'ok'; host = '127.0.0.1'; port = 4780 } }
+function Wait-LumaByteDeviceReadiness { return 2 }
+$global:managementTestStartCalls = 0
+function Start-ScheduledTask {
+    $global:managementTestStartCalls++
+    $global:managementTestMockTask.State = 'Running'
+}
+$rollbackError = $null
+try { Invoke-LumaByteReconfigure | Out-Null }
+catch { $rollbackError = $_.Exception }
+Assert-Management ($rollbackError -and $rollbackError.Message -match "failed during 'gracefully stop the existing task'.*Original failure: [A-Za-z]+ \(0x[0-9A-Fa-f]{8}\):") "A mocked migration failure must report its stage and original exception. Observed: $($rollbackError.Message)"
+Assert-Management ($rollbackError.Message -match 'original LumaByte task definition was restored') 'A graceful-stop failure must restore the preserved Password task definition.'
+Assert-Management ($global:managementTestDisableCalls -eq 1 -and $global:managementTestRestoreCalls -eq 1 -and $global:managementTestStartCalls -eq 1) 'Rollback must restore and restart the old task through mocked Task Scheduler operations.'
+Assert-Management ($global:managementTestUnregisterCalls -eq 0 -and $global:managementTestRegistrationCalls -eq 0) 'A failure before the old task stops must not remove it or register a replacement.'
+Assert-Management ($global:managementTestMockTask -eq $global:managementTestRestoreTask -and $global:managementTestMockTask.State -eq 'Running') 'The previous worktree task must be running after mocked rollback.'
 
 Write-Output 'Management script checks passed; no installed task was changed.'

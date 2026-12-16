@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { createConnection } from 'node:net';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { closeManagementPipe, managementPipeName, startManagementPipe } from '../src/server/management-pipe.js';
 
@@ -15,6 +17,25 @@ function requestPipe(pipeName: string, request: string): Promise<string> {
     client.once('end', () => resolve(response.trim()));
   });
 }
+
+test('creates a protected management pipe for the current account only', async t => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows named pipe access control is only available on Windows');
+    return;
+  }
+
+  const processId = 100_000_000 + randomInt(100_000_000);
+  const pipe = await startManagementPipe(() => undefined, processId);
+  assert.ok(pipe);
+  t.after(async () => closeManagementPipe(pipe));
+
+  const probe = join(process.cwd(), 'tests', 'ManagementPipeSecurity.Tests.ps1');
+  const output = execFileSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', probe,
+    '-PipeName', `LumaByte-${processId}`,
+  ], { encoding: 'utf8', timeout: 15_000 });
+  assert.match(output, /current account is the only allowed pipe identity/i);
+});
 
 test('accepts only one local graceful stop request on Windows', async t => {
   if (process.platform !== 'win32') {

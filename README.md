@@ -1,97 +1,192 @@
-# LumaByte
+<p align="center">
+  <img src="public/assets/logo.png" alt="LumaByte logo" width="220" />
+</p>
 
-Local control for the owner's Tuya lamps over the LAN.
+<h1 align="center">LumaByte</h1>
 
-Phases 0–6 are integrated into `main`. Phase 7 stabilization is complete on the existing `phase-7-stabilization` branch and is ready for review. The owner migrated the startup task through the local secure password prompt and confirmed automatic background startup after a real sign-out/sign-in. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the task result investigation, evidence, and remaining limits.
+<p align="center">
+  Private, local-first control for Tuya-compatible lighting devices on your home network.
+</p>
+
+---
+
+## What it does
+
+LumaByte provides one responsive interface for discovering, organizing, monitoring, and controlling registered lamps over the local network. The React workspace uses layered glass surfaces, local Geist fonts, and accessible controls. A Fastify server supplies the API, reads device state, and sends explicit lighting commands through the existing Tuya LAN client.
+
+The application is designed for one Windows user profile and one authorized Ethernet network. Its HTTP server binds only to `127.0.0.1`; browsers and local tools connect on the same computer while device discovery and communication stay on the LAN.
+
+## Features
+
+- Discover compatible devices on the authorized Ethernet interface and register them with a user-chosen alias.
+- View online status, known lighting state, and mixed values across a group or temporary selection.
+- Control power, RGB color, brightness, lighting mode, and relative color temperature.
+- Create groups, lighting presets, and lighting favorites. Device bookmarks remain separate from lighting presets.
+- Issue individual or collective commands to a device, saved group, temporary selection, or all registered devices.
+- Keep per-device command order, coalesce unsent slider updates, reconcile uncertain writes through state reads, and report each member's result independently.
+- Import existing PoC registrations into production without copying credential material.
+
+Commands are reported as requested, pending, confirmed, failed, unavailable, unsupported, or superseded. HTTP acceptance and a device acknowledgement alone do not count as physical confirmation; LumaByte waits for a matching read or device event where available.
+
+## Architecture
+
+```text
+Browser UI (React, Vite, Ant Design)
+             │  loopback HTTP
+             ▼
+Fastify API and normalized contracts
+             │
+             ├── Local state store and rotating logs
+             ├── DeviceRuntime: one LAN client and ordered queue per device
+             └── Tuya discovery and Data Point adapter
+                         │
+                         ▼
+              Registered devices on the LAN
+```
+
+The browser and backend share public contracts from `src/shared`. Public state uses normalized device IDs and RGB color. Private device identities, network addresses, Local Keys, raw protocol payloads, and driver errors stay inside the local backend and protected user data. The Data Point adapter contains protocol-specific mappings; startup and reconnect read state only and never replay lighting commands.
+
+The development frontend and backend run separately. Production serves the compiled frontend and API from one Fastify process. Both modes bind to loopback and use separate data directories.
 
 ## Requirements
 
-- Windows 11 with PowerShell 5.1 or later.
-- The portable Node.js 24 LTS installation at `%LOCALAPPDATA%\LumaByte\tools\node-v24.24.0-win-x64`.
-- npm 11, included with the portable Node.js distribution.
+- Windows 11 with Windows PowerShell 5.1 or later.
+- The portable Node.js 24 installation at `%LOCALAPPDATA%\LumaByte\tools\node-v24.24.0-win-x64`.
+- npm 11 from that portable Node.js distribution.
+- LAN access to the registered devices from the authorized Ethernet interface.
 
-Use Node.js in the current PowerShell process without changing the global Windows PATH:
+Do not add the portable installation to the machine-wide `PATH`. Use a process-local path in PowerShell:
 
 ```powershell
 $nodeHome = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
 $env:PATH = "$nodeHome;$env:PATH"
 node --version
 npm --version
-npm ci
 ```
 
-Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Development uses Vite at `http://127.0.0.1:5173` and the API at `http://127.0.0.1:4781`; production serves the built UI and API at `http://127.0.0.1:4780`. Both backend modes bind only to `127.0.0.1` and use separate data directories under `%LOCALAPPDATA%\LumaByte`.
+## Configure and run
 
-## Commands
+Create the ignored local configuration files from the checked-in examples:
 
 ```powershell
-npm run dev
-npm run build
-npm start
-npm run lint
-npm run typecheck
-npm test
-npm run test:e2e
-npm run poc -- discover
-npm run poc -- inspect --device bulb-1
-powershell.exe -NoProfile -File scripts/lumabyte.ps1 -Action Status
+Copy-Item .env.example .env.development
+Copy-Item .env.production.example .env.production
 ```
 
-`npm test` runs Vitest, the Node.js PoC and backend suites, the fictional-key PowerShell credential-store test, and non-mutating Windows task-manager checks. `npm run test:e2e` runs the Playwright frontend smoke tests. Run commands with the portable Node installation shown above.
+The examples set development to API port `4781` and production to `4780`; both use `127.0.0.1`. These files contain runtime settings, not device credentials. They are excluded from Git by `.gitignore`.
 
-Build and start production with `npm run build` and `npm start`, then open `http://127.0.0.1:4780`. Fastify serves the Vite build and API from one process. `npm run dev` keeps Vite separate and rebuilds/restarts the backend when server TypeScript changes.
+Install the locked dependencies and start development:
+
+```powershell
+npm ci
+npm run dev
+```
+
+The development UI is at `http://127.0.0.1:5173`; its backend is at `http://127.0.0.1:4781`. The development launcher rebuilds the backend as needed.
+
+Build and run the production bundle locally:
+
+```powershell
+npm run build
+npm start
+```
+
+Open `http://127.0.0.1:4780`. Fastify serves the generated web application and API from the same process. Development and production data remain separate under `%LOCALAPPDATA%\LumaByte\development` and `%LOCALAPPDATA%\LumaByte\production`.
 
 ## Local API
 
-The backend exposes:
+The API is rooted at `/api/v1` and is available only through loopback.
 
-- `GET /api/v1/health` and `GET /api/v1/state`
-- `POST /api/v1/discover`
-- `POST /api/v1/commands` for `device`, `group`, temporary `selection`, and `all` targets; actions include power, RGB color, brightness, mode, relative temperature, and stored lighting presets/favorites
-- `POST`, `PATCH /:id`, and `DELETE /:id` for `/devices`, `/groups`, and `/presets`
-- `PATCH /api/v1/preferences`
+| Method and route | Purpose |
+| --- | --- |
+| `GET /health` | Service and storage health |
+| `GET /state` | Normalized devices, groups, presets, preferences, runtime state, and command results |
+| `POST /discover` | Start a bounded LAN discovery scan |
+| `POST /commands` | Submit an individual or collective lighting command |
+| `POST /devices`, `PATCH /devices/:id`, `DELETE /devices/:id` | Register, edit, or remove a device registration |
+| `POST /groups`, `PATCH /groups/:id`, `DELETE /groups/:id` | Manage groups and membership |
+| `POST /presets`, `PATCH /presets/:id`, `DELETE /presets/:id` | Manage saved lighting states |
+| `PATCH /preferences` | Update user preferences |
 
-A command request combines a target with an action. Group, selection, and all requests resolve to unique registered devices; one collective `commandId` carries independent member results. The server returns HTTP 202 and exposes updated bounded results through `GET /api/v1/state`. Member statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded; aggregate results can be `partial`. HTTP acceptance and a device ACK do not establish physical confirmation. Existing per-device queues preserve ordering between individual and collective commands. If an individual command cannot enter its full queue, the API returns HTTP 503; collective queue failures are recorded per member while other members continue.
+Collective commands resolve each unique registered device once and return independent member outcomes under one command ID. A full individual queue returns HTTP `503`; collective outcomes remain independent when one member is unavailable or cannot accept a command. Command history is bounded without evicting active work. The UI treats HTTP `202` as an acknowledgement that a request was accepted, not proof that a lamp changed.
 
-RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Lighting presets and favorites store explicit white or RGB states; device bookmarks remain separate. Group membership changes and temporary target selection do not change lighting. See [Phase 5 collective control](docs/phase-5-collective-control.md).
+## Data and security
 
-See [Phase 5 collective control](docs/phase-5-collective-control.md), [Phase 4 individual control](docs/phase-4-individual-control.md), [Phase 3 backend details](docs/phase-3-local-backend.md), and the [consolidated development plan](docs/lumabyte-plan.md).
+- Production HTTP listens only on `127.0.0.1`. LumaByte does not add CORS, HTTPS, firewall rules, authentication, or LAN exposure.
+- Discovery and Tuya device traffic use the authorized local Ethernet network. Cloud access is not part of device control.
+- Development and production state and logs are stored separately under the current user's Local AppData directory.
+- Local Keys and DPAPI CurrentUser credential blobs stay outside the repository. The credential helpers protect Local Keys with Windows DPAPI.
+- Production may import existing device registrations, but it does not copy key material or DPAPI blobs into the project.
+- Startup and reconnect perform reads only. Lighting writes happen only after an explicit user command.
+- The Windows management pipe grants read/write access only to the current Windows account SID. It does not grant access to Everyone, Authenticated Users, or local user groups. The account SID allows the interactive console and Session 0 task to communicate, so other processes running as that same account can also use the fixed management protocol.
+- Never put Local Keys, cloud credentials, session secrets, full physical device IDs, or machine-specific device records in source, arguments, environment variables, logs, screenshots, documentation, or Git.
 
-## Phase 6 interface
+The local JSON store validates registrations and references, uses a single writer, and maintains an atomic primary file with a validated backup. Rotating logs avoid private identity data and raw device payloads.
 
-The built application provides a Light Mode Liquid Glass workspace with device and group browsing, temporary multi-device selections, contextual lighting controls, editable HEX and RGB colors, SVG bulb visuals, discovery and registration, and device/group/preset/favorite management. State comes from the existing `/api/v1` API; the interface does not create a second device-control path. HTTP 202 is shown as Requested until the device state or event confirms the command.
+## Windows background task
 
-Production UI and API share the loopback server at `http://127.0.0.1:4780`. To start the built application from PowerShell without changing the global PATH:
+The optional `LumaByte` Task Scheduler task runs Node directly from the checkout where it was installed. It uses the current user's `AtLogon` trigger, `Password` logon type, and limited privileges, and can run whether the user is signed in or not. Task Scheduler securely stores the Windows account password. LumaByte asks for it only in a hidden local PowerShell prompt; never enter or send it in chat, a file, an argument, or a log.
+
+Run task actions from the checkout that should own the installation:
+
+| Action | Behavior |
+| --- | --- |
+| `Install` | Create a missing Password/AtLogon background task. |
+| `Reconfigure` | Verify LumaByte task ownership, current health, and both devices; then migrate or repair the task for this checkout. |
+| `Status` | Read task settings, process/listener ownership, loopback health, and registered/online device counts. It does not change the task or lighting state. |
+| `Start` / `Stop` / `Restart` | Manage the owned task. Background stop requests a graceful local shutdown and verifies that the task-owned listener exits. |
+| `Remove` | Stop and remove the owned task. Application data and DPAPI credentials are retained. |
+
+`Reconfigure` preserves the current task definition in memory for recovery, requests the account password locally, and checks the new task's process ownership, port `4780`, health, and both devices' known online state. If verification fails, it attempts to restore the previous task definition and running state. Application data and DPAPI credentials are not migrated or rewritten.
+
+To inspect the installation without changing it:
 
 ```powershell
-$nodeHome = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
-$env:PATH = "$nodeHome;$env:PATH"
-npm start
-```
-
-The Phase 6 E2E screenshots use explicitly simulated fixtures and are available in [docs/screenshots/phase-6](docs/screenshots/phase-6/). Physical and simulated evidence, including the restoration limitation from the authorized UI session, is recorded separately in [Phase 6 interface validation](docs/phase-6-interface.md) and [Testing](docs/testing.md).
-
-Phase 7 reduced the initial JavaScript bundle and completed the WCAG 2.2 AA automated audit and responsive review while preserving the Light Mode Liquid Glass interface. Simulated final screenshots are in [docs/screenshots/phase-7](docs/screenshots/phase-7/). A real sign-out/sign-in confirmed automatic startup without a visible terminal, Password logon, session 0, task ownership of the healthy port 4780 listener, and two devices online with known state. The latest `0x800710E0` is consistent with an ignored duplicate trigger under `IgnoreNew`, but exact event history is unavailable because Task Scheduler Operational logging is disabled. Earlier task termination initiators and the one-candidate discovery incident also remain unknown. Details and measurements are in [Phase 7 stabilization](docs/phase-7-stabilization.md).
-
-## Windows startup task
-
-The `LumaByte` task runs at the current user's `AtLogon` trigger with Task Scheduler's `Password` logon type and limited privileges. It runs whether the user is logged on or not, so Node has no interactive desktop or visible console window. Task Scheduler stores the Windows account password. `Install` and `Reconfigure` request it in the local PowerShell console with hidden `Read-Host -AsSecureString` input; the password is never saved in a file or passed on an external command line. The same Windows account and user profile preserve DPAPI CurrentUser access. The task references the checkout from which it was installed; keep that checkout and its production build available.
-
-The existing installation was migrated and validated after a real sign-out/sign-in. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the observed status and the unavailable Task Scheduler history behind `0x800710E0`.
-
-To migrate a legacy InteractiveToken task from this Phase 7 worktree, open PowerShell in the worktree and run:
-
-```powershell
-.\scripts\lumabyte.ps1 -Action Reconfigure
 .\scripts\lumabyte.ps1 -Action Status
 ```
 
-`Reconfigure` checks the task owner, current health, and both registered devices through read-only API calls. It then disables and stops the existing task, registers the Password/AtLogon task, starts it, and checks Task Scheduler's process ID against the only port 4780 listener. It also checks loopback health and both devices' known online states. If registration or verification fails, it restores the previous task definition and running state from an in-memory XML backup; application data and DPAPI credentials are not modified. If Scheduler prevents restoration, the script reports that and provides recovery instructions. The command never falls back to an interactive task.
+To install or migrate an authorized production task to the permanent checkout, open PowerShell in that checkout and run:
 
-The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Start and Restart require the background configuration. Background Stop and Restart ask the running server to close through its local process-management pipe, then wait for Task Scheduler and port 4780 to stop. Migration stops the legacy Interactive task through Task Scheduler. Remove preserves application data. Closing the browser does not stop the backend. `Status` reports the logon type, whether the task is in background mode, Task Scheduler process ownership, process session, port ownership, health, and read-only device counts.
+```powershell
+.\scripts\lumabyte.ps1 -Action Reconfigure
+```
 
-The PoC CLI and credential helpers retain their existing local configuration and DPAPI CurrentUser store. Production imports its registered device identities from the existing local PoC file without copying credential material. The backend reads and controls lamps over the authorized LAN using the DeviceRuntime connection. Startup/reconnect only read state and never replay commands. Do not place full device IDs or Local Keys in repository files, shell arguments, environment variables, logs, documentation, or build output.
+Enter the Windows account password only in the local hidden PowerShell prompt. After the command completes, run `Status` and confirm `backgroundConfigured`, `taskOwnsListener`, `health`, and `onlineDevicesWithKnownState`.
 
-## Project structure
+## CLI and maintenance
 
-See [Project Structure](docs/project-structure.md), [Testing](docs/testing.md), and the [consolidated development plan](docs/lumabyte-plan.md).
+The existing PoC CLI remains available for LAN discovery and read-only inspection:
+
+```powershell
+npm run poc -- discover
+npm run poc -- inspect --device "your-alias"
+```
+
+Replace `your-alias` with the alias already configured on this computer. Do not put a full physical device ID or Local Key in a command. Credential storage and import helpers are under `scripts/` and use local protected data.
+
+## Verification
+
+```powershell
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run test:e2e
+```
+
+`npm test` runs frontend unit/component tests, Node backend and CLI regressions, the fictional-key DPAPI helper checks, and Windows management-script checks with mocked Task Scheduler operations. The Windows named-pipe tests use temporary pipe names and restricted-token checks. Playwright uses explicitly simulated API fixtures; E2E results are not physical device evidence. No production migration is run by the test suite.
+
+The documented production device sessions distinguish read/event confirmation from visual confirmation. Accessibility and responsive review results, performance measurements, known limits, and test evidence are recorded in the phase documents rather than presented as guarantees. See [Testing](docs/testing.md), [Phase 7 stabilization](docs/phase-7-stabilization.md), and [Project structure](docs/project-structure.md).
+
+## Repository map
+
+```text
+src/web/       React interface, controls, theme, and local API client
+src/server/    Fastify API, local store, runtime clients, queues, discovery, and adapters
+src/shared/    Normalized contracts shared by browser and server
+scripts/       Portable launchers, DPAPI helpers, named-pipe host, and Task Scheduler manager
+tests/         Unit, integration, PowerShell, and simulated browser tests
+docs/          Architecture, phase records, validation, and design evidence
+```
+
+The MVP is integrated on `main`. See the [consolidated plan](docs/lumabyte-plan.md) for the scope and design history.

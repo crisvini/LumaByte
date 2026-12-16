@@ -67,7 +67,7 @@ On December 15, 2026, using the portable Node.js 24.24.0 and npm 11.21.3 install
 - `npm run typecheck`, `npm run lint`, `npm run build`, and `npm run test:e2e` passed. Playwright reported one passing Chromium smoke test.
 - `scripts/lumabyte.ps1 -Action Status` and `tests/ManagementScript.Tests.ps1` passed without registering or removing a task.
 
-The Vite build emitted the existing large-chunk advisory; the build succeeded. Bundle optimization remains Phase 7 work.
+The Vite build emitted the existing large-chunk advisory; the build succeeded. At this Phase 3 checkpoint, bundle optimization was deferred to Phase 7 and was completed there.
 
 ### Physical read-only verification
 

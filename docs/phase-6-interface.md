@@ -82,4 +82,4 @@ npm run build
 npm start
 ```
 
-The production service remains bound to `127.0.0.1`; the browser URL is `http://localhost:4780`. Development and production stores remain separate under Local AppData. The Phase 7 scheduled-task installation and final bundle optimization remain out of scope.
+The production service remains bound to `127.0.0.1`; the browser URL is `http://localhost:4780`. Development and production stores remain separate under Local AppData. At Phase 6 acceptance, scheduled-task installation and final bundle optimization were deferred to Phase 7; both were completed there. The current task checkout migration is documented in [Phase 7 stabilization](phase-7-stabilization.md).
