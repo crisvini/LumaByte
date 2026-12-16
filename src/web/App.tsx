@@ -15,6 +15,7 @@ import { resolveTargetDevices } from './lighting.js';
 import { ControlPanel } from './components/ControlPanel.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
+import { LazyLoadBoundary } from './components/LazyLoadBoundary.js';
 import type { ManagementTab } from './components/ManagementDialogs.js';
 import { themeConfig } from './theme.js';
 import { useLumabyte } from './use-lumabyte.js';
@@ -396,7 +397,7 @@ export function App({ api }: AppProps) {
           <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section', body: 'control-scroll' }}>
             {controlsOpen && <ControlPanel {...controlPanelProps} />}
           </Drawer>
-          {discoveryLoaded && <Suspense fallback={<span role="status">Loading discovery…</span>}><DiscoveryDrawer
+          {discoveryLoaded && <LazyLoadBoundary><Suspense fallback={<span role="status">Loading discovery…</span>}><DiscoveryDrawer
             open={discoveryOpen}
             onClose={() => setDiscoveryOpen(false)}
             candidates={discoveryCandidates}
@@ -404,8 +405,8 @@ export function App({ api }: AppProps) {
             error={discoveryError}
             onDiscover={scanForDevices}
             onRegister={registerCandidate}
-          /></Suspense>}
-          {managementLoaded && <Suspense fallback={<span role="status">Loading management…</span>}><ManagementDialogs
+          /></Suspense></LazyLoadBoundary>}
+          {managementLoaded && <LazyLoadBoundary><Suspense fallback={<span role="status">Loading management…</span>}><ManagementDialogs
             open={managementOpen}
             onClose={() => setManagementOpen(false)}
             initialTab={managementTab}
@@ -431,7 +432,7 @@ export function App({ api }: AppProps) {
             onSavePreset={savePreset}
             onDeletePreset={async presetId => { await mutate(client => client.deletePreset(presetId)); }}
             onToggleFavorite={toggleDeviceFavorite}
-          /></Suspense>}
+          /></Suspense></LazyLoadBoundary>}
         </div>
       </AntApp>
     </ConfigProvider>

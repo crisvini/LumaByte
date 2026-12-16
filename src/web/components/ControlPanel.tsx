@@ -6,6 +6,7 @@ import type { AggregateAttribute, CommandMemberStatus, CommandResult, CommandTar
 import { ApiRequestError, type CommandAcceptance } from '../api.js';
 import { formatHexColor, parseHexColor, resolveTargetDevices } from '../lighting.js';
 import { TargetSummary } from './TargetSummary.js';
+import { LazyLoadBoundary } from './LazyLoadBoundary.js';
 
 const ColorPicker = lazy(() => import('./LazyColorPicker.js'));
 
@@ -381,6 +382,7 @@ export function ControlPanel({
   const canPower = targetReady && onlineMembers.some(member => member.capabilities.power);
   const canColor = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('colour'));
   const canWhite = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('white'));
+  useEffect(() => { if (!canColor) setPickerOpen(false); }, [canColor]);
   const hasUniformColor = aggregate.color.status === 'uniform';
   const hasUniformBrightness = aggregate.brightness.status === 'uniform';
   const hasUniformTemperature = aggregate.temperature.status === 'uniform';
@@ -446,7 +448,7 @@ export function ControlPanel({
           {dirty.current.has('color') && <Tag color="processing">Preview</Tag>}
         </div>
         <div className="color-picker-row">
-          {pickerLoaded ? <Suspense fallback={<span role="status">Loading color picker…</span>}><ColorPicker
+          {pickerLoaded ? <LazyLoadBoundary><Suspense fallback={<span role="status">Loading color picker…</span>}><ColorPicker
             value={colorDraft ? formatHexColor(colorDraft) : undefined}
             format="hex"
             disabledAlpha
@@ -466,7 +468,7 @@ export function ControlPanel({
               <span className="color-picker-swatch" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
               Choose color
             </Button>
-          </ColorPicker></Suspense> : <Button className="color-picker-trigger" aria-label="Choose RGB color" disabled={!canColor} onClick={event => { pickerFocusOnLoad.current = event.detail === 0; setPickerLoaded(true); setPickerOpen(true); }}>
+          </ColorPicker></Suspense></LazyLoadBoundary> : <Button className="color-picker-trigger" aria-label="Choose RGB color" disabled={!canColor} onClick={event => { pickerFocusOnLoad.current = event.detail === 0; setPickerLoaded(true); setPickerOpen(true); }}>
             <span className="color-picker-swatch" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
             Choose color
           </Button>}
