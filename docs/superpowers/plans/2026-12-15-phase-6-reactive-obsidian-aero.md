@@ -43,11 +43,11 @@
 - Consumes: shared contracts from `src/shared/contracts.ts` and `aggregateLightingState` from `src/shared/aggregate-state.ts`.
 - Produces: `LumabyteApi` methods for snapshot, health, discovery, commands, device/group/preset mutations, and preference updates; `useLumabyte()` returns snapshot, health, refresh, loading/error state, and typed mutation methods.
 
-- [ ] Write tests proving relative URLs, normalized error handling, stale `(bootId, revision)` rejection, no overlapping poll, visibility refresh, and preservation of an active edit.
-- [ ] Run the focused tests and confirm they fail for the missing API/hook behavior.
-- [ ] Implement the client and hook with two-second visible-tab polling, request cancellation/sequence guards, mutation refresh, and no draft ownership in the polling layer.
-- [ ] Run focused web tests and the full Vitest suite.
-- [ ] Commit as `feat: add typed revision-aware web API client`.
+- [x] Write tests proving relative URLs, normalized error handling, stale `(bootId, revision)` rejection, no overlapping poll, and visibility refresh. Active edit preservation is tested with the controls in Task 3 because drafts belong to the control component, not the polling hook.
+- [x] Run `npm run test:web -- tests/web/api.test.ts tests/web/use-lumabyte.test.tsx`; expected: the new API/hook tests fail because those modules are not implemented yet.
+- [x] Implement the client and hook with two-second visible-tab polling, request cancellation/sequence guards, mutation refresh, and no draft ownership in the polling layer.
+- [x] Run `npm run test:web -- tests/web/api.test.ts tests/web/use-lumabyte.test.tsx`; expected: both focused test files pass. Then run `npm run test:web`; expected: all web tests pass.
+- [x] Commit as `feat: add typed revision-aware web API client`.
 
 ### Task 2: Reactive Obsidian Aero shell and device visualization
 
@@ -85,10 +85,10 @@
 - Consumes: shared target, lighting, aggregate, and command result contracts; `useLumabyte()` commands; `aggregateLightingState`.
 - Produces: individual/group/temporary-selection/all target commands, separately labeled per-attribute mixed states, synchronized ColorPicker/HEX/RGB, brightness and relative-temperature controls, explicit saved preset/favorite application, and partial member outcomes.
 
-- [ ] Write tests for target resolution, RGB/HEX synchronization, brightness-independent color, final slider flush, mixed attributes, pending/failed/partial outcomes, and available-member control.
-- [ ] Run focused tests and confirm expected failures before implementation.
+- [ ] Write tests for target resolution, RGB/HEX synchronization, brightness-independent color, final slider flush, preservation of active drafts across polling, mixed attributes, pending/failed/partial outcomes, and available-member control.
+- [ ] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: new control tests fail against the placeholder implementation.
 - [ ] Implement local drafts, 150 ms bounded intermediate sends with final-value flush, explicit statuses, and no average values.
-- [ ] Run focused tests and full Vitest suite.
+- [ ] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: both focused test files pass. Then run `npm run test:web`; expected: all web tests pass.
 - [ ] Commit as `feat: add individual and collective lighting controls`.
 
 ### Task 4: Device, group, preset, and favorite management
