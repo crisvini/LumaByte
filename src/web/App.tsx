@@ -11,7 +11,7 @@ export function App() {
         <main className="app-shell">
           <header className="app-header">
             <span className="app-eyebrow">LOCAL LIGHTING</span>
-            <Title className="app-title" level={1}>LumaByte</Title>
+            <img className="app-logo" src="/assets/logo.png" alt="LumaByte" width="180" height="180" />
             <Paragraph className="app-description">
               A quiet foundation for local control of your lights.
             </Paragraph>

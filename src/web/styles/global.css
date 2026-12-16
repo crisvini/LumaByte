@@ -41,11 +41,11 @@ body {
   letter-spacing: 0.12em;
 }
 
-.app-title.ant-typography {
+.app-logo {
+  display: block;
+  width: min(180px, 52vw);
+  height: auto;
   margin: 12px 0 8px;
-  font-size: clamp(2.5rem, 7vw, 4.5rem);
-  font-weight: 560;
-  letter-spacing: -0.055em;
 }
 
 .app-description.ant-typography {
