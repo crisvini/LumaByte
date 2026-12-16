@@ -7,7 +7,7 @@ src/
   web/             React entry point, page, theme, fonts, and global styles
   server/          Fastify app/API, state store, device runtime, command queue,
                    state adapter, credential reader, PoC CLI, and LAN discovery
-  shared/          Device, lighting, group, preset, and command contracts
+  shared/          Device, lighting, group, preset, command, and aggregate-state contracts
 tests/
   unit/            Vitest contracts, color math, validation, API support, and health tests
   web/             React Testing Library component tests
@@ -22,6 +22,6 @@ The browser and server share normalized contracts from `src/shared`. RGB is cano
 
 Vite builds the frontend to `dist/web`. TypeScript builds the backend and Node.js tests to `dist`. Production Fastify serves both the built frontend and API at `127.0.0.1:4780`; development uses a separate Vite server and backend at `127.0.0.1:4781`. Data is fixed at `%LOCALAPPDATA%\LumaByte\development` or `%LOCALAPPDATA%\LumaByte\production`. The runtime rejects data-directory overrides so the modes cannot share a path.
 
-The JSON store persists device registrations, groups, presets, favorites, preferences, and server settings using a single writer, an atomic primary file, and a validated backup. Production imports known PoC registrations without copying secrets. DPAPI CurrentUser blobs remain in the existing credential directory. Rotating logs live in each mode's `logs` subdirectory.
+The JSON store persists device registrations, groups, presets, favorites, preferences, and server settings using a single writer, an atomic primary file, and a validated backup. Group references are validated and group membership may overlap. Production imports known PoC registrations without copying secrets. DPAPI CurrentUser blobs remain in the existing credential directory. Rotating logs live in each mode's `logs` subdirectory.
 
-`DeviceRuntime` keeps one `@open-tuya/local` client per registration and uses that same client for reads and individual command writes. Per-device queues preserve order, rate-limit intermediate updates to 150 ms, and coalesce obsolete unsent color/brightness adjustments. Only DPs 20–24 are writable through Phase 4 commands. Partial Data Point events merge with known values; replaced-connection events are ignored. State revisions include public runtime changes and command results. Startup/reconnect only read state and never replay commands. Group execution and the final interface remain later-phase work.
+`DeviceRuntime` keeps one `@open-tuya/local` client per registration and uses that same client for reads and individual or collective command writes. Per-device queues preserve order, rate-limit intermediate updates to 150 ms, and coalesce obsolete unsent color/brightness adjustments. The command adapter writes only supported lighting DPs 20–24. Partial Data Point events merge with known values; replaced-connection events are ignored. State revisions include public runtime changes and command results. Startup/reconnect only read state and never replay commands. `aggregateLightingState` computes typed mixed states from normalized device records without losing each device's values. The final interface remains Phase 6 work.

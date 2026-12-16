@@ -2,7 +2,7 @@
 
 Phase 3 was approved and `phase-3-local-backend` is integrated into `main`. This document preserves the original Phase 3 scope and verification. The backend serves the production Vite build and API from one Fastify process bound to `127.0.0.1:4780`. Development stays separate: Vite uses `127.0.0.1:5173` and the API uses `127.0.0.1:4781`.
 
-At the Phase 3 exit point, the backend provided metadata operations and read-only lamp state, with no lighting-command endpoint. Phase 4 now provides individual commands; collective commands and aggregate results remain Phase 5 work.
+At the Phase 3 exit point, the backend provided metadata operations and read-only lamp state, with no lighting-command endpoint. Phase 4 added individual commands. Phase 5 extends that route to collective targets and per-member results while preserving the Phase 3 persistence, security, and network boundaries.
 
 ## API
 
@@ -79,6 +79,6 @@ This session sent no lighting writes, did not reset or unlink either lamp, and d
 
 The scheduled task was not installed. Its non-mutating status was `NotInstalled`, the production port was released, and the owner may run `Install` locally after review if automatic startup is wanted.
 
-## Phase 4 follow-up
+## Phase 4 and Phase 5 follow-up
 
-This document records the historical Phase 3 scope and verification. Phase 3 was subsequently approved and integrated into `main`. Phase 4 adds the individual command route and uses the existing DeviceRuntime connection for writes; it does not change the documented Phase 3 storage, security, loopback, discovery, or lifecycle boundaries. See [Phase 4 individual control](phase-4-individual-control.md) for the command contract and its separate verification evidence.
+This document records the historical Phase 3 scope and verification. Phase 3 was subsequently approved and integrated into `main`. Phase 4 adds individual commands and Phase 5 adds collective execution using the existing DeviceRuntime connections and queues. Neither phase changes the documented Phase 3 storage, security, loopback, discovery, or lifecycle boundaries. See [Phase 4 individual control](phase-4-individual-control.md) and [Phase 5 collective control](phase-5-collective-control.md) for command contracts and separate verification evidence.

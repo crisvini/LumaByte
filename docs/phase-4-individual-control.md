@@ -58,3 +58,7 @@ The production Fastify server ran on loopback with two registered devices. Both 
 After the reconciliation fixes, the production API retest confirmed 24 individual commands across both lamps (12 per lamp): power ON/OFF, white/color mode, RGB primaries, color and white brightness, and relative temperature at both endpoints. The final `GET /api/v1/state` result for each restoration command was confirmed. Percent brightness maps to native steps of 10, so a starting native brightness between those steps can only be restored to the nearest public percentage value. Earlier production checks confirmed that startup/restart reads state without replaying commands and that group targets receive HTTP 400.
 
 No visual claim is made from this session: the physical evidence is the device event/readback exposed through the production API. Existing visual and physical capability evidence remains in the Phase 1 report. Temporary-unavailability and external-report behavior were verified with simulated runtime clients; no physical disconnection was induced.
+
+## Phase 5 extension
+
+Phase 4 was reviewed and approved, then fast-forwarded from `phase-4-individual-control` into `main`. Phase 5 preserves this individual command path and extends it to groups, temporary selections, all registered devices, aggregate state, per-member results, and explicit lighting preset/favorite application. See [Phase 5 collective control](phase-5-collective-control.md) for its contracts and separate verification evidence.

@@ -120,10 +120,10 @@
 - Modify: `docs/testing.md`
 - Modify: `docs/project-structure.md`
 
-- [ ] **Step 1: Document** target/action contracts, result aggregation, mixed state, queue behavior, preset application, and separate simulated/physical evidence. Mark Phase 4 approved/integrated and Phase 5 implementation pending review; preserve Phase 7 discovery, bundle, and scheduled-task follow-ups.
-- [ ] **Step 2: Run** `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e` with portable Node.js 24; read each result.
-- [ ] **Step 3: Validate the production API physical session** on both registered lamps: record initial public states; apply collective power, RGB, brightness, white mode, temperature, and a favorite/preset; observe a deliberate individual/collective difference; restore each initial state when possible. Poll `/api/v1/state` for terminal results and identify read/event evidence separately from visual evidence. Do not induce a disconnect.
-- [ ] **Step 4: Update the documentation evidence with actual results, or identify unavailable production prerequisites without inventing evidence.**
+- [x] **Step 1: Document** target/action contracts, result aggregation, mixed state, queue behavior, preset application, and separate simulated/physical evidence. Mark Phase 4 approved/integrated and Phase 5 implementation pending review; preserve Phase 7 discovery, bundle, and scheduled-task follow-ups.
+- [x] **Step 2: Run** `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e` with portable Node.js 24; read each result.
+- [x] **Step 3: Validate the production API physical session** on both registered lamps: record initial public states; apply collective power, RGB, brightness, white mode, temperature, and a favorite/preset; observe a deliberate individual/collective difference; restore each initial state when possible. Poll `/api/v1/state` for terminal results and identify read/event evidence separately from visual evidence. Do not induce a disconnect.
+- [x] **Step 4: Update the documentation evidence with actual results, or identify unavailable production prerequisites without inventing evidence.**
 - [ ] **Step 5: Commit** as `docs: document Phase 5 collective lighting control`.
 - [ ] **Step 6: Push `main` with the approved Phase 4 fast-forward and push `phase-5-collective-control` without merging it.**
 

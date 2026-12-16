@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–3 are complete. Phase 4 individual lighting control is implemented on `phase-4-individual-control` and pending review. The web page remains a foundation screen; the complete control interface is planned for Phase 6.
+Phases 0–4 are complete and integrated into `main`. Phase 5 collective lighting control is implemented on `phase-5-collective-control` and pending review. The complete control interface is planned for Phase 6; Phase 6 has not started.
 
 ## Requirements
 
@@ -47,15 +47,15 @@ The backend exposes:
 
 - `GET /api/v1/health` and `GET /api/v1/state`
 - `POST /api/v1/discover`
-- `POST /api/v1/commands` for one registered `device` target and the `power`, `color`, `brightness`, `mode`, and `temperature` actions
+- `POST /api/v1/commands` for `device`, `group`, temporary `selection`, and `all` targets; actions include power, RGB color, brightness, mode, relative temperature, and stored lighting presets/favorites
 - `POST`, `PATCH /:id`, and `DELETE /:id` for `/devices`, `/groups`, and `/presets`
 - `PATCH /api/v1/preferences`
 
-A command request is `{ "target": { "type": "device", "deviceId": "<public UUID>" }, "action": { ... } }`. The server validates the discriminated action and returns HTTP 202 as `{ "commandId", "result" }`, then exposes updated bounded command results through `GET /api/v1/state`. Statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded. HTTP acceptance and a device ACK do not establish physical confirmation. If the per-device queue and result history are full, the API returns HTTP 503 without accepting the command.
+A command request combines a target with an action. Group, selection, and all requests resolve to unique registered devices; one collective `commandId` carries independent member results. The server returns HTTP 202 and exposes updated bounded results through `GET /api/v1/state`. Member statuses distinguish requested, pending, confirmed, failed, unavailable, unsupported, and superseded; aggregate results can be `partial`. HTTP acceptance and a device ACK do not establish physical confirmation. Existing per-device queues preserve ordering between individual and collective commands. If an individual command cannot enter its full queue, the API returns HTTP 503; collective queue failures are recorded per member while other members continue.
 
-RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Group commands and preset application are not implemented in Phase 4.
+RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Lighting presets and favorites store explicit white or RGB states; device bookmarks remain separate. Group membership changes and temporary target selection do not change lighting. See [Phase 5 collective control](docs/phase-5-collective-control.md).
 
-See [Phase 4 individual control](docs/phase-4-individual-control.md), [Phase 3 backend details](docs/phase-3-local-backend.md), and the [consolidated development plan](docs/lumabyte-plan.md).
+See [Phase 5 collective control](docs/phase-5-collective-control.md), [Phase 4 individual control](docs/phase-4-individual-control.md), [Phase 3 backend details](docs/phase-3-local-backend.md), and the [consolidated development plan](docs/lumabyte-plan.md).
 
 ## Windows startup task
 
