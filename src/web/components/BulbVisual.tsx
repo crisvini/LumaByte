@@ -39,7 +39,7 @@ export function BulbVisual({ state, availability, preview = false, pending = fal
       className="bulb-visual"
       viewBox="0 0 120 140"
       role="img"
-      aria-label={confirmed ? 'Confirmed light visual' : 'Neutral light visual'}
+      aria-label={`${confirmed ? 'Confirmed light' : 'Neutral light'} visual${preview ? ', preview adjustment' : ''}${pending ? ', command pending' : ''}`}
       data-lighting={confirmed ? 'confirmed' : 'neutral'}
       data-preview={preview ? 'true' : undefined}
       data-pending={pending ? 'true' : undefined}

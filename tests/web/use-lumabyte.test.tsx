@@ -40,6 +40,16 @@ function Probe({ api }: { readonly api: LumabyteApi }) {
   );
 }
 
+function MutationProbe({ api }: { readonly api: LumabyteApi }) {
+  const result = useLumabyte(api);
+  return (
+    <div>
+      <output data-testid="revision">{result.snapshot?.revision ?? 'loading'}</output>
+      <button onClick={() => void result.mutate(client => client.createGroup({ name: 'Test group', deviceIds: [] }))}>Create group</button>
+    </div>
+  );
+}
+
 function apiWithStates(states: StateResponse[]): LumabyteApi {
   const getState = vi.fn(async () => states.shift() ?? state('boot-a', 0));
   return { getState, getHealth: vi.fn(async () => health) } as unknown as LumabyteApi;
@@ -91,6 +101,26 @@ test('does not start a second snapshot request while the first request is unreso
   expect(api.getState).toHaveBeenCalledTimes(1);
   await act(async () => { resolveFirst?.(state('boot-a', 1)); });
   await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('1'));
+});
+
+test('refreshes again after a metadata mutation if an older poll was already in flight', async () => {
+  let resolveFirst: ((value: StateResponse) => void) | undefined;
+  const oldRead = new Promise<StateResponse>(resolve => { resolveFirst = resolve; });
+  const api = {
+    getState: vi.fn()
+      .mockImplementationOnce(() => oldRead)
+      .mockResolvedValueOnce(state('boot-a', 2)),
+    getHealth: vi.fn(async () => health),
+    createGroup: vi.fn(async () => ({ id: 'public-group-id', name: 'Test group', deviceIds: [] })),
+  } as unknown as LumabyteApi;
+  render(<MutationProbe api={api} />);
+
+  await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
+  await act(async () => { resolveFirst?.(state('boot-a', 1)); await Promise.resolve(); });
+
+  await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByTestId('revision')).toHaveTextContent('2'));
 });
 
 test('polls every two seconds only while visible and refreshes when visibility returns', async () => {

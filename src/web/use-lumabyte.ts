@@ -76,6 +76,8 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
 
   const mutate = useCallback(async <T,>(operation: (client: LumabyteApi) => Promise<T>): Promise<T> => {
     const result = await operation(api);
+    const activeRefresh = inFlight.current;
+    if (activeRefresh) await activeRefresh;
     await refresh();
     return result;
   }, [api, refresh]);

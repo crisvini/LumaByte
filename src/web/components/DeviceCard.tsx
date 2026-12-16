@@ -1,15 +1,20 @@
 import { ControlOutlined, HeartFilled, HeartOutlined } from '@ant-design/icons';
-import { Button, Card, Tag } from 'antd';
+import { Button, Card, Checkbox, Tag } from 'antd';
 import type { Device } from '../../shared/contracts.js';
 import { BulbVisual } from './BulbVisual.js';
 
 export interface DeviceCardProps {
   readonly device: Device;
   readonly favorite: boolean;
+  readonly favoriteDisabled?: boolean;
   readonly pending?: boolean;
+  readonly preview?: boolean;
   readonly selected?: boolean;
+  readonly selectionMode?: boolean;
+  readonly selectedForCommand?: boolean;
   readonly onOpenControls: (deviceId: string) => void;
   readonly onToggleFavorite: (deviceId: string) => void;
+  readonly onToggleSelection?: (deviceId: string) => void;
 }
 
 function brightnessPercent(device: Device): number | null {
@@ -23,7 +28,7 @@ function availabilityTag(device: Device) {
   return <Tag color="default">Unknown</Tag>;
 }
 
-export function DeviceCard({ device, favorite, pending = false, selected = false, onOpenControls, onToggleFavorite }: DeviceCardProps) {
+export function DeviceCard({ device, favorite, favoriteDisabled = false, pending = false, preview = false, selected = false, selectionMode = false, selectedForCommand = false, onOpenControls, onToggleFavorite, onToggleSelection }: DeviceCardProps) {
   const state = device.state;
   const mode = state ? (state.mode === 'colour' ? 'Color' : 'White') : 'Unknown mode';
   const brightness = brightnessPercent(device);
@@ -41,19 +46,28 @@ export function DeviceCard({ device, favorite, pending = false, selected = false
             <h3>{device.name}</h3>
             <span className="device-model">{device.model}</span>
           </div>
+          {selectionMode && (
+            <Checkbox
+              checked={selectedForCommand}
+              onChange={() => onToggleSelection?.(device.id)}
+              aria-label={`${selectedForCommand ? 'Remove' : 'Add'} ${device.name} ${selectedForCommand ? 'from' : 'to'} temporary selection`}
+            />
+          )}
           <Button
             className="favorite-button"
             type="text"
+            disabled={favoriteDisabled}
             icon={favorite ? <HeartFilled aria-hidden="true" /> : <HeartOutlined aria-hidden="true" />}
             aria-label={`${favorite ? 'Remove' : 'Add'} ${device.name} ${favorite ? 'from' : 'to'} favorites`}
             onClick={() => onToggleFavorite(device.id)}
           />
         </div>
         <div className="device-card-visual-row">
-          <BulbVisual state={state} availability={device.availability} pending={pending} />
+          <BulbVisual state={state} availability={device.availability} preview={preview} pending={pending} />
           <div className="device-card-state">
             {availabilityTag(device)}
             <Tag>{mode}</Tag>
+            {preview && <Tag color="processing">Preview</Tag>}
             {pending && <Tag color="processing">Pending</Tag>}
             {state && <span className="device-power-state">{state.power ? 'Powered on' : 'Powered off'}</span>}
           </div>

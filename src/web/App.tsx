@@ -8,11 +8,15 @@ import {
   TeamOutlined,
 } from '@ant-design/icons';
 import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Drawer, Empty, Skeleton, Tag, Typography } from 'antd';
-import { useMemo, useState } from 'react';
-import type { CommandResult, Device, Group } from '../shared/contracts.js';
-import type { LumabyteApi } from './api.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CommandResult, CommandTarget, Device, LightingCommandRequest } from '../shared/contracts.js';
+import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
+import { resolveTargetDevices } from './lighting.js';
+import { ControlPanel } from './components/ControlPanel.js';
+import { DiscoveryDrawer } from './components/DiscoveryDrawer.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
+import { ManagementDialogs, type ManagementTab } from './components/ManagementDialogs.js';
 import { themeConfig } from './theme.js';
 import { useLumabyte } from './use-lumabyte.js';
 
@@ -54,22 +58,8 @@ function sectionDevices(section: Section, devices: readonly Device[], favorites:
   return section === 'favorites' ? devices.filter(device => favorites.includes(device.id)) : devices;
 }
 
-function ControlPlaceholder({ device, group }: { readonly device?: Device; readonly group?: Group }) {
-  const target = device?.name ?? group?.name;
-  return (
-    <Card className="control-placeholder">
-      <div className="control-placeholder-topline">
-        <span className="control-panel-icon"><ControlOutlined /></span>
-        <Tag>{target ? 'Target selected' : 'No target selected'}</Tag>
-      </div>
-      <Title level={3}>{target ?? 'Choose a light'}</Title>
-      <Text className="secondary-copy">
-        {target ? 'Your lighting controls will follow this target.' : 'Choose a device or group to see its lighting controls.'}
-      </Text>
-      {!target && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Select a light or group" />}
-      {target && <div className="control-placeholder-state">Selection does not change the current lighting state.</div>}
-    </Card>
-  );
+function safeLocalError(error: unknown): string {
+  return error instanceof ApiRequestError ? error.message : 'The local LumaByte server is unavailable.';
 }
 
 export interface AppProps {
@@ -77,19 +67,37 @@ export interface AppProps {
 }
 
 export function App({ api }: AppProps) {
-  const { snapshot, health, loading, error } = useLumabyte(api);
+  const { snapshot, health, loading, error, mutate, refresh } = useLumabyte(api);
   const [section, setSection] = useState<Section>('all');
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [manualTarget, setManualTarget] = useState<CommandTarget | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [managementOpen, setManagementOpen] = useState(false);
+  const [managementTab, setManagementTab] = useState<ManagementTab>('devices');
+  const [discoveryCandidates, setDiscoveryCandidates] = useState<readonly DiscoveryCandidate[]>([]);
+  const [previewTargets, setPreviewTargets] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
+  const [favoriteMutationPending, setFavoriteMutationPending] = useState(false);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [favoriteError, setFavoriteError] = useState<string | null>(null);
+  const favoriteMutationLocked = useRef(false);
+  const favoriteIdsRef = useRef<readonly string[]>([]);
 
   const devices = snapshot?.devices ?? [];
   const groups = snapshot?.groups ?? [];
   const favorites = snapshot?.preferences.favoriteDeviceIds ?? [];
+  const previewDeviceIds = useMemo(() => new Set([...previewTargets.values()].flat()), [previewTargets]);
+  useEffect(() => {
+    if (!favoriteMutationLocked.current) favoriteIdsRef.current = favorites;
+  }, [favorites]);
   const filteredDevices = sectionDevices(section, devices, favorites);
-  const selectedDevice = devices.find(device => device.id === selectedDeviceId);
-  const selectedGroup = groups.find(group => group.id === selectedGroupId);
+  const target: CommandTarget | null = selectionMode
+    ? selectedIds.length > 0 ? { type: 'selection', deviceIds: selectedIds } : null
+    : manualTarget;
+  const selectedDevice = target?.type === 'device' ? devices.find(device => device.id === target.deviceId) : undefined;
+  const targetHasOnlineMember = resolveTargetDevices(target, devices, groups).some(device => device.availability === 'online');
   const pending = useMemo(() => pendingDeviceIds(snapshot?.commands ?? []), [snapshot?.commands]);
   const serverLabel = health?.storage.status === 'degraded'
     ? 'Storage degraded'
@@ -100,18 +108,128 @@ export function App({ api }: AppProps) {
         : 'Connecting';
 
   const openDeviceControls = (deviceId: string) => {
-    setSelectedDeviceId(deviceId);
-    setSelectedGroupId(null);
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setManualTarget({ type: 'device', deviceId });
     if (window.matchMedia?.('(max-width: 1199px)').matches) setControlsOpen(true);
   };
 
   const openGroupControls = (groupId: string) => {
-    setSelectedGroupId(groupId);
-    setSelectedDeviceId(null);
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setManualTarget({ type: 'group', groupId });
     if (window.matchMedia?.('(max-width: 1199px)').matches) setControlsOpen(true);
   };
 
-  const panel = <ControlPlaceholder device={selectedDevice} group={selectedGroup} />;
+  const toggleSelection = (deviceId: string) => {
+    setSelectionMode(true);
+    setSelectedIds(current => current.includes(deviceId) ? current.filter(id => id !== deviceId) : [...current, deviceId]);
+  };
+
+  const onTargetChange = (nextTarget: CommandTarget | null) => {
+    if (nextTarget?.type === 'selection') {
+      setManualTarget(null);
+      setSelectedIds([...new Set(nextTarget.deviceIds)]);
+      setSelectionMode(true);
+    } else {
+      setSelectedIds([]);
+      setSelectionMode(false);
+      setManualTarget(nextTarget);
+    }
+  };
+
+  const sendCommand = useCallback((commandTarget: CommandTarget, action: LightingCommandRequest) =>
+    mutate(client => client.sendCommand({ target: commandTarget, action })), [mutate]);
+
+  const updatePreview = useCallback((previewTarget: CommandTarget, active: boolean) => {
+    const ids = resolveTargetDevices(previewTarget, devices, groups)
+      .filter(device => device.availability === 'online')
+      .map(device => device.id);
+    setPreviewTargets(current => {
+      const key = JSON.stringify(previewTarget);
+      if (!active && !current.has(key)) return current;
+      const next = new Map(current);
+      if (active) next.set(key, ids);
+      else next.delete(key);
+      return next;
+    });
+  }, [devices, groups]);
+
+  const scanForDevices = async () => {
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const candidates = await mutate(client => client.discover());
+      setDiscoveryCandidates(candidates);
+      return candidates;
+    } catch (scanError) {
+      setDiscoveryCandidates([]);
+      setDiscoveryError(safeLocalError(scanError));
+      throw scanError;
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  };
+
+  const registerCandidate = async (request: { readonly candidateId: string; readonly name: string }) => {
+    await mutate(client => client.createDevice(request));
+  };
+
+  const toggleDeviceFavorite = async (deviceId: string) => {
+    if (favoriteMutationLocked.current) return;
+    favoriteMutationLocked.current = true;
+    setFavoriteMutationPending(true);
+    const current = favoriteIdsRef.current;
+    const next = current.includes(deviceId)
+      ? current.filter(id => id !== deviceId)
+      : [...current, deviceId];
+    favoriteIdsRef.current = next;
+    try {
+      const updated = await mutate(client => client.updatePreferences(next));
+      favoriteIdsRef.current = updated.favoriteDeviceIds;
+    } catch (favoriteRequestError) {
+      favoriteIdsRef.current = current;
+      await refresh();
+      throw favoriteRequestError;
+    } finally {
+      favoriteMutationLocked.current = false;
+      setFavoriteMutationPending(false);
+    }
+  };
+
+  const toggleFavoriteFromCard = async (deviceId: string) => {
+    setFavoriteError(null);
+    try {
+      await toggleDeviceFavorite(deviceId);
+    } catch (favoriteRequestError) {
+      setFavoriteError(safeLocalError(favoriteRequestError));
+    }
+  };
+
+  const saveGroup = async (groupId: string | undefined, body: GroupCreateRequest) => {
+    await mutate(client => groupId ? client.updateGroup(groupId, body) : client.createGroup(body));
+  };
+
+  const savePreset = async (presetId: string | undefined, body: PresetCreateRequest) => {
+    await mutate(client => presetId ? client.updatePreset(presetId, body) : client.createPreset(body));
+  };
+
+  const openManagement = (tab: ManagementTab) => {
+    setManagementTab(tab);
+    setManagementOpen(true);
+  };
+
+  const controlPanelProps = {
+    target,
+    devices,
+    groups,
+    presets: snapshot?.presets ?? [],
+    commands: snapshot?.commands ?? [],
+    selectedIds,
+    onTargetChange,
+    onCommand: sendCommand,
+    onPreviewChange: updatePreview,
+  };
   const sectionTitle = sectionLabels[section];
 
   return (
@@ -158,19 +276,21 @@ export function App({ api }: AppProps) {
                 <Button icon={<ControlOutlined aria-hidden="true" />} className="mobile-controls-button" onClick={() => setControlsOpen(true)}>
                   Controls
                 </Button>
+                <Button className="manage-button" onClick={() => openManagement('devices')}>Manage</Button>
                 <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={() => setDiscoveryOpen(true)} aria-label="Discover devices">
                   Discover devices
                 </Button>
               </div>
             </header>
 
-            {error && <Alert className="server-alert" type="error" showIcon message="LumaByte is disconnected" description={error} />}
+            {error && <Alert className="server-alert" type="error" showIcon title="LumaByte is disconnected" description={error} />}
             {health?.storage.status === 'degraded' && (
-              <Alert className="server-alert" type="error" showIcon message="Local storage is degraded" description="Metadata changes are unavailable until local storage recovers." />
+              <Alert className="server-alert" type="error" showIcon title="Local storage is degraded" description="Metadata changes are unavailable until local storage recovers." />
             )}
             {health?.storage.status === 'recovered' && (
-              <Alert className="server-alert" type="warning" showIcon message="Local state was recovered" description="The latest valid local backup is in use." />
+              <Alert className="server-alert" type="warning" showIcon title="Local state was recovered" description="The latest valid local backup is in use." />
             )}
+            {favoriteError && <Alert className="server-alert" type="error" showIcon title="Favorite update failed" description={favoriteError} />}
 
             <section className="lighting-overview" aria-label="Device summary">
               <div className="overview-label"><ApiOutlined /> Registered lights</div>
@@ -189,7 +309,27 @@ export function App({ api }: AppProps) {
                   <Text className="section-eyebrow">YOUR SPACE</Text>
                   <Title level={2} id="stage-title">{section === 'groups' ? 'Light groups' : section === 'favorites' ? 'Favorite lights' : 'Your lights'}</Title>
                 </div>
-                {snapshot && <Text className="secondary-copy">{section === 'groups' ? `${groups.length} groups` : `${filteredDevices.length} of ${devices.length} lights`}</Text>}
+                <div className="stage-actions">
+                  {snapshot && <Text className="secondary-copy">{section === 'groups' ? `${groups.length} groups` : `${filteredDevices.length} of ${devices.length} lights`}</Text>}
+                  {section !== 'groups' && devices.length > 1 && (
+                    <Button
+                      aria-pressed={selectionMode}
+                      type={selectionMode ? 'primary' : 'default'}
+                      onClick={() => {
+                        if (selectionMode) {
+                          setSelectionMode(false);
+                          setSelectedIds([]);
+                        } else {
+                          setManualTarget(null);
+                          setSelectionMode(true);
+                          if (window.matchMedia?.('(max-width: 1199px)').matches) setControlsOpen(true);
+                        }
+                      }}
+                    >
+                      {selectionMode ? `Selecting ${selectedIds.length}` : 'Select lights'}
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {loading && !snapshot ? (
@@ -200,17 +340,22 @@ export function App({ api }: AppProps) {
                 groups.length > 0 ? <GroupGrid groups={groups} onOpenControls={openGroupControls} /> : (
                   <Card className="empty-card">
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No groups yet" />
-                    <Button type="primary" onClick={() => setSection('groups')}>Create a group</Button>
+                    <Button type="primary" onClick={() => openManagement('groups')}>Create a group</Button>
                   </Card>
                 )
               ) : filteredDevices.length > 0 ? (
                 <DeviceGrid
                   devices={filteredDevices}
                   favoriteIds={favorites}
+                  favoriteMutationPending={favoriteMutationPending}
                   pendingDeviceIds={pending}
-                  selectedDeviceId={selectedDeviceId}
+                  previewDeviceIds={previewDeviceIds}
+                  selectedDeviceId={selectedDevice?.id}
+                  selectedIds={selectedIds}
+                  selectionMode={selectionMode}
                   onOpenControls={openDeviceControls}
-                  onToggleFavorite={() => undefined}
+                  onToggleFavorite={deviceId => void toggleFavoriteFromCard(deviceId)}
+                  onToggleSelection={toggleSelection}
                 />
               ) : section === 'favorites' ? (
                 <Card className="empty-card"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No favorite lights yet" /></Card>
@@ -234,22 +379,50 @@ export function App({ api }: AppProps) {
           <aside className="control-column" aria-label="Lighting controls">
             <div className="control-column-heading">
               <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
-              <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {selectedDevice || selectedGroup ? 'Target ready' : 'Awaiting target'}</Tag>
+              <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
             </div>
-            {panel}
+            <ControlPanel {...controlPanelProps} />
           </aside>
 
           <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380}>
-            {panel}
+            {controlsOpen && <ControlPanel {...controlPanelProps} />}
           </Drawer>
-          <Drawer title="Device discovery" open={discoveryOpen} onClose={() => setDiscoveryOpen(false)} placement="right" size={420}>
-            <div className="discovery-placeholder">
-              <SearchOutlined />
-              <Title level={3}>Discover local lights</Title>
-              <Text className="secondary-copy">Device discovery runs only when you start a scan.</Text>
-              <Button type="primary" icon={<SearchOutlined aria-hidden="true" />}>Scan local network</Button>
-            </div>
-          </Drawer>
+          <DiscoveryDrawer
+            open={discoveryOpen}
+            onClose={() => setDiscoveryOpen(false)}
+            candidates={discoveryCandidates}
+            loading={discoveryLoading}
+            error={discoveryError}
+            onDiscover={scanForDevices}
+            onRegister={registerCandidate}
+          />
+          <ManagementDialogs
+            open={managementOpen}
+            onClose={() => setManagementOpen(false)}
+            initialTab={managementTab}
+            devices={devices}
+            groups={groups}
+            presets={snapshot?.presets ?? []}
+            favoriteDeviceIds={favorites}
+            onRenameDevice={async (deviceId, name) => { await mutate(client => client.renameDevice(deviceId, name)); }}
+            onDeleteDevice={async deviceId => {
+              await mutate(client => client.deleteDevice(deviceId));
+              if (manualTarget?.type === 'device' && manualTarget.deviceId === deviceId) setManualTarget(null);
+              if (selectedIds.includes(deviceId)) {
+                const remaining = selectedIds.filter(id => id !== deviceId);
+                setSelectedIds(remaining);
+                if (remaining.length === 0) setSelectionMode(false);
+              }
+            }}
+            onSaveGroup={saveGroup}
+            onDeleteGroup={async groupId => {
+              await mutate(client => client.deleteGroup(groupId));
+              if (manualTarget?.type === 'group' && manualTarget.groupId === groupId) setManualTarget(null);
+            }}
+            onSavePreset={savePreset}
+            onDeletePreset={async presetId => { await mutate(client => client.deletePreset(presetId)); }}
+            onToggleFavorite={toggleDeviceFavorite}
+          />
         </div>
       </AntApp>
     </ConfigProvider>

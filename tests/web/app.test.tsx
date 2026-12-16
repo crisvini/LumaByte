@@ -1,7 +1,7 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import type { Device, Group } from '../../src/shared/contracts.js';
-import type { HealthResponse, LumabyteApi, StateResponse } from '../../src/web/api.js';
+import type { CommandResult, CommandTarget, Device, Group, Preferences } from '../../src/shared/contracts.js';
+import type { CommandAcceptance, HealthResponse, LumabyteApi, StateResponse } from '../../src/web/api.js';
 import { App } from '../../src/web/App.js';
 
 const deviceId = '1d824d6e-1f9d-42f1-8c56-397ef78f0101';
@@ -63,6 +63,58 @@ test('renders the Reactive Obsidian Aero shell and a confirmed device state', as
   expect(within(card).getByText('72%')).toBeVisible();
   expect(within(card).getByRole('button', { name: 'Open controls for Desk lamp' })).toBeVisible();
   expect(within(card).getByRole('button', { name: 'Remove Desk lamp from favorites' })).toBeVisible();
+});
+
+test('shows a color draft on the device bulb as a preview before command dispatch', async () => {
+  const currentState = state([device]);
+  const sendCommand = vi.fn(async ({ target }: { readonly target: CommandTarget }): Promise<CommandAcceptance> => {
+    const result: CommandResult = {
+      commandId: 'simulated-preview-command',
+      target,
+      status: 'requested',
+      results: [{ deviceId, status: 'requested' }],
+    };
+    return { commandId: result.commandId, result };
+  });
+  const client = { ...api(currentState), sendCommand } as unknown as LumabyteApi;
+  render(<App api={client} />);
+  await screen.findByRole('article', { name: 'Desk lamp' });
+  fireEvent.click(screen.getByRole('button', { name: 'Open controls for Desk lamp' }));
+  const controlPanel = within(screen.getByRole('complementary', { name: 'Lighting controls' }));
+  const hex = controlPanel.getByRole('textbox', { name: 'HEX color' });
+  await waitFor(() => expect(hex).toBeEnabled());
+
+  fireEvent.change(hex, { target: { value: '#00FF00' } });
+
+  const card = screen.getByRole('article', { name: 'Desk lamp' });
+  expect(within(card).getByText('Preview')).toBeVisible();
+  expect(within(card).getByRole('img', { name: /preview adjustment/i })).toHaveAttribute('data-preview', 'true');
+  expect(sendCommand).not.toHaveBeenCalled();
+});
+
+test('serializes favorite toggles while a preference update is pending', async () => {
+  const secondDevice: Device = { ...device, id: 'f65354fa-c5a0-4c67-9c96-fb44582047ee', name: 'Corner lamp' };
+  const currentState = state([device, secondDevice]);
+  let resolvePreferences: ((preferences: Preferences) => void) | undefined;
+  const updatePreferences = vi.fn(() => new Promise<Preferences>(resolve => { resolvePreferences = resolve; }));
+  const client = { ...api(currentState), updatePreferences } as unknown as LumabyteApi;
+  render(<App api={client} />);
+  await screen.findByRole('article', { name: 'Corner lamp' });
+
+  const firstToggle = screen.getByRole('button', { name: 'Add Desk lamp to favorites' });
+  const secondToggle = screen.getByRole('button', { name: 'Add Corner lamp to favorites' });
+  fireEvent.click(firstToggle);
+
+  expect(updatePreferences).toHaveBeenCalledTimes(1);
+  expect(updatePreferences).toHaveBeenCalledWith([deviceId]);
+  expect(secondToggle).toBeDisabled();
+  fireEvent.click(secondToggle);
+  expect(updatePreferences).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolvePreferences?.({ favoriteDeviceIds: [deviceId] });
+  });
+  await waitFor(() => expect(secondToggle).not.toBeDisabled());
 });
 
 test('shows an explicit empty state instead of synthetic devices', async () => {
