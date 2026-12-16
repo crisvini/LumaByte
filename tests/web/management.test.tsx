@@ -78,7 +78,6 @@ test('scans on request and registers an authorized candidate without rendering i
 
   await waitFor(() => expect(onRegister).toHaveBeenCalledWith({ candidateId, name: 'Office light' }));
 });
-
 test('renames a device and toggles its favorite status', async () => {
   const onRenameDevice = vi.fn(async () => undefined);
   const onDeleteDevice = vi.fn(async () => undefined);
@@ -174,4 +173,3 @@ test('shows sanitized API failures and keeps the edit available for correction',
   expect(await within(dialog).findByRole('alert')).toHaveTextContent('The local server could not complete this change.');
   expect(within(dialog).getByRole('textbox', { name: 'Device name' })).toHaveValue('Desk lamp');
 });
-
