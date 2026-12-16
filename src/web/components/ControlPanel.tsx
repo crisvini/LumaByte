@@ -392,6 +392,7 @@ export function ControlPanel({
         id={`${idPrefix}-lighting-target`}
         aria-label="Lighting target"
         className="target-select"
+        classNames={{ popup: { root: 'control-target-popup' } }}
         placeholder="Choose a target"
         value={targetOption(target)}
         virtual={false}

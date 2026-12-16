@@ -1,8 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Install', 'Remove', 'Start', 'Stop', 'Restart', 'Status')]
-    [string]$Action,
-    [switch]$InteractiveLogon
+    [ValidateSet('Install', 'Reconfigure', 'Remove', 'Start', 'Stop', 'Restart', 'Status')]
+    [string]$Action
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +22,8 @@ function Get-LumaByteTask {
         return Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
     }
     catch {
-        return $null
+        if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) { return $null }
+        throw 'The LumaByte scheduled task could not be inspected.'
     }
 }
 
@@ -32,6 +32,7 @@ function Get-CurrentUserSid {
 }
 
 function ConvertTo-AccountSid([string]$Account) {
+    if ([string]::IsNullOrWhiteSpace($Account)) { return '' }
     if ($Account -match '^S-1-\d+-') { return $Account }
     try {
         return (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier]).Value
@@ -41,21 +42,57 @@ function ConvertTo-AccountSid([string]$Account) {
     }
 }
 
+function Get-TaskLauncherPath($Task) {
+    if (-not $Task -or $Task.Actions.Count -ne 1) { return $null }
+    $action = $Task.Actions[0]
+    if ([string]$action.Execute -ine $nodePath) { return $null }
+    $arguments = [string]$action.Arguments
+    $match = [regex]::Match($arguments, '^"(?<launcher>.+\\scripts\\run-server\.ts)"\s+production$', [StringComparison]::OrdinalIgnoreCase)
+    if (-not $match.Success) { return $null }
+
+    try { $launcher = [System.IO.Path]::GetFullPath($match.Groups['launcher'].Value) }
+    catch { return $null }
+    $scriptsDirectory = Split-Path -Parent $launcher
+    $root = Split-Path -Parent $scriptsDirectory
+    if (-not (Test-Path -LiteralPath (Join-Path $scriptsDirectory 'lumabyte.ps1') -PathType Leaf)) { return $null }
+    $packagePath = Join-Path $root 'package.json'
+    if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) { return $null }
+    try {
+        $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
+        if ($package.name -ne 'lumabyte') { return $null }
+    }
+    catch { return $null }
+    return $launcher
+}
+
 function Test-OwnedTask($Task) {
-    if (-not $Task -or $Task.Description -ne $taskDescription -or $Task.Actions.Count -ne 1) { return $false }
-    $arguments = [string]$Task.Actions[0].Arguments
-    if ($arguments.IndexOf($serverLauncher, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    if (-not $Task -or $Task.Description -ne $taskDescription) { return $false }
+    if (-not (Get-TaskLauncherPath $Task)) { return $false }
     $taskSid = ConvertTo-AccountSid ([string]$Task.Principal.UserId)
     return $taskSid -and $taskSid -eq (Get-CurrentUserSid)
 }
 
-function Test-PortListening {
-    try {
-        return [bool](Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -First 1)
-    }
-    catch {
-        return $false
-    }
+function Test-CurrentTaskAction($Task) {
+    if (-not (Test-OwnedTask $Task)) { return $false }
+    $launcher = Get-TaskLauncherPath $Task
+    return $launcher -and $launcher.Equals($serverLauncher, [StringComparison]::OrdinalIgnoreCase) -and
+        [string]$Task.Actions[0].WorkingDirectory -ieq $projectRoot
+}
+
+function Get-TaskTriggerName($Task) {
+    if (-not $Task -or $Task.Triggers.Count -eq 0) { return 'None' }
+    $classNames = @($Task.Triggers | ForEach-Object { [string]$_.CimClass.CimClassName })
+    if ($classNames -match 'Logon') { return 'AtLogon' }
+    if ($classNames -match 'Boot') { return 'AtStartup' }
+    return 'Other'
+}
+
+function Test-BackgroundTask($Task) {
+    if (-not (Test-CurrentTaskAction $Task)) { return $false }
+    if ([string]$Task.Principal.LogonType -ne 'Password') { return $false }
+    if ((Get-TaskTriggerName $Task) -ne 'AtLogon') { return $false }
+    if ([bool]$Task.Settings.RunOnlyIfLoggedOn) { return $false }
+    return $true
 }
 
 function Get-LumaByteTaskProcessId {
@@ -72,6 +109,10 @@ function Get-LumaByteListenerProcessIds {
         return @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
     }
     catch { return @() }
+}
+
+function Test-PortListening {
+    return (Get-LumaByteListenerProcessIds).Count -gt 0
 }
 
 function Get-LumaByteHealth {
@@ -95,6 +136,15 @@ function Get-LumaByteHealth {
     return $null
 }
 
+function Get-LumaByteState {
+    try {
+        $state = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/state" -Method Get -TimeoutSec 3
+        if ($state.devices -is [array]) { return $state }
+    }
+    catch { }
+    return $null
+}
+
 function Wait-LumaByteHealth([int]$TimeoutSeconds = 60, [datetime]$StartedAfter = [datetime]::MinValue) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $observedTask = $false
@@ -109,37 +159,342 @@ function Wait-LumaByteHealth([int]$TimeoutSeconds = 60, [datetime]$StartedAfter 
                 throw 'The LumaByte task stopped before startup completed.'
             }
         }
+
         $listeners = @(Get-LumaByteListenerProcessIds)
-        if ($taskProcessId -and @($listeners | Where-Object { $_ -ne $taskProcessId }).Count -gt 0) {
+        if ($listeners.Count -gt 0 -and (-not $taskProcessId -or @($listeners | Where-Object { $_ -ne $taskProcessId }).Count -gt 0)) {
             throw "Port $port is already in use by another local service."
         }
-        if ($taskProcessId -and $listeners.Count -gt 0) {
+        if ($taskProcessId -and $listeners -contains $taskProcessId) {
             $health = Get-LumaByteHealth
-            if ($health -and $health.status -eq 'ok') { return $health }
-            if ($health -and $health.status -eq 'degraded') {
-                throw 'LumaByte started, but local storage is degraded.'
-            }
+            if ($health -and $health.status -eq 'ok' -and $health.host -eq '127.0.0.1' -and [int]$health.port -eq $port) { return $health }
+            if ($health -and $health.status -eq 'degraded') { throw 'LumaByte started, but local storage is degraded.' }
         }
         Start-Sleep -Seconds 1
     }
-    throw 'LumaByte health did not become available before the timeout.'
+    throw 'LumaByte health did not become available from the Task Scheduler-owned process before the timeout.'
 }
 
-function Wait-LumaBytePortRelease([int]$TimeoutSeconds = 30) {
+function Wait-LumaByteDeviceReadiness([int]$TimeoutSeconds = 60) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
-        if (-not (Test-PortListening)) { return }
-        Start-Sleep -Milliseconds 500
+        $health = Get-LumaByteHealth
+        $state = Get-LumaByteState
+        if ($health -and $health.status -eq 'ok' -and $health.storage.status -in @('ok', 'recovered') -and
+            $health.devices.online -eq 2 -and $state -and $state.devices.Count -eq 2 -and
+            @($state.devices | Where-Object { $_.availability -eq 'online' -and $null -ne $_.state }).Count -eq 2) {
+            return 2
+        }
+        Start-Sleep -Seconds 1
     }
-    throw "Port $port remains occupied after the scheduled task stopped."
+    throw 'The service is healthy, but both registered devices did not become available through read-only state checks.'
 }
 
-function Get-TaskTriggerName($Task) {
-    if (-not $Task -or $Task.Triggers.Count -eq 0) { return 'None' }
-    $className = [string]$Task.Triggers[0].CimClass.CimClassName
-    if ($className -match 'Boot') { return 'AtStartup' }
-    if ($className -match 'Logon') { return 'AtLogon' }
-    return 'Other'
+function Wait-LumaByteTaskStopped([int]$TimeoutSeconds = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $taskProcessId = Get-LumaByteTaskProcessId
+        $listeners = @(Get-LumaByteListenerProcessIds)
+        if ($listeners.Count -gt 0 -and (-not $taskProcessId -or @($listeners | Where-Object { $_ -ne $taskProcessId }).Count -gt 0)) {
+            throw "Port $port is occupied by a process that is not owned by the LumaByte task; it was left untouched."
+        }
+        if (-not $taskProcessId -and $listeners.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "LumaByte did not stop and release port $port before the timeout."
+}
+
+function Send-LumaByteGracefulStopRequest([int]$ProcessId) {
+    $client = $null
+    $reader = $null
+    try {
+        $client = [System.IO.Pipes.NamedPipeClientStream]::new('.', "LumaByte-$ProcessId", [System.IO.Pipes.PipeDirection]::InOut)
+        $client.Connect(3000)
+        $request = [System.Text.Encoding]::ASCII.GetBytes("STOP`n")
+        $client.Write($request, 0, $request.Length)
+        $client.Flush()
+        $reader = [System.IO.StreamReader]::new($client, [System.Text.Encoding]::ASCII, $false, 1024, $true)
+        $replyTask = $reader.ReadLineAsync()
+        if (-not $replyTask.Wait(5000)) { throw 'The server did not acknowledge the graceful stop request.' }
+        if ($replyTask.Result -ne 'OK') { throw 'The server rejected the graceful stop request.' }
+    }
+    catch {
+        throw 'The local graceful shutdown channel did not respond; the running task was left untouched.'
+    }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        if ($client) { $client.Dispose() }
+    }
+}
+
+function Stop-LumaByteTask {
+    $task = Get-LumaByteTask
+    if (-not $task) { return }
+    if (-not (Test-OwnedTask $task)) { throw 'The scheduled task is not managed by this project; it was left unchanged.' }
+
+    $taskProcessId = Get-LumaByteTaskProcessId
+    $listeners = @(Get-LumaByteListenerProcessIds)
+    if ($listeners.Count -gt 0 -and (-not $taskProcessId -or @($listeners | Where-Object { $_ -ne $taskProcessId }).Count -gt 0)) {
+        throw "Port $port is occupied by a process that is not owned by the LumaByte task; it was left untouched."
+    }
+    if ($taskProcessId -or [string]$task.State -in @('Running', 'Queued')) {
+        if ([string]$task.Principal.LogonType -eq 'Password') {
+            if (-not $taskProcessId) { throw 'Task Scheduler does not report the running LumaByte process; it was left untouched.' }
+            Send-LumaByteGracefulStopRequest $taskProcessId
+        }
+        else {
+            Stop-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        }
+        Wait-LumaByteTaskStopped
+    }
+    elseif ($listeners.Count -gt 0) {
+        throw "Port $port is occupied, but Task Scheduler does not report a running LumaByte task; no process was stopped."
+    }
+}
+
+function Get-LumaByteCredential {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $securePassword = $null
+    try {
+        $securePassword = Read-Host -Prompt "Enter the Windows account password for $user. Input is hidden." -AsSecureString -ErrorAction Stop
+    }
+    catch {
+        if ($securePassword) { $securePassword.Dispose() }
+        throw 'The local Windows password prompt failed or was canceled; no task changes were made.'
+    }
+    if (-not $securePassword) { throw 'The local credential prompt was canceled; no task changes were made.' }
+    if ($securePassword.Length -eq 0) {
+        $securePassword.Dispose()
+        throw 'A nonempty Windows account password is required; no task changes were made.'
+    }
+    return $securePassword
+}
+
+function New-LumaByteTask {
+    $arguments = '"' + $serverLauncher + '" production'
+    $taskAction = New-ScheduledTaskAction -Execute $nodePath -Argument $arguments -WorkingDirectory $projectRoot
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Password -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    return New-ScheduledTask -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Description $taskDescription
+}
+
+function Assert-LumaBytePrerequisites {
+    if (-not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { throw 'The portable Node.js 24 installation is unavailable.' }
+    if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) { throw 'The compiled backend is missing; run npm run build.' }
+    if (-not (Test-Path -LiteralPath $serverLauncher -PathType Leaf)) { throw 'The LumaByte server launcher is missing.' }
+}
+
+function Remove-PartialLumaByteTask {
+    $task = Get-LumaByteTask
+    if (-not $task -or -not (Test-OwnedTask $task)) { return }
+    try {
+        Stop-LumaByteTask
+        Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
+    }
+    catch {
+        try { Disable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null } catch { }
+    }
+}
+
+function Register-LumaByteBackgroundTask([Security.SecureString]$SecurePassword) {
+    $passwordPointer = [IntPtr]::Zero
+    $password = $null
+    $registrationFailed = $false
+    try {
+        $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecurePassword)
+        $password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+        if ([string]::IsNullOrEmpty($password)) { throw 'A nonempty Windows account password is required.' }
+        $definition = New-LumaByteTask
+        Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $definition -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -Password $password -ErrorAction Stop | Out-Null
+    }
+    catch {
+        $registrationFailed = $true
+    }
+    finally {
+        if ($passwordPointer -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+        }
+        $password = $null
+        if ($SecurePassword) { $SecurePassword.Dispose() }
+    }
+
+    if ($registrationFailed) {
+        Remove-PartialLumaByteTask
+        throw 'Task Scheduler could not register the background task. Confirm the current Windows account password locally and rerun the command; no interactive fallback was created.'
+    }
+
+    try {
+        $registered = Get-LumaByteTask
+        if (-not (Test-BackgroundTask $registered)) { throw 'Task Scheduler did not retain the required AtLogon password configuration.' }
+        return 'InstalledBackground'
+    }
+    catch {
+        Remove-PartialLumaByteTask
+        throw 'Task Scheduler could not register the background task. Confirm the current Windows account password locally and rerun the command; no interactive fallback was created.'
+    }
+}
+
+function Restore-LumaByteTaskDefinition([string]$TaskXml, [bool]$WasRunning) {
+    if ([string]::IsNullOrWhiteSpace($TaskXml)) { throw 'The saved LumaByte task definition is unavailable.' }
+    Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Xml $TaskXml -Force -ErrorAction Stop | Out-Null
+
+    $restored = Get-LumaByteTask
+    if (-not (Test-OwnedTask $restored)) { throw 'The original LumaByte task definition could not be verified after recovery.' }
+    if (-not $WasRunning) { return }
+
+    $taskProcessId = Get-LumaByteTaskProcessId
+    $listeners = @(Get-LumaByteListenerProcessIds)
+    if ($listeners.Count -gt 0 -and (-not $taskProcessId -or $listeners.Count -ne 1 -or $listeners[0] -ne $taskProcessId)) {
+        throw "Port $port is occupied by a process that is not owned by the restored LumaByte task; it was left untouched."
+    }
+    if (-not $taskProcessId) {
+        Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+    }
+
+    $null = Wait-LumaByteHealth -TimeoutSeconds 60
+    $null = Wait-LumaByteDeviceReadiness -TimeoutSeconds 60
+    $taskProcessId = Get-LumaByteTaskProcessId
+    $listeners = @(Get-LumaByteListenerProcessIds)
+    if (-not $taskProcessId -or $listeners.Count -ne 1 -or $listeners[0] -ne $taskProcessId) {
+        throw 'The restored LumaByte task does not own the only listener on port 4780.'
+    }
+}
+
+function Register-LumaByteTask {
+    Assert-LumaBytePrerequisites
+    $existing = Get-LumaByteTask
+    if ($existing) {
+        if (-not (Test-OwnedTask $existing)) { throw 'A task named LumaByte exists but is not managed by this project; it was left unchanged.' }
+        if (Test-BackgroundTask $existing) { return 'AlreadyInstalled' }
+        throw 'The existing LumaByte task uses a legacy logon mode. Run -Action Reconfigure to migrate it safely.'
+    }
+
+    $securePassword = Get-LumaByteCredential
+    return Register-LumaByteBackgroundTask $securePassword
+}
+
+function Assert-ExistingServiceReady($Task) {
+    if ([string]$Task.State -eq 'Running') {
+        $null = Wait-LumaByteHealth -TimeoutSeconds 10
+        $null = Wait-LumaByteDeviceReadiness -TimeoutSeconds 10
+        return
+    }
+    if (Test-PortListening) { throw "Port $port is already in use while the LumaByte task is not running; no process was stopped." }
+}
+
+function Invoke-LumaByteReconfigure {
+    Assert-LumaBytePrerequisites
+    $existing = Get-LumaByteTask
+    if ($existing -and -not (Test-OwnedTask $existing)) {
+        throw 'A task named LumaByte exists but is not managed by this project; it was left unchanged.'
+    }
+    if ($existing -and (Test-BackgroundTask $existing)) {
+        $startedAfter = [datetime]::MinValue
+        if ([string]$existing.State -ne 'Running') {
+            if (Test-PortListening) { throw "Port $port is already in use by another local service." }
+            $startedAfter = Get-Date
+            Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        }
+        $null = Wait-LumaByteHealth -TimeoutSeconds 60 -StartedAfter $startedAfter
+        $deviceCount = Wait-LumaByteDeviceReadiness -TimeoutSeconds 60
+        $taskProcessId = Get-LumaByteTaskProcessId
+        $listeners = @(Get-LumaByteListenerProcessIds)
+        if (-not $taskProcessId -or $listeners.Count -ne 1 -or $listeners[0] -ne $taskProcessId) {
+            throw 'The Task Scheduler instance does not own the only listener on port 4780.'
+        }
+        return "AlreadyConfigured; devicesAccessible=$deviceCount"
+    }
+    $legacyTaskXml = $null
+    $legacyWasRunning = $false
+    if ($existing) {
+        Assert-ExistingServiceReady $existing
+        try {
+            $legacyTaskXml = Export-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        }
+        catch {
+            throw 'The existing LumaByte task definition could not be preserved in memory; no task changes were made.'
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$legacyTaskXml)) {
+            throw 'The existing LumaByte task definition could not be preserved in memory; no task changes were made.'
+        }
+        $legacyWasRunning = [string]$existing.State -in @('Running', 'Queued')
+    }
+
+    $securePassword = Get-LumaByteCredential
+    $securePasswordConsumed = $false
+    $legacyDisabled = $false
+    $legacyRemoved = $false
+    $newTaskRegistered = $false
+    try {
+        if ($existing) {
+            Disable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null
+            $legacyDisabled = $true
+            Stop-LumaByteTask
+            Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
+            $legacyRemoved = $true
+        }
+
+        $securePasswordConsumed = $true
+        $null = Register-LumaByteBackgroundTask $securePassword
+        $newTaskRegistered = $true
+        $startedAfter = (Get-Date).AddSeconds(-1)
+        Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        $null = Wait-LumaByteHealth -TimeoutSeconds 60 -StartedAfter $startedAfter
+        $deviceCount = Wait-LumaByteDeviceReadiness -TimeoutSeconds 60
+        $task = Get-LumaByteTask
+        if (-not (Test-BackgroundTask $task)) { throw 'The running task no longer matches the required background configuration.' }
+        $taskProcessId = Get-LumaByteTaskProcessId
+        $listeners = @(Get-LumaByteListenerProcessIds)
+        if (-not $taskProcessId -or $listeners.Count -ne 1 -or $listeners[0] -ne $taskProcessId) {
+            throw 'The Task Scheduler instance does not own the only listener on port 4780.'
+        }
+        return "ReconfiguredBackground; devicesAccessible=$deviceCount"
+    }
+    catch {
+        $cleanupFailed = $false
+        $previousTaskRestored = $false
+        $task = Get-LumaByteTask
+        if ($task -and (Test-OwnedTask $task) -and ($newTaskRegistered -or $legacyRemoved)) {
+            try {
+                if ([string]$task.State -eq 'Running' -or (Get-LumaByteTaskProcessId)) { Stop-LumaByteTask }
+                Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
+            }
+            catch {
+                $cleanupFailed = $true
+                try { Disable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null } catch { }
+            }
+        }
+
+        if ($existing -and ($legacyDisabled -or $legacyRemoved -or $newTaskRegistered)) {
+            try {
+                Restore-LumaByteTaskDefinition $legacyTaskXml $legacyWasRunning
+                $previousTaskRestored = $true
+            }
+            catch {
+                $cleanupFailed = $true
+            }
+        }
+        if ($cleanupFailed) {
+            $state = 'Automatic recovery could not fully restore the previous task. Inspect Status before recovery; no unrelated process was terminated.'
+        }
+        elseif ($previousTaskRestored) {
+            $state = 'The original LumaByte task definition was restored.'
+        }
+        elseif ($newTaskRegistered) {
+            $state = 'The failed new task was removed.'
+        }
+        elseif ($existing) {
+            $state = 'The existing task was left unchanged.'
+        }
+        else {
+            $state = 'No LumaByte task was registered.'
+        }
+        throw "Background reconfiguration failed. $state Application data and DPAPI credentials were not modified. Recovery: rerun scripts/lumabyte.ps1 -Action Reconfigure from this checkout and enter the same Windows account password at the PowerShell console prompt."
+    }
+    finally {
+        if ($securePassword -and -not $securePasswordConsumed) { $securePassword.Dispose() }
+    }
 }
 
 function Get-StatusJson {
@@ -150,83 +505,43 @@ function Get-StatusJson {
         catch { $taskInfo = $null }
     }
     $health = Get-LumaByteHealth
+    $state = Get-LumaByteState
+    $taskProcessId = $null
+    try { $taskProcessId = Get-LumaByteTaskProcessId } catch { }
+    $listeners = @(Get-LumaByteListenerProcessIds)
+    $listenerProcessId = if ($listeners.Count -eq 1) { [int]$listeners[0] } else { $null }
+    $sessionId = $null
+    if ($taskProcessId) {
+        try { $sessionId = (Get-CimInstance Win32_Process -Filter "ProcessId=$taskProcessId" -ErrorAction Stop).SessionId }
+        catch { $sessionId = $null }
+    }
     $healthStatus = if ($health) { [string]$health.status } else { 'unavailable' }
-    $state = if ($task) { [string]$task.State } else { 'NotInstalled' }
+    $stateName = if ($task) { [string]$task.State } else { 'NotInstalled' }
     $lastRunTime = if ($taskInfo) { $taskInfo.LastRunTime } else { $null }
     $lastTaskResult = if ($taskInfo) { $taskInfo.LastTaskResult } else { $null }
+    $deviceCount = if ($state) { $state.devices.Count } else { 0 }
+    $onlineDeviceCount = if ($state) { @($state.devices | Where-Object { $_.availability -eq 'online' -and $null -ne $_.state }).Count } else { 0 }
     $trigger = Get-TaskTriggerName $task
     return [ordered]@{
         taskInstalled = [bool]$task
         taskOwned = [bool](Test-OwnedTask $task)
-        taskState = $state
+        backgroundConfigured = [bool](Test-BackgroundTask $task)
+        taskState = $stateName
         trigger = $trigger
+        logonType = if ($task) { [string]$task.Principal.LogonType } else { 'None' }
+        runWhetherUserIsLoggedOn = [bool](Test-BackgroundTask $task)
         lastRunTime = $lastRunTime
         lastTaskResult = $lastTaskResult
+        taskProcessRunning = [bool]$taskProcessId
+        taskOwnsListener = [bool]($taskProcessId -and $listeners.Count -eq 1 -and $listenerProcessId -eq $taskProcessId)
+        taskProcessSessionId = $sessionId
         port = $port
-        portListening = (Test-PortListening)
+        portListening = ($listeners.Count -gt 0)
         health = $healthStatus
+        registeredDeviceCount = $deviceCount
+        onlineDevicesWithKnownState = $onlineDeviceCount
         logDirectory = $logDirectory
     } | ConvertTo-Json -Compress
-}
-
-function New-LumaByteTask($Trigger, [string]$LogonType) {
-    $arguments = '"' + $serverLauncher + '" production'
-    $taskAction = New-ScheduledTaskAction -Execute $nodePath -Argument $arguments -WorkingDirectory $projectRoot
-    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType $LogonType -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    return New-ScheduledTask -Action $taskAction -Trigger $Trigger -Principal $principal -Settings $settings -Description $taskDescription
-}
-
-function Register-LumaByteTask {
-    if (-not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { throw 'The portable Node.js 24 installation is unavailable.' }
-    if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) { throw 'The compiled backend is missing; run npm run build.' }
-    if (-not (Test-Path -LiteralPath $serverLauncher -PathType Leaf)) { throw 'The LumaByte server launcher is missing.' }
-
-    $existing = Get-LumaByteTask
-    if ($existing -and -not (Test-OwnedTask $existing)) {
-        throw 'A task named LumaByte already exists and is not managed by this project.'
-    }
-    if ($existing) { return 'AlreadyInstalled' }
-
-    $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $credential = $null
-    $plainPassword = $null
-    $startupRegistered = $false
-    try {
-        if (-not $InteractiveLogon) {
-            $credential = Get-Credential -UserName $user -Message 'Enter the Windows account password locally for LumaByte startup before sign-in.' -ErrorAction Stop
-        }
-        if ($credential) {
-            $plainPassword = $credential.GetNetworkCredential().Password
-            $task = New-LumaByteTask (New-ScheduledTaskTrigger -AtStartup) 'Password'
-            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $task -User $user -Password $plainPassword -Force | Out-Null
-            $startupRegistered = $true
-        }
-    }
-    catch {
-        $startupRegistered = $false
-    }
-    finally {
-        $plainPassword = $null
-        if ($credential -and $credential.Password) { $credential.Password.Dispose() }
-    }
-
-    if (-not $startupRegistered) {
-        $task = New-LumaByteTask (New-ScheduledTaskTrigger -AtLogOn -User $user) 'Interactive'
-        Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $task -Force | Out-Null
-        return 'InstalledAtLogon'
-    }
-    return 'InstalledAtStartup'
-}
-
-function Stop-LumaByteTask {
-    $task = Get-LumaByteTask
-    if (-not $task) { return }
-    if (-not (Test-OwnedTask $task)) { throw 'The scheduled task is not managed by this project.' }
-    if ($task.State -eq 'Running') {
-        Stop-ScheduledTask -TaskName $taskName -TaskPath $taskPath
-        Wait-LumaBytePortRelease
-    }
 }
 
 switch ($Action) {
@@ -234,10 +549,14 @@ switch ($Action) {
         $result = Register-LumaByteTask
         Write-Output $result
     }
+    'Reconfigure' {
+        $result = Invoke-LumaByteReconfigure
+        Write-Output $result
+    }
     'Remove' {
         $task = Get-LumaByteTask
         if ($task) {
-            if (-not (Test-OwnedTask $task)) { throw 'The scheduled task is not managed by this project; it was left unchanged.' }
+            if (-not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not managed by this project; it was left unchanged.' }
             Stop-LumaByteTask
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
         }
@@ -246,6 +565,7 @@ switch ($Action) {
     'Start' {
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
+        if (-not (Test-BackgroundTask $task)) { throw 'The task is not configured for background AtLogon password execution; run -Action Reconfigure first.' }
         $startedAfter = [datetime]::MinValue
         if ($task.State -ne 'Running') {
             if (Test-PortListening) { throw "Port $port is already in use by another local service." }
@@ -263,6 +583,7 @@ switch ($Action) {
         Stop-LumaByteTask
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
+        if (-not (Test-BackgroundTask $task)) { throw 'The task is not configured for background AtLogon password execution; run -Action Reconfigure first.' }
         if (Test-PortListening) { throw "Port $port is already in use by another local service." }
         $startedAfter = Get-Date
         Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath

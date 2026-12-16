@@ -1,20 +1,35 @@
 # Phase 7 Stabilization
 
-**Status:** software stabilization and automated validation complete on `phase-7-stabilization`; actual AtLogon sign-out/sign-in validation is awaiting the owner. No Phase 8 is planned.
+**Status:** the background-task migration is implemented on `phase-7-stabilization`. The installed task was observed in its legacy `Interactive` mode and still needs the owner's local password prompt to complete migration. Actual AtLogon sign-out/sign-in validation remains owner-run. No Phase 8 is planned.
 
 This work preserves the approved Light Mode Liquid Glass interface, existing LAN adapters, DPAPI CurrentUser store, per-device command queues, and loopback-only server. No physical lighting writes, resets, or unlink operations were performed during this stabilization.
 
 ## Windows Task Scheduler
 
-The installed `LumaByte` task uses an AtLogon trigger with `InteractiveToken`, the portable Node.js 24 installation, and the production launcher from this existing Phase 7 worktree. Its working directory/build must remain available because the task refers to this checkout. The task configuration retains `IgnoreNew` for multiple instances, no execution time limit, and its existing three one-minute restart attempts; this work did not add restart attempts. The task was not removed or relocated.
+The installed task was inspected before migration. It is named `LumaByte`, belongs to the current Windows SID, uses an AtLogon trigger with `InteractiveToken`, and points to the production launcher in this existing Phase 7 worktree. Task Scheduler's running-instance `EnginePID` matched the Node process and the only port 4780 listener. The loopback health endpoint returned `ok`; a read-only `/api/v1/state` check reported two registered devices online with known state. Those online reads are evidence that the current process could access both devices' DPAPI CurrentUser credentials. This was device/read evidence, not visual confirmation. The current interactive session is `1`, which explains why the legacy task can show a console window.
+
+The updated manager creates an AtLogon trigger with Password logon and Run whether user is logged on or not, under the same Windows account/profile with limited privileges. `Read-Host -AsSecureString` requests the password in the local PowerShell console, and Task Scheduler securely stores it. A temporary BSTR is zeroed immediately after registration. The manager does not use S4U and does not fall back to InteractiveToken. The task continues to run Node directly with the TypeScript production launcher; Task Scheduler's `EnginePID` is checked against the single listener on port 4780. `IgnoreNew`, no execution time limit, its three one-minute restart attempts, battery operation, and the current checkout/build path are retained. Background Stop and Restart send a fixed local named-pipe shutdown request to the Task Scheduler process ID; the server closes Fastify and device clients before the task exits. The legacy Interactive task has no pipe and uses its existing Task Scheduler stop operation during migration.
+
+### Existing installation migration
+
+Run these commands from the existing Phase 7 worktree. The password prompt appears locally; do not send or record the password in chat, a file, an external command line, or a log:
+
+```powershell
+.\scripts\lumabyte.ps1 -Action Reconfigure
+.\scripts\lumabyte.ps1 -Action Status
+```
+
+`Reconfigure` verifies task ownership, current service health, and both devices with read-only API calls before changing the task. It keeps the original task XML in memory, disables and stops the legacy task, replaces it with Password/AtLogon registration, starts it, then verifies the scheduler-owned process, listener ownership, health, storage, and both devices' known online state. A canceled console prompt changes nothing. If registration or post-start checks fail, it restores the original task configuration and prior running state when possible; the script reports recovery instructions if Task Scheduler prevents restoration. Production data and DPAPI credentials remain in place. `Install` handles a missing task and applies the same background-only registration policy.
+
+The migration has not yet been run in this checkout because it requires the owner to enter the Windows account password into the local secure prompt. Until the command succeeds, the installed task remains in its existing Interactive mode, and no claim is made that the terminal is hidden.
 
 The two previously reported unexpected task terminations ended with `LastTaskResult` `0xC000013A`. This is consistent with a control-termination outcome, but it does not identify who initiated termination or why. Task Scheduler Operational logging was disabled. Enabling it with `wevtutil` was denied, and the historical task history needed to attribute those executions was unavailable. No matching historical event evidence was found. The initiating cause therefore remains unknown; it would be unsupported to attribute it to Node.js, Task Scheduler, a user action, or a health check.
 
-Code inspection found the manager's health polling only in the bounded `Start` path; it observes the task process and health but does not terminate a running Node process. The server handles `SIGINT` and `SIGTERM` with graceful shutdown. This is consistent with a termination signal reaching the process, but the old result does not identify its source, and there is no historical evidence that these handlers ran for the two incidents.
+The current manager's health polling only verifies bounded startup/reconfiguration; it does not terminate a running Node process. Windows `SIGTERM` delivery cannot guarantee graceful Node shutdown, so background Stop/Restart now use the local named pipe described above. The existing `SIGINT`/`SIGTERM` handlers remain for other supported launch contexts. The historical task result does not identify its initiator, and no evidence shows which shutdown path ran for the two old incidents.
 
-Current lifecycle checks confirmed that Stop released port 4780, Start brought the task-owned service up, and Restart returned it to healthy service. The task continued running after its initiating shell exited. The manager rejects a listener already occupying port 4780 and verifies the task's Node process owns the listener before accepting health. The foreign-listener safety tests confirm the unrelated process is left untouched. Startup and reconnect remain read-only.
+The previous interactive configuration had passed read-only Stop/Start/Restart checks: Stop released port 4780, Start brought up the task-owned process, and Restart returned it to healthy service. The updated manager retains these actions, rejects a listener already occupying port 4780, and checks the task's Node process against the port owner before accepting health. The foreign-listener safety tests leave unrelated processes untouched. Startup and reconnect remain read-only.
 
-At final read-only verification, one scheduled instance owned the single `node.exe` application process and the port 4780 listener. Its executable and command line matched the portable Node launcher and production mode. The task was Running with `LastTaskResult` `0x41301` (task currently running), its trigger was AtLogon, and its logon type was Interactive. The health endpoint reported `ok`; storage reported `ok`; the API reported two registered, online devices with known state and zero active commands. DeviceRuntime obtains credentials through its DPAPI CurrentUser reader before connecting; both devices reaching online, known state under the current account is evidence that the production task could access the protected credentials. This is a service/device read observation, not visual confirmation of either lamp.
+The new `Status` output also reports whether the task is background-configured, its Password/AtLogon settings, whether the scheduler process owns the listener, the process session ID, loopback health, and registered/online device counts. After migration, verify these fields show Password, AtLogon, background configuration, an owned listener, health `ok`, and two devices online with known state. The Password task must run without an interactive console; process session and local desktop visibility are checked during the owner-run sign-in validation.
 
 Task Scheduler Operational logging could not be enabled from the current account due to access denial. If the owner wants additional evidence for the sign-in validation, they may enable it from Event Viewer if permitted. No password is needed in chat or repository files.
 
@@ -81,13 +96,13 @@ The initial JavaScript decreased by 194.37 kB (about 21.4%), and gzip size decre
 
 ## Final automated regression
 
-The complete existing suite passed after the final code and E2E updates:
+The complete existing suite passed after the background task and management-pipe updates:
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | Passed |
 | `npm run lint` | Passed |
-| `npm test` | Passed: 85 Vitest tests, 70 Node tests, fictional-key DPAPI helper check, and mocked/non-mutating task-manager checks |
+| `npm test` | Passed: 85 Vitest tests, 72 Node tests (71 passed, one platform-inapplicable skip), fictional-key DPAPI helper check, and mocked/non-mutating task-manager checks |
 | `npm run build` | Passed; existing 500 kB chunk advisory remains |
 | `npm run test:e2e` | Passed: 23 Chromium scenarios against simulated API fixtures |
 

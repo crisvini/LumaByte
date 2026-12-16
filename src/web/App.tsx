@@ -7,7 +7,7 @@ import {
   SearchOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
-import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Skeleton, Tag, Typography } from 'antd';
+import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Select, Skeleton, Tag, Typography } from 'antd';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
@@ -51,6 +51,24 @@ interface InitialTargetPickerProps {
 }
 
 function InitialTargetPicker({ idPrefix, devices, groups, selectedIds, onTargetChange }: InitialTargetPickerProps) {
+  const targetOptions = [
+    ...(devices.length > 0 ? [{
+      label: 'Collective',
+      options: [
+        { value: 'all', label: 'All Lights' },
+        ...(selectedIds.length > 0 ? [{ value: 'selection', label: `Temporary selection · ${selectedIds.length}` }] : []),
+      ],
+    }] : []),
+    ...(devices.length > 0 ? [{
+      label: 'Devices',
+      options: devices.map(device => ({ value: `device:${device.id}`, label: device.name })),
+    }] : []),
+    ...(groups.length > 0 ? [{
+      label: 'Groups',
+      options: groups.map(group => ({ value: `group:${group.id}`, label: group.name })),
+    }] : []),
+  ];
+
   const selectTarget = (value: string) => {
     if (value === 'all') {
       onTargetChange({ type: 'all' });
@@ -68,19 +86,16 @@ function InitialTargetPicker({ idPrefix, devices, groups, selectedIds, onTargetC
   return (
     <Card className="control-panel control-target-prompt">
       <label className="control-field-label" htmlFor={`${idPrefix}-target-picker`}>Lighting target</label>
-      <select id={`${idPrefix}-target-picker`} className="control-target-select" value="" onChange={event => selectTarget(event.currentTarget.value)}>
-        <option value="">Choose a target</option>
-        {devices.length > 0 && <optgroup label="Collective">
-          <option value="all">All Lights</option>
-          {selectedIds.length > 0 && <option value="selection">Temporary selection · {selectedIds.length}</option>}
-        </optgroup>}
-        {devices.length > 0 && <optgroup label="Devices">
-          {devices.map(device => <option key={device.id} value={`device:${device.id}`}>{device.name}</option>)}
-        </optgroup>}
-        {groups.length > 0 && <optgroup label="Groups">
-          {groups.map(group => <option key={group.id} value={`group:${group.id}`}>{group.name}</option>)}
-        </optgroup>}
-      </select>
+      <Select
+        id={`${idPrefix}-target-picker`}
+        aria-label="Lighting target"
+        className="target-select control-target-select"
+        classNames={{ popup: { root: 'control-target-popup' } }}
+        placeholder="Choose a target"
+        virtual={false}
+        options={targetOptions}
+        onChange={value => selectTarget(String(value))}
+      />
       <p className="control-target-prompt-copy">Choose a target to load its current state and lighting controls. Target selection never changes lighting.</p>
     </Card>
   );

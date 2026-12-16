@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is implemented on the existing `phase-7-stabilization` branch and is awaiting the owner's actual Windows sign-out/sign-in validation before final approval. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for confirmed results and remaining limits.
+Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is implemented on the existing `phase-7-stabilization` branch. The installed task still needs the owner's local password prompt to migrate from InteractiveToken to background Password logon; the actual Windows sign-out/sign-in validation is also owner-run. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the exact migration procedure, confirmed results, and remaining limits.
 
 ## Requirements
 
@@ -20,7 +20,7 @@ npm --version
 npm ci
 ```
 
-Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Development uses Vite at `http://127.0.0.1:5173` and the API at `http://127.0.0.1:4781`; production serves the built UI and API at `http://localhost:4780`. Both backend modes bind only to `127.0.0.1` and use separate data directories under `%LOCALAPPDATA%\LumaByte`.
+Copy `.env.example` to `.env.development` for local work. Copy `.env.production.example` to `.env.production` for a production run. Both destination files are ignored by Git. Development uses Vite at `http://127.0.0.1:5173` and the API at `http://127.0.0.1:4781`; production serves the built UI and API at `http://127.0.0.1:4780`. Both backend modes bind only to `127.0.0.1` and use separate data directories under `%LOCALAPPDATA%\LumaByte`.
 
 ## Commands
 
@@ -39,7 +39,7 @@ powershell.exe -NoProfile -File scripts/lumabyte.ps1 -Action Status
 
 `npm test` runs Vitest, the Node.js PoC and backend suites, the fictional-key PowerShell credential-store test, and non-mutating Windows task-manager checks. `npm run test:e2e` runs the Playwright frontend smoke tests. Run commands with the portable Node installation shown above.
 
-Build and start production with `npm run build` and `npm start`, then open `http://localhost:4780`. Fastify serves the Vite build and API from one process. `npm run dev` keeps Vite separate and rebuilds/restarts the backend when server TypeScript changes.
+Build and start production with `npm run build` and `npm start`, then open `http://127.0.0.1:4780`. Fastify serves the Vite build and API from one process. `npm run dev` keeps Vite separate and rebuilds/restarts the backend when server TypeScript changes.
 
 ## Local API
 
@@ -61,7 +61,7 @@ See [Phase 5 collective control](docs/phase-5-collective-control.md), [Phase 4 i
 
 The built application provides a Light Mode Liquid Glass workspace with device and group browsing, temporary multi-device selections, contextual lighting controls, editable HEX and RGB colors, SVG bulb visuals, discovery and registration, and device/group/preset/favorite management. State comes from the existing `/api/v1` API; the interface does not create a second device-control path. HTTP 202 is shown as Requested until the device state or event confirms the command.
 
-Production UI and API share the loopback server at `http://localhost:4780`. To start the built application from PowerShell without changing the global PATH:
+Production UI and API share the loopback server at `http://127.0.0.1:4780`. To start the built application from PowerShell without changing the global PATH:
 
 ```powershell
 $nodeHome = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
@@ -75,9 +75,18 @@ Phase 7 reduced the initial JavaScript bundle and completed the WCAG 2.2 AA auto
 
 ## Windows startup task
 
-Run `scripts/lumabyte.ps1 -Action Install` to prefer an AtStartup task under the current Windows account using a local credential prompt. Use `scripts/lumabyte.ps1 -Action Install -InteractiveLogon` to install an AtLogon task with the current user's interactive token and no password prompt. AtLogon starts the service after the user signs in, independently of the browser. The password is never passed through chat, script arguments, or repository files. The task references the checkout from which it was installed; keep that checkout and its production build available.
+The `LumaByte` task runs at the current user's `AtLogon` trigger with Task Scheduler's `Password` logon type and limited privileges. It runs whether the user is logged on or not, so Node has no interactive desktop or visible console window. Task Scheduler stores the Windows account password. `Install` and `Reconfigure` request it in the local PowerShell console with hidden `Read-Host -AsSecureString` input; the password is never saved in a file or passed on an external command line. The same Windows account and user profile preserve DPAPI CurrentUser access. The task references the checkout from which it was installed; keep that checkout and its production build available.
 
-The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Remove preserves application data. Closing the browser does not stop the backend.
+To migrate the existing InteractiveToken task from this Phase 7 worktree, open PowerShell in the worktree and run:
+
+```powershell
+.\scripts\lumabyte.ps1 -Action Reconfigure
+.\scripts\lumabyte.ps1 -Action Status
+```
+
+`Reconfigure` checks the task owner, current health, and both registered devices through read-only API calls. It then disables and stops the existing task, registers the Password/AtLogon task, starts it, and checks Task Scheduler's process ID against the only port 4780 listener. It also checks loopback health and both devices' known online states. If registration or verification fails, it restores the previous task definition and running state from an in-memory XML backup; application data and DPAPI credentials are not modified. If Scheduler prevents restoration, the script reports that and provides recovery instructions. The command never falls back to an interactive task.
+
+The other actions are `Remove`, `Start`, `Stop`, `Restart`, and `Status`. Start and Restart require the background configuration. Background Stop and Restart ask the running server to close through its local process-management pipe, then wait for Task Scheduler and port 4780 to stop. Migration stops the legacy Interactive task through Task Scheduler. Remove preserves application data. Closing the browser does not stop the backend. `Status` reports the logon type, whether the task is in background mode, Task Scheduler process ownership, process session, port ownership, health, and read-only device counts.
 
 The PoC CLI and credential helpers retain their existing local configuration and DPAPI CurrentUser store. Production imports its registered device identities from the existing local PoC file without copying credential material. The backend reads and controls lamps over the authorized LAN using the DeviceRuntime connection. Startup/reconnect only read state and never replay commands. Do not place full device IDs or Local Keys in repository files, shell arguments, environment variables, logs, documentation, or build output.
 

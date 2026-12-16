@@ -158,7 +158,8 @@ test.describe('control scrollbars', () => {
     await page.getByRole('button', { name: 'Controls', exact: true }).click();
     const drawer = page.locator('.glass-drawer-section');
     await expect(drawer).toBeVisible();
-    await drawer.locator('.control-target-select').selectOption('device:simulated-device-studio');
+    await drawer.getByRole('combobox', { name: 'Lighting target' }).click();
+    await page.getByRole('option', { name: 'Studio lamp' }).click();
     await expect(drawer.getByRole('region', { name: 'Power controls' })).toBeVisible();
     const wrapper = page.locator('.ant-drawer-content-wrapper');
     await expect.poll(() => wrapper.evaluate(element => getComputedStyle(element).transform)).toBe('none');
@@ -172,7 +173,8 @@ test.describe('control scrollbars', () => {
     await page.goto('/');
 
     const frame = page.getByRole('complementary', { name: 'Lighting controls' });
-    await frame.locator('.control-target-select').selectOption('device:simulated-device-studio');
+    await frame.getByRole('combobox', { name: 'Lighting target' }).click();
+    await page.getByRole('option', { name: 'Studio lamp' }).click();
     await expect(frame.getByRole('region', { name: 'Power controls' })).toBeVisible();
     await expectInsetControlScroll(frame);
     await frame.screenshot({ path: testInfo.outputPath('desktop-control-scrollbar-bottom.png') });

@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildServer } from './app.js';
 import { DpapiCredentialReader } from './credential-reader.js';
 import { DeviceRuntime } from './device-runtime.js';
+import { closeManagementPipe, startManagementPipe } from './management-pipe.js';
 import { createRotatingLogger, type LocalLogger } from './local-logger.js';
 import { importPocRegistration } from './poc-import.js';
 import { loadServerConfiguration } from './runtime-config.js';
@@ -15,7 +16,9 @@ async function main(): Promise<void> {
   let store: StateStore | undefined;
   let devices: DeviceRuntime | undefined;
   let server: FastifyInstance | undefined;
+  let managementPipe: Awaited<ReturnType<typeof startManagementPipe>>;
   let logger: LocalLogger | undefined;
+  let shutdownStarted = false;
   let configuredPort = 4780;
   let mode: 'development' | 'production' = 'production';
 
@@ -78,14 +81,29 @@ async function main(): Promise<void> {
       },
     });
     await server.listen({ host: configuration.host, port: configuration.port });
-    await logger?.record({ code: 'server_started', mode });
-
     const shutdown = (): void => {
-      void server?.close().catch(() => {
-        process.stderr.write('LumaByte could not close all local resources cleanly.\n');
-        process.exitCode = 1;
-      });
+      if (shutdownStarted) return;
+      shutdownStarted = true;
+      void (async () => {
+        try {
+          await server?.close();
+        } catch {
+          process.stderr.write('LumaByte could not close all local resources cleanly.\n');
+          process.exitCode = 1;
+        } finally {
+          try {
+            await closeManagementPipe(managementPipe);
+          } catch {
+            process.stderr.write('LumaByte could not close its local management channel cleanly.\n');
+            process.exitCode = 1;
+          }
+        }
+      })();
     };
+    if (configuration.mode === 'production' && process.platform === 'win32') {
+      managementPipe = await startManagementPipe(shutdown);
+    }
+    await logger?.record({ code: 'server_started', mode });
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
   } catch (error) {
@@ -104,6 +122,7 @@ async function main(): Promise<void> {
           : 'LumaByte could not start with the configured local settings.';
     process.stderr.write(`${message}\n`);
     process.exitCode = 1;
+    await closeManagementPipe(managementPipe).catch(() => undefined);
   }
 }
 
