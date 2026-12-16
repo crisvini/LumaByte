@@ -8,17 +8,19 @@ import {
   TeamOutlined,
 } from '@ant-design/icons';
 import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Drawer, Empty, Skeleton, Tag, Typography } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CommandResult, CommandTarget, Device, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
 import { resolveTargetDevices } from './lighting.js';
 import { ControlPanel } from './components/ControlPanel.js';
-import { DiscoveryDrawer } from './components/DiscoveryDrawer.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
-import { ManagementDialogs, type ManagementTab } from './components/ManagementDialogs.js';
+import type { ManagementTab } from './components/ManagementDialogs.js';
 import { themeConfig } from './theme.js';
 import { useLumabyte } from './use-lumabyte.js';
+
+const ManagementDialogs = lazy(() => import('./components/ManagementDialogs.js').then(module => ({ default: module.ManagementDialogs })));
+const DiscoveryDrawer = lazy(() => import('./components/DiscoveryDrawer.js').then(module => ({ default: module.DiscoveryDrawer })));
 
 type Section = 'all' | 'devices' | 'groups' | 'favorites';
 
@@ -74,7 +76,9 @@ export function App({ api }: AppProps) {
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
+  const [discoveryLoaded, setDiscoveryLoaded] = useState(false);
   const [managementOpen, setManagementOpen] = useState(false);
+  const [managementLoaded, setManagementLoaded] = useState(false);
   const [managementTab, setManagementTab] = useState<ManagementTab>('devices');
   const [discoveryCandidates, setDiscoveryCandidates] = useState<readonly DiscoveryCandidate[]>([]);
   const [previewTargets, setPreviewTargets] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
@@ -216,7 +220,13 @@ export function App({ api }: AppProps) {
 
   const openManagement = (tab: ManagementTab) => {
     setManagementTab(tab);
+    setManagementLoaded(true);
     setManagementOpen(true);
+  };
+
+  const openDiscovery = () => {
+    setDiscoveryLoaded(true);
+    setDiscoveryOpen(true);
   };
 
   const controlPanelProps = {
@@ -274,7 +284,7 @@ export function App({ api }: AppProps) {
                   Controls
                 </Button>
                 <Button className="manage-button" onClick={() => openManagement('devices')}>Manage</Button>
-                <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={() => setDiscoveryOpen(true)} aria-label="Discover devices">
+                <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
                   Discover devices
                 </Button>
               </div>
@@ -361,7 +371,7 @@ export function App({ api }: AppProps) {
                   <div className="empty-bulb" aria-hidden="true"><BulbOutlined /></div>
                   <Title level={3}>No lights are registered yet</Title>
                   <Text className="secondary-copy">Discover devices on your local network to begin.</Text>
-                  <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={() => setDiscoveryOpen(true)} aria-label="Discover devices">
+                  <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
                     Discover devices
                   </Button>
                 </Card>
@@ -386,7 +396,7 @@ export function App({ api }: AppProps) {
           <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section', body: 'control-scroll' }}>
             {controlsOpen && <ControlPanel {...controlPanelProps} />}
           </Drawer>
-          <DiscoveryDrawer
+          {discoveryLoaded && <Suspense fallback={<span role="status">Loading discovery…</span>}><DiscoveryDrawer
             open={discoveryOpen}
             onClose={() => setDiscoveryOpen(false)}
             candidates={discoveryCandidates}
@@ -394,8 +404,8 @@ export function App({ api }: AppProps) {
             error={discoveryError}
             onDiscover={scanForDevices}
             onRegister={registerCandidate}
-          />
-          <ManagementDialogs
+          /></Suspense>}
+          {managementLoaded && <Suspense fallback={<span role="status">Loading management…</span>}><ManagementDialogs
             open={managementOpen}
             onClose={() => setManagementOpen(false)}
             initialTab={managementTab}
@@ -421,7 +431,7 @@ export function App({ api }: AppProps) {
             onSavePreset={savePreset}
             onDeletePreset={async presetId => { await mutate(client => client.deletePreset(presetId)); }}
             onToggleFavorite={toggleDeviceFavorite}
-          />
+          /></Suspense>}
         </div>
       </AntApp>
     </ConfigProvider>
