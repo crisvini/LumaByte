@@ -8,11 +8,13 @@ function visual(state: LightingState | null, availability: DeviceAvailability) {
 }
 
 test('uses confirmed RGB color and intensity for an online powered bulb', () => {
-  visual({ power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 500 }, 'online');
+  const { container } = visual({ power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 500 }, 'online');
 
   const bulb = screen.getByRole('img', { name: 'Confirmed light visual' });
   expect(bulb).toHaveAttribute('data-lighting', 'confirmed');
   expect(bulb).toHaveStyle({ '--bulb-color': 'rgb(255 0 0)', '--bulb-intensity': '0.5' });
+  expect(container.querySelector('.bulb-glass-reflection')).toBeInTheDocument();
+  expect(container.querySelector('.bulb-metal-highlight')).toBeInTheDocument();
 });
 
 test.each([
@@ -24,5 +26,5 @@ test.each([
 
   const bulb = screen.getByRole('img', { name: 'Neutral light visual' });
   expect(bulb).toHaveAttribute('data-lighting', 'neutral');
-  expect(bulb).toHaveStyle({ '--bulb-color': '#303238', '--bulb-intensity': '0' });
+  expect(bulb).toHaveStyle({ '--bulb-color': '#C4D3E4', '--bulb-intensity': '0' });
 });

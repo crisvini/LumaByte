@@ -511,7 +511,7 @@ export function ControlPanel({
         </div>
         <Slider
           id="brightness-slider"
-          aria-label="Brightness slider"
+          ariaLabelForHandle="Brightness slider"
           min={1}
           max={100}
           value={brightnessDraft ?? 50}
@@ -546,7 +546,7 @@ export function ControlPanel({
         <div className="temperature-scale" aria-hidden="true"><span>Warm</span><span>Neutral</span><span>Cool</span></div>
         <Slider
           id="temperature-slider"
-          aria-label="Relative temperature slider"
+          ariaLabelForHandle="Relative temperature slider"
           min={0}
           max={1000}
           value={temperatureDraft ?? 500}

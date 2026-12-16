@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { Device, Group, LightingState } from '../../src/shared/contracts.js';
-import { formatHexColor, parseHexColor, resolveTargetDevices, toBrightnessPercent } from '../../src/web/lighting.js';
+import { confirmedLampColor, formatHexColor, parseHexColor, resolveTargetDevices, toBrightnessPercent } from '../../src/web/lighting.js';
 
 test('parses and formats six-digit HEX without changing RGB channel values', () => {
   expect(parseHexColor('#12aB34')).toEqual({ red: 18, green: 171, blue: 52 });
@@ -14,6 +14,20 @@ test('maps normalized white and color brightness to the control percentage', () 
   const color: LightingState = { power: true, mode: 'colour', color: { red: 255, green: 0, blue: 20 }, brightness: 0 };
   expect(toBrightnessPercent(white)).toBe(100);
   expect(toBrightnessPercent(color)).toBe(0);
+});
+
+test('derives ambient color only from confirmed online lighting state', () => {
+  expect(confirmedLampColor({ power: true, mode: 'colour', color: { red: 91, green: 157, blue: 225 }, brightness: 680 }, 'online'))
+    .toBe('rgb(91 157 225)');
+  expect(confirmedLampColor({ power: true, mode: 'white', brightness: 430, temperature: 0 }, 'online'))
+    .toBe('rgb(255 190 120)');
+  expect(confirmedLampColor({ power: true, mode: 'white', brightness: 430, temperature: 1000 }, 'online'))
+    .toBe('rgb(207 225 255)');
+  expect(confirmedLampColor({ power: false, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 1000 }, 'online'))
+    .toBeNull();
+  expect(confirmedLampColor({ power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 1000 }, 'offline'))
+    .toBeNull();
+  expect(confirmedLampColor(null, 'unknown')).toBeNull();
 });
 
 const device = (id: string, name: string): Device => ({

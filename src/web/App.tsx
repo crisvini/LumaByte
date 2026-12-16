@@ -237,10 +237,7 @@ export function App({ api }: AppProps) {
       <AntApp>
         <div className="app-shell">
           <aside className="app-sidebar" aria-label="LumaByte navigation panel">
-            <div className="brand-lockup">
-              <span className="brand-mark" aria-hidden="true"><BulbOutlined /></span>
-              <span className="brand-name">LumaByte</span>
-            </div>
+            <img className="brand-logo" src="/assets/logo.png?v=fa80fa62" alt="LumaByte" width="132" height="132" />
             <p className="brand-slogan">Your lights. Your rules.</p>
 
             <nav className="primary-navigation" aria-label="Primary navigation">
@@ -384,7 +381,7 @@ export function App({ api }: AppProps) {
             <ControlPanel {...controlPanelProps} />
           </aside>
 
-          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380}>
+          <Drawer title="Lighting controls" open={controlsOpen} onClose={() => setControlsOpen(false)} placement="right" size={380} classNames={{ section: 'glass-drawer-section' }}>
             {controlsOpen && <ControlPanel {...controlPanelProps} />}
           </Drawer>
           <DiscoveryDrawer

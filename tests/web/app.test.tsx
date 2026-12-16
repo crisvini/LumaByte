@@ -47,7 +47,7 @@ function api(snapshot: StateResponse): LumabyteApi {
 test('renders the Reactive Obsidian Aero shell and a confirmed device state', async () => {
   render(<App api={api(state([device], [], [deviceId]))} />);
 
-  expect(screen.getByText('LumaByte')).toBeVisible();
+  expect(screen.getByRole('img', { name: 'LumaByte' })).toBeVisible();
   expect(screen.getByRole('heading', { level: 1, name: 'All Lights' })).toBeVisible();
   expect(screen.getByText('Your lights. Your rules.')).toBeVisible();
   expect(await screen.findByText('Server online')).toBeVisible();

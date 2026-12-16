@@ -1,6 +1,8 @@
 import { ControlOutlined, HeartFilled, HeartOutlined } from '@ant-design/icons';
 import { Button, Card, Checkbox, Tag } from 'antd';
+import type { CSSProperties } from 'react';
 import type { Device } from '../../shared/contracts.js';
+import { confirmedLampColor } from '../lighting.js';
 import { BulbVisual } from './BulbVisual.js';
 
 export interface DeviceCardProps {
@@ -32,6 +34,9 @@ export function DeviceCard({ device, favorite, favoriteDisabled = false, pending
   const state = device.state;
   const mode = state ? (state.mode === 'colour' ? 'Color' : 'White') : 'Unknown mode';
   const brightness = brightnessPercent(device);
+  const cardStyle = {
+    '--lamp-ambient': confirmedLampColor(state, device.availability) ?? 'transparent',
+  } as CSSProperties;
   const rgbText = state?.mode === 'colour'
     ? `RGB ${state.color.red}, ${state.color.green}, ${state.color.blue}`
     : state?.mode === 'white'
@@ -39,7 +44,11 @@ export function DeviceCard({ device, favorite, favoriteDisabled = false, pending
       : 'Color and brightness unknown';
 
   return (
-    <article className={`device-card-shell${selected ? ' is-selected' : ''}`} aria-label={device.name}>
+    <article
+      className={`device-card-shell${selected ? ' is-selected' : ''}${device.availability === 'offline' ? ' is-offline' : ''}${pending ? ' is-pending' : ''}${preview ? ' is-preview' : ''}`}
+      aria-label={device.name}
+      style={cardStyle}
+    >
       <Card className="device-card">
         <div className="device-card-topline">
           <div className="device-card-heading">

@@ -15,7 +15,7 @@ test('renders the simulated local lighting workspace and selects targets without
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
-  await expect(page).toHaveTitle('LumaByte');
+  await expect(page).toHaveTitle('LumaByte · Local Lighting Control');
   await expect(page.getByRole('heading', { level: 1, name: 'All Lights' })).toBeVisible();
   await expect(page.getByText('Your lights. Your rules.')).toBeVisible();
   await expect(page.getByText('Server online')).toBeVisible();

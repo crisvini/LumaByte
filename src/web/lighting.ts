@@ -1,4 +1,4 @@
-import type { CommandTarget, Device, Group, LightingState, RgbColor } from '../shared/contracts.js';
+import type { CommandTarget, Device, DeviceAvailability, Group, LightingState, RgbColor } from '../shared/contracts.js';
 
 export function parseHexColor(value: string): RgbColor | undefined {
   const normalized = value.trim().replace(/^#/, '');
@@ -17,6 +17,17 @@ export function formatHexColor(color: RgbColor): string {
 
 export function toBrightnessPercent(state: LightingState): number {
   return Math.min(100, Math.max(0, Math.round(state.brightness / 10)));
+}
+
+export function confirmedLampColor(state: LightingState | null, availability: DeviceAvailability): string | null {
+  if (availability !== 'online' || state?.power !== true) return null;
+  if (state.mode === 'colour') return `rgb(${state.color.red} ${state.color.green} ${state.color.blue})`;
+
+  const ratio = Math.min(1000, Math.max(0, state.temperature)) / 1000;
+  const warm = [255, 190, 120];
+  const cool = [207, 225, 255];
+  const channels = warm.map((channel, index) => Math.round(channel + ((cool[index] ?? channel) - channel) * ratio));
+  return `rgb(${channels.join(' ')})`;
 }
 
 export function resolveTargetDevices(

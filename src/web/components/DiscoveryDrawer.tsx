@@ -54,7 +54,7 @@ export function DiscoveryDrawer({ open, onClose, candidates, loading, error, onD
 
   return (
     <>
-      <Drawer title="Discover devices" open={open} onClose={onClose} placement="right" size={420}>
+      <Drawer title="Discover devices" open={open} onClose={onClose} placement="right" size={420} classNames={{ section: 'glass-drawer-section' }}>
         <div className="discovery-drawer-content">
           <div className="discovery-intro">
             <span className="discovery-icon" aria-hidden="true"><SearchOutlined /></span>
@@ -101,6 +101,7 @@ export function DiscoveryDrawer({ open, onClose, candidates, loading, error, onD
         onCancel={() => setRegistrationCandidate(null)}
         footer={null}
         destroyOnHidden
+        classNames={{ container: 'glass-modal-container' }}
       >
         <Form key={registrationCandidate?.id ?? 'candidate-registration'} layout="vertical" initialValues={{ name: registrationCandidate?.name ?? '' }} onFinish={values => void register(values)}>
           <p className="dialog-description">Confirm the device name. Existing local pairing information is reused.</p>

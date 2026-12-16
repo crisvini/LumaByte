@@ -1,4 +1,4 @@
-# Phase 6 — Reactive Obsidian Aero Interface
+# Phase 6 — LumaByte Lighting Workspace
 
 Phase 6 replaces the temporary “Foundation ready” page with the production lighting workspace. The implementation is on `phase-6-reactive-obsidian-aero`, published for review and left unmerged. It uses the existing `/api/v1` API and Phase 5 target/result contracts; backend device drivers and command queues were not reimplemented.
 
@@ -23,11 +23,11 @@ Validated with the portable Node.js 24.24.0/npm 11.21.3 installation:
 
 | Check | Result |
 | --- | --- |
-| `npm run typecheck` | Passed as part of `npm run build` |
+| `npm run typecheck` | Passed |
 | `npm run lint` | Passed |
-| `npm test` | Passed: 74 Vitest tests, 70 backend/PoC Node tests, PowerShell credential-store tests with fictional material, and non-mutating management checks |
-| `npm run build` | Passed; Vite emitted a 999.96 kB JavaScript chunk (316.60 kB gzip) advisory, with bundle optimization left to Phase 7 |
-| `npm run test:e2e` | Passed: 7 Chromium scenarios against explicitly simulated API fixtures |
+| `npm test` | Passed: 82 Vitest tests, 70 backend/PoC Node tests, PowerShell credential-store tests with fictional material, and non-mutating management checks |
+| `npm run build` | Passed; Vite emitted a 1001.92 kB JavaScript chunk (317.15 kB gzip) advisory, with bundle optimization left to Phase 7 |
+| `npm run test:e2e` | Passed: 13 Chromium scenarios against explicitly simulated API fixtures, including Liquid Glass states, discovery scan material, and screenshot capture |
 
 Playwright exercised 1440×900, 1024×768, 390×844, and a 512×384 CSS viewport representing a 200% zoomed 1024×768 window. It covered selection without commands, explicit temporary-selection commands without group creation, collective HTTP 202 feedback, device/group/favorite/preset management, discovery registration/privacy, partial failure with an offline simulated member, and horizontal overflow checks. All simulator IDs and records are visibly marked `SIMULATED`; these results are not physical evidence.
 
@@ -40,6 +40,22 @@ The screenshots are from the simulated fixture, not the physical lamps:
 - [Mobile, 390×844](screenshots/phase-6/simulated-mobile-390x844.png)
 
 Each screenshot was inspected. The navigation, device cards, and primary actions remain visible at all three sizes, and the browser reported no horizontal overflow. At 1024 px and below, contextual controls move to a Drawer; the desktop control column has its own vertical scrolling area.
+
+### Liquid Glass visual refinement
+
+The refined visual direction uses light mode as the only appearance: a pearl-blue canvas with restrained cyan, lavender, and warm ambient light, graphite text, 24 px backdrop blur, and layered crystal reflections. Primary, elevated, and interactive materials use centralized white-glass tokens at 0.42, 0.58, and 0.38 opacity, with spectral refraction and internal edge highlights. The supplied LumaByte logo appears directly on the sidebar with its original transparent edges and as the browser favicon. The browser tab title is `LumaByte · Local Lighting Control`; the page description identifies the app as a private local lighting controller. The discovery icon and pending scan card also use the light interactive/elevated glass materials. Device-card halos use only confirmed online, powered-on color. The existing ColorPicker, editable HEX/RGB inputs, brightness and relative-temperature sliders, and command behavior remain in place.
+
+These comparisons use the simulated API fixture. The refined desktop image shows the Studio lamp selected so the editable color controls are visible; the mobile and tablet images show the main workspace. Separate E2E assertions open the responsive controls Drawer at both 1024 px and 390 px, check the glass material and input access, verify the sidebar scrollbar stays within the viewport, and check no horizontal overflow. The earlier dark and first light Liquid Glass captures remain available to show the previous iterations.
+
+| Viewport | Before | Previous dark glass | First light glass | Refined light glass |
+| --- | --- | --- | --- |
+| Desktop, 1440x900 | [Before](screenshots/liquid-glass/before-desktop-1440x900.png) | [Dark](screenshots/liquid-glass/after-desktop-1440x900.png) | [Light](screenshots/liquid-glass/light-desktop-1440x900.png) | [Refined](screenshots/liquid-glass/refined-desktop-1440x900.png) |
+| Tablet, 1024x768 | [Before](screenshots/liquid-glass/before-tablet-1024x768.png) | [Dark](screenshots/liquid-glass/after-tablet-1024x768.png) | [Light](screenshots/liquid-glass/light-tablet-1024x768.png) | [Refined](screenshots/liquid-glass/refined-tablet-1024x768.png) |
+| Mobile, 390x844 | [Before](screenshots/liquid-glass/before-mobile-390x844.png) | [Dark](screenshots/liquid-glass/after-mobile-390x844.png) | [Light](screenshots/liquid-glass/light-mobile-390x844.png) | [Refined](screenshots/liquid-glass/refined-mobile-390x844.png) |
+
+Playwright sets the requested viewport sizes before each capture. The mobile images use full-page capture to show content below the first 844 px viewport; the refined mobile PNG is 390×1322 pixels tall.
+
+The discovery Drawer scan-in-progress surface has a separate exact-viewport capture with a held simulated API response: [Discovery at 390×844](screenshots/liquid-glass/refined-discovery-mobile-390x844.png).
 
 ## Authorized production UI session
 
