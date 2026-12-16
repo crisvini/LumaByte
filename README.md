@@ -137,7 +137,11 @@ Run task actions from the checkout that should own the installation:
 | `Start` / `Stop` / `Restart` | Manage the owned task. Background stop requests a graceful local shutdown and verifies that the task-owned listener exits. |
 | `Remove` | Stop and remove the owned task. Application data and DPAPI credentials are retained. |
 
-`Reconfigure` preserves the current task definition in memory for recovery, requests the account password locally, and checks the new task's process ownership, port `4780`, health, and both devices' known online state. If verification fails, it attempts to restore the previous task definition and running state. Application data and DPAPI credentials are not migrated or rewritten.
+`Reconfigure` preserves the current task definition in memory for recovery and requests the account password locally. For migration from another checkout, it checks that no lighting command is requested or pending, both before task changes and immediately before stopping. It uses Task Scheduler to stop the owned old task because that server still has its original pipe permissions; this does not guarantee application-level graceful shutdown. Future stops of the replacement use the restricted management pipe. Keep lighting controls idle throughout migration because the read-only command checks do not lock out new requests.
+
+The replacement is accepted only after verifying this checkout's launcher and working directory, Password/AtLogon configuration, Session 0, ownership of port `4780`, health, and both devices' known online state. If verification fails, the manager attempts to restore the previous task definition and running state. Recovery of a Password task reuses the account credential held from the same local secure prompt, because exported task XML does not contain the password. Temporary password BSTR memory is zeroed after each registration, and the secure input is disposed after migration or recovery. Application data, backups, and DPAPI credentials are retained.
+
+The production task has been migrated to the permanent `main` checkout. The owner's completed migration and subsequent read-only checks confirmed Password/AtLogon background execution in Session 0, ownership of the healthy port `4780` listener, and two devices online with known state. Automated migration and rollback checks use mocked Task Scheduler operations and a temporary synthetic checkout; they do not depend on retained phase worktrees or change the installed task.
 
 To inspect the installation without changing it:
 

@@ -263,12 +263,14 @@ function Register-ScheduledTask {
     param([string]$TaskName, [string]$TaskPath, $InputObject, [string]$Xml, [switch]$Force, [string]$User, [string]$Password, [string]$ErrorAction)
     if ($Xml) {
         $global:managementTestRestoreCalls++
+        $global:managementTestRestoredXml = $Xml
         $global:managementTestRestoreUser = $User
         $global:managementTestRestorePassword = $Password
         $global:managementTestMockTask = $global:managementTestRestoreTask
         return
     }
     $global:managementTestRegistrationCalls++
+    $global:managementTestRegistrationPassword = $Password
     if ($global:managementTestRegistrationShouldFail) { throw 'Synthetic Task Scheduler registration failure' }
     $global:managementTestMockTask = $InputObject
 }
@@ -378,7 +380,7 @@ Assert-Management ($global:managementTestRestoreCalls -eq 1) 'Password task reco
 Assert-Management ($global:managementTestRestoreUser -eq [Security.Principal.WindowsIdentity]::GetCurrent().Name) 'Password task recovery must use the current task owner account.'
 Assert-Management ($global:managementTestRestorePassword -eq $expectedFixturePassword) 'Password task recovery must supply the locally held credential to Task Scheduler.'
 
-# Exercise the migration rollback orchestration with Task Scheduler commands mocked.
+# Exercise checkout migration with every Task Scheduler mutation mocked.
 $projectRoot = $root
 $serverLauncher = Join-Path $root 'scripts\run-server.ts'
 $entryPoint = Join-Path $root 'dist\src\server\index.js'
@@ -386,80 +388,184 @@ $nodePath = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64\no
 $taskName = 'LumaByte'
 $taskPath = '\'
 $taskDescription = 'LumaByte local backend managed by scripts/lumabyte.ps1'
-$rollbackFunctionNames = @(
-    'Assert-LumaBytePrerequisites', 'Assert-ExistingServiceReady', 'Wait-LumaByteTaskStopped',
-    'Send-LumaByteGracefulStopRequest', 'Stop-LumaByteTask', 'Get-LumaByteExceptionDiagnostic',
-    'Invoke-LumaByteReconfigure', 'Get-LumaByteTask', 'Get-CurrentUserSid', 'ConvertTo-AccountSid',
-    'Get-TaskLauncherPath', 'Test-OwnedTask', 'Test-CurrentTaskAction', 'Get-TaskTriggerName',
-    'Test-BackgroundTask', 'Get-LumaByteCredential', 'Restore-LumaByteTaskDefinition'
-)
-foreach ($functionName in $rollbackFunctionNames) {
-    $rollbackFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
-    Assert-Management ($null -ne $rollbackFunction) "The migration rollback dependency is missing: $functionName"
-    Invoke-Expression $rollbackFunction.Extent.Text
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+    Invoke-Expression $definition.Extent.Text
 }
-$previousCheckout = Join-Path $root '.worktrees\phase-7-stabilization'
-$previousLauncher = Join-Path $previousCheckout 'scripts\run-server.ts'
-$previousTask = [pscustomobject]@{
-    Description = $taskDescription
-    Actions = @([pscustomobject]@{ Execute = $nodePath; Arguments = ('"' + $previousLauncher + '" production'); WorkingDirectory = $previousCheckout })
-    Principal = [pscustomobject]@{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; LogonType = 'Password' }
-    Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } })
-    Settings = [pscustomobject]@{ RunOnlyIfLoggedOn = $false }
-    State = 'Running'
+$previousCheckout = Join-Path ([IO.Path]::GetTempPath()) ('LumaByte-management-checkout-' + [guid]::NewGuid().ToString('N'))
+try {
+    # A synthetic checkout keeps ownership checks real after old worktrees are removed.
+    $null = New-Item -ItemType Directory -Path (Join-Path $previousCheckout 'scripts') -Force
+    Set-Content -LiteralPath (Join-Path $previousCheckout 'package.json') -Value '{"name":"lumabyte"}' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $previousCheckout 'scripts\lumabyte.ps1') -Value '# Synthetic task-manager fixture.' -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $previousCheckout 'scripts\run-server.ts') -Value '// Synthetic server-launcher fixture.' -Encoding ASCII
+    $previousLauncher = Join-Path $previousCheckout 'scripts\run-server.ts'
+    $previousTask = [pscustomobject]@{
+        Description = $taskDescription
+        Actions = @([pscustomobject]@{ Execute = $nodePath; Arguments = ('"' + $previousLauncher + '" production'); WorkingDirectory = $previousCheckout })
+        Principal = [pscustomobject]@{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; LogonType = 'Password' }
+        Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskLogonTrigger' } })
+        Settings = [pscustomobject]@{ RunOnlyIfLoggedOn = $false }
+        State = 'Running'
+    }
+    $global:managementTestRestoreTask = [pscustomobject]@{
+        Description = $previousTask.Description
+        Actions = $previousTask.Actions
+        Principal = $previousTask.Principal
+        Triggers = $previousTask.Triggers
+        Settings = $previousTask.Settings
+        State = 'Ready'
+    }
+    $global:managementTestExportXml = '<Task><Principals><Principal><LogonType>Password</LogonType></Principal></Principals></Task>'
+    function Export-ScheduledTask { return $global:managementTestExportXml }
+    function Reset-MigrationFixture {
+        $previousTask.State = 'Running'
+        $global:managementTestRestoreTask.State = 'Ready'
+        $global:managementTestMockTask = $previousTask
+        $global:managementTestRunningProcessId = 4242
+        $global:managementTestRestoreCalls = 0
+        $global:managementTestRestoredXml = $null
+        $global:managementTestRestoreUser = $null
+        $global:managementTestRestorePassword = $null
+        $global:managementTestRegistrationPassword = $null
+        $global:managementTestDisableCalls = 0
+        $global:managementTestUnregisterCalls = 0
+        $global:managementTestRegistrationCalls = 0
+        $global:managementTestStartCalls = 0
+        $global:managementTestStopCalls = 0
+        $global:managementTestPipeCalls = 0
+        $global:managementTestStateReads = 0
+        $global:managementTestPromptShouldCancel = $false
+        $global:managementTestRegistrationShouldFail = $false
+        $global:managementTestCommandState = @{ commands = @() }
+        $global:managementTestStateUnavailable = $false
+        $global:managementTestBecomeBusyAfterDisable = $false
+        $global:managementTestWrongListener = $false
+        $global:managementTestNewProcessSession = 0
+        $global:managementTestSessionChecks = 0
+    }
+    function Get-LumaByteTaskProcessId { return $global:managementTestRunningProcessId }
+    function Get-LumaByteListenerProcessIds {
+        if ($global:managementTestWrongListener) { return @(9999) }
+        if ($global:managementTestRunningProcessId) { return @($global:managementTestRunningProcessId) }
+        return @()
+    }
+    function Wait-LumaByteHealth { return @{ service = 'LumaByte'; status = 'ok'; host = '127.0.0.1'; port = 4780 } }
+    function Wait-LumaByteDeviceReadiness { return 2 }
+    function Get-LumaByteState {
+        $global:managementTestStateReads++
+        if ($global:managementTestStateUnavailable) { return $null }
+        if ($global:managementTestBecomeBusyAfterDisable -and $global:managementTestDisableCalls -gt 0) {
+            return @{ commands = @(@{ status = 'pending'; results = @(@{ status = 'pending' }) }) }
+        }
+        return $global:managementTestCommandState
+    }
+    function Stop-ScheduledTask {
+        param([string]$TaskName, [string]$TaskPath, [string]$ErrorAction)
+        Assert-Management ($TaskName -eq 'LumaByte' -and $TaskPath -eq '\') 'Migration must stop only the owned LumaByte task.'
+        Assert-Management ($global:managementTestStateReads -ge 2) 'Migration must check command activity before task changes and again before stopping.'
+        $global:managementTestStopCalls++
+        $global:managementTestRunningProcessId = $null
+        $global:managementTestMockTask.State = 'Ready'
+    }
+    function Send-LumaByteGracefulStopRequest([int]$ProcessId) {
+        $global:managementTestPipeCalls++
+        Assert-Management ($ProcessId -eq 4343) 'The old worktree server must not be stopped through the new management pipe.'
+        $global:managementTestRunningProcessId = $null
+        $global:managementTestMockTask.State = 'Ready'
+    }
+    function Start-ScheduledTask {
+        $global:managementTestStartCalls++
+        $global:managementTestMockTask.State = 'Running'
+        $global:managementTestRunningProcessId = if (Test-CurrentTaskAction $global:managementTestMockTask) { 4343 } else { 4242 }
+    }
+    function Get-Process {
+        param([int]$Id, [string]$ErrorAction)
+        Assert-Management ($Id -eq 4343) 'Migration must verify the newly started Node process session.'
+        $global:managementTestSessionChecks++
+        return @{ SessionId = $global:managementTestNewProcessSession }
+    }
+
+    Reset-MigrationFixture
+    $global:managementTestCommandState = @{ commands = @(
+        @{ status = 'confirmed'; results = @(@{ status = 'confirmed' }) },
+        @{ status = 'partial'; results = @(@{ status = 'confirmed' }, @{ status = 'failed' }) }
+    ) }
+    $migrated = Invoke-LumaByteReconfigure
+    Assert-Management ($migrated -eq 'ReconfiguredBackground; devicesAccessible=2') 'An idle old worktree task must migrate successfully through mocked Task Scheduler operations.'
+    Assert-Management ($global:managementTestStopCalls -eq 1 -and $global:managementTestPipeCalls -eq 0) 'Cross-checkout migration must stop the old task through Task Scheduler without attempting its pipe.'
+    Assert-Management ((Test-BackgroundTask $global:managementTestMockTask) -and $global:managementTestRunningProcessId -eq 4343 -and $global:managementTestSessionChecks -eq 1) 'The replacement must use only this checkout, Password/AtLogon and a verified Session 0 process.'
+    Stop-LumaByteTask
+    Assert-Management ($global:managementTestPipeCalls -eq 1 -and $global:managementTestStopCalls -eq 1) 'Future stops from the current checkout must keep using the restricted management pipe.'
+
+    foreach ($snapshot in @(
+        @{ commands = @(@{ status = 'requested'; results = @(@{ status = 'requested' }) }) },
+        @{ commands = @(@{ status = 'pending'; results = @(@{ status = 'pending' }) }) },
+        @{ commands = @(@{ status = 'partial'; results = @(@{ status = 'confirmed' }, @{ status = 'pending' }) }) },
+        @{ commands = @(@{ status = 'confirmed'; results = @(@{ status = 'unknown' }) }) },
+        @{ commands = @(@{ status = 'confirmed' }) },
+        @{ commands = @(@{ status = 'confirmed'; results = @() }) },
+        @{ commands = $null },
+        @{}
+    )) {
+        Reset-MigrationFixture
+        $global:managementTestCommandState = $snapshot
+        $busyError = $null
+        try { Invoke-LumaByteReconfigure | Out-Null } catch { $busyError = $_.Exception }
+        Assert-Management ($busyError -and $busyError.Message -match 'command') 'Active or unrecognized command state must block migration.'
+        Assert-Management ($global:managementTestDisableCalls -eq 0 -and $global:managementTestStopCalls -eq 0 -and $global:managementTestPipeCalls -eq 0) 'An unsafe command snapshot must leave the running task untouched.'
+    }
+    Reset-MigrationFixture
+    $global:managementTestStateUnavailable = $true
+    $unavailableError = $null
+    try { Invoke-LumaByteReconfigure | Out-Null } catch { $unavailableError = $_.Exception }
+    Assert-Management ($unavailableError -and $global:managementTestDisableCalls -eq 0 -and $global:managementTestStopCalls -eq 0) 'Unavailable command state must block migration before task changes.'
+
+    Reset-MigrationFixture
+    $global:managementTestBecomeBusyAfterDisable = $true
+    $lateBusyError = $null
+    try { Invoke-LumaByteReconfigure | Out-Null } catch { $lateBusyError = $_.Exception }
+    Assert-Management ($lateBusyError -and $global:managementTestStopCalls -eq 0 -and $global:managementTestPipeCalls -eq 0 -and $global:managementTestRestoreCalls -eq 1) 'A command arriving after the first check must prevent the stop and restore the old definition.'
+
+    Reset-MigrationFixture
+    $global:managementTestWrongListener = $true
+    $ownershipError = $null
+    try { Invoke-LumaByteReconfigure | Out-Null } catch { $ownershipError = $_.Exception }
+    Assert-Management ($ownershipError -and $global:managementTestStopCalls -eq 0 -and $global:managementTestPipeCalls -eq 0) 'A foreign port owner must never be stopped during migration.'
+
+    Reset-MigrationFixture
+    $global:managementTestRunningProcessId = $null
+    $processError = $null
+    try { Stop-LumaByteTask -ForMigration } catch { $processError = $_.Exception }
+    Assert-Management ($processError -and $processError.Message -match 'does not report' -and $global:managementTestStopCalls -eq 0) 'A Password task without an identified running process must remain untouched.'
+
+    Reset-MigrationFixture
+    $global:managementTestRegistrationShouldFail = $true
+    $rollbackError = $null
+    try { Invoke-LumaByteReconfigure | Out-Null }
+    catch { $rollbackError = $_.Exception }
+    Assert-Management ($rollbackError -and $rollbackError.Message -match "failed during 'register the main checkout task'.*Original failure:") 'A mocked registration failure must report its stage and original exception.'
+    Assert-Management ($rollbackError.Message -match 'original LumaByte task definition was restored') 'A registration failure must restore the preserved Password task definition.'
+    Assert-Management ($global:managementTestRestoredXml -eq $global:managementTestExportXml) 'Rollback must pass the preserved task definition unchanged to Task Scheduler.'
+    Assert-Management ($global:managementTestRestoreUser -eq [Security.Principal.WindowsIdentity]::GetCurrent().Name -and
+        -not [string]::IsNullOrEmpty($global:managementTestRegistrationPassword) -and
+        $global:managementTestRestorePassword -eq $global:managementTestRegistrationPassword) 'Password rollback must reuse the same locally supplied credential and account after registration fails.'
+    Assert-Management ($global:managementTestDisableCalls -eq 1 -and $global:managementTestRestoreCalls -eq 1 -and $global:managementTestStartCalls -eq 1) 'Rollback must restore and restart the old task through mocked Task Scheduler operations.'
+    Assert-Management ($global:managementTestMockTask -eq $global:managementTestRestoreTask -and $global:managementTestMockTask.State -eq 'Running' -and $global:managementTestRunningProcessId -eq 4242) 'The previous worktree task must be running after mocked rollback.'
+
+    Reset-MigrationFixture
+    $global:managementTestNewProcessSession = 1
+    $sessionError = $null
+    try { Invoke-LumaByteReconfigure | Out-Null } catch { $sessionError = $_.Exception }
+    Assert-Management ($sessionError -and $sessionError.Message -match 'Session 0' -and $global:managementTestRestoreCalls -eq 1) 'An interactive replacement process must fail verification and roll back to the previous task.'
 }
-$global:managementTestRestoreTask = [pscustomobject]@{
-    Description = $previousTask.Description
-    Actions = $previousTask.Actions
-    Principal = $previousTask.Principal
-    Triggers = $previousTask.Triggers
-    Settings = $previousTask.Settings
-    State = 'Ready'
+finally {
+    $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $fixturePath = [IO.Path]::GetFullPath($previousCheckout)
+    if (-not $fixturePath.StartsWith($temporaryRoot + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $fixturePath) -notlike 'LumaByte-management-checkout-*') {
+        throw 'Refusing to remove a fixture outside the temporary test directory.'
+    }
+    if (Test-Path -LiteralPath $fixturePath) { Remove-Item -LiteralPath $fixturePath -Recurse -Force }
 }
-$global:managementTestMockTask = $previousTask
-$global:managementTestRestoreCalls = 0
-$global:managementTestRestoreUser = $null
-$global:managementTestRestorePassword = $null
-$global:managementTestDisableCalls = 0
-$global:managementTestUnregisterCalls = 0
-$global:managementTestRegistrationCalls = 0
-$global:managementTestExportXml = '<Task><Principals><Principal><LogonType>Password</LogonType></Principal></Principals></Task>'
-$global:managementTestPromptShouldCancel = $false
-function Export-ScheduledTask { return $global:managementTestExportXml }
-$global:managementTestProcessIdIndex = 0
-$global:managementTestProcessIds = [object[]]::new(3)
-$rollbackProcessId = 120000000 + (Get-Random -Minimum 1 -Maximum 70000000)
-$global:managementTestProcessIds[0] = $rollbackProcessId
-$global:managementTestProcessIds[1] = $null
-$global:managementTestProcessIds[2] = 4242
-function Get-LumaByteTaskProcessId {
-    $index = $global:managementTestProcessIdIndex
-    $global:managementTestProcessIdIndex++
-    if ($index -lt $global:managementTestProcessIds.Length) { return $global:managementTestProcessIds[$index] }
-    return 4242
-}
-$global:managementTestListenerIndex = 0
-function Get-LumaByteListenerProcessIds {
-    $index = $global:managementTestListenerIndex
-    $global:managementTestListenerIndex++
-    if ($index -eq 0) { return @($rollbackProcessId) }
-    if ($index -eq 1) { return @() }
-    return @(4242)
-}
-function Wait-LumaByteHealth { return @{ service = 'LumaByte'; status = 'ok'; host = '127.0.0.1'; port = 4780 } }
-function Wait-LumaByteDeviceReadiness { return 2 }
-$global:managementTestStartCalls = 0
-function Start-ScheduledTask {
-    $global:managementTestStartCalls++
-    $global:managementTestMockTask.State = 'Running'
-}
-$rollbackError = $null
-try { Invoke-LumaByteReconfigure | Out-Null }
-catch { $rollbackError = $_.Exception }
-Assert-Management ($rollbackError -and $rollbackError.Message -match "failed during 'gracefully stop the existing task'.*Original failure: [A-Za-z]+ \(0x[0-9A-Fa-f]{8}\):") "A mocked migration failure must report its stage and original exception. Observed: $($rollbackError.Message)"
-Assert-Management ($rollbackError.Message -match 'original LumaByte task definition was restored') 'A graceful-stop failure must restore the preserved Password task definition.'
-Assert-Management ($global:managementTestDisableCalls -eq 1 -and $global:managementTestRestoreCalls -eq 1 -and $global:managementTestStartCalls -eq 1) 'Rollback must restore and restart the old task through mocked Task Scheduler operations.'
-Assert-Management ($global:managementTestUnregisterCalls -eq 0 -and $global:managementTestRegistrationCalls -eq 0) 'A failure before the old task stops must not remove it or register a replacement.'
-Assert-Management ($global:managementTestMockTask -eq $global:managementTestRestoreTask -and $global:managementTestMockTask.State -eq 'Running') 'The previous worktree task must be running after mocked rollback.'
 
 Write-Output 'Management script checks passed; no installed task was changed.'

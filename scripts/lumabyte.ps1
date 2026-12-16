@@ -245,7 +245,22 @@ function Send-LumaByteGracefulStopRequest([int]$ProcessId) {
     }
 }
 
-function Stop-LumaByteTask {
+function Assert-LumaByteCommandsIdle {
+    $state = Get-LumaByteState
+    if (-not $state -or $state.commands -isnot [array]) {
+        throw 'Lighting command activity could not be verified; no service stop was requested.'
+    }
+    $terminalStatuses = @('confirmed', 'unavailable', 'unsupported', 'superseded', 'failed')
+    foreach ($command in $state.commands) {
+        if ($command.status -notin ($terminalStatuses + @('partial')) -or
+            $command.results -isnot [array] -or $command.results.Count -eq 0 -or
+            @($command.results | Where-Object { $_.status -notin $terminalStatuses }).Count -gt 0) {
+            throw 'Lighting commands are active or their completion cannot be verified. Wait for them to finish and rerun Reconfigure; no service stop was requested.'
+        }
+    }
+}
+
+function Stop-LumaByteTask([switch]$ForMigration) {
     $task = Get-LumaByteTask
     if (-not $task) { return }
     if (-not (Test-OwnedTask $task)) { throw 'The scheduled task is not managed by this project; it was left unchanged.' }
@@ -256,8 +271,13 @@ function Stop-LumaByteTask {
         throw "Port $port is occupied by a process that is not owned by the LumaByte task; it was left untouched."
     }
     if ($taskProcessId -or [string]$task.State -in @('Running', 'Queued')) {
-        if ([string]$task.Principal.LogonType -eq 'Password') {
-            if (-not $taskProcessId) { throw 'Task Scheduler does not report the running LumaByte process; it was left untouched.' }
+        if ([string]$task.Principal.LogonType -eq 'Password' -and -not $taskProcessId) {
+            throw 'Task Scheduler does not report the running LumaByte process; it was left untouched.'
+        }
+        if ($ForMigration) { Assert-LumaByteCommandsIdle }
+        # A server running from another checkout still owns its original pipe ACL.
+        $useSchedulerForMigration = $ForMigration -and -not (Test-CurrentTaskAction $task)
+        if ([string]$task.Principal.LogonType -eq 'Password' -and -not $useSchedulerForMigration) {
             Send-LumaByteGracefulStopRequest $taskProcessId
         }
         else {
@@ -417,6 +437,7 @@ function Assert-ExistingServiceReady($Task) {
     if ([string]$Task.State -eq 'Running') {
         $null = Wait-LumaByteHealth -TimeoutSeconds 10
         $null = Wait-LumaByteDeviceReadiness -TimeoutSeconds 10
+        Assert-LumaByteCommandsIdle
         return
     }
     if (Test-PortListening) { throw "Port $port is already in use while the LumaByte task is not running; no process was stopped." }
@@ -470,8 +491,8 @@ function Invoke-LumaByteReconfigure {
             $migrationStage = 'disable the existing task'
             Disable-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop | Out-Null
             $legacyDisabled = $true
-            $migrationStage = 'gracefully stop the existing task'
-            Stop-LumaByteTask
+            $migrationStage = 'stop the existing task'
+            Stop-LumaByteTask -ForMigration
             $migrationStage = 'remove the existing task definition'
             Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
             $legacyRemoved = $true
@@ -493,6 +514,9 @@ function Invoke-LumaByteReconfigure {
         $listeners = @(Get-LumaByteListenerProcessIds)
         if (-not $taskProcessId -or $listeners.Count -ne 1 -or $listeners[0] -ne $taskProcessId) {
             throw 'The Task Scheduler instance does not own the only listener on port 4780.'
+        }
+        if ((Get-Process -Id $taskProcessId -ErrorAction Stop).SessionId -ne 0) {
+            throw 'The replacement LumaByte process is not running in background Session 0.'
         }
         return "ReconfiguredBackground; devicesAccessible=$deviceCount"
     }
