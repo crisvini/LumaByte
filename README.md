@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–6 are complete and integrated into `main`. Phase 7 stabilization is implemented on the existing `phase-7-stabilization` branch. The installed task still needs the owner's local password prompt to migrate from InteractiveToken to background Password logon; the actual Windows sign-out/sign-in validation is also owner-run. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the exact migration procedure, confirmed results, and remaining limits.
+Phases 0–6 are integrated into `main`. Phase 7 stabilization is complete on the existing `phase-7-stabilization` branch and is ready for review. The owner migrated the startup task through the local secure password prompt and confirmed automatic background startup after a real sign-out/sign-in. No Phase 8 is planned. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the task result investigation, evidence, and remaining limits.
 
 ## Requirements
 
@@ -71,13 +71,15 @@ npm start
 
 The Phase 6 E2E screenshots use explicitly simulated fixtures and are available in [docs/screenshots/phase-6](docs/screenshots/phase-6/). Physical and simulated evidence, including the restoration limitation from the authorized UI session, is recorded separately in [Phase 6 interface validation](docs/phase-6-interface.md) and [Testing](docs/testing.md).
 
-Phase 7 reduced the initial JavaScript bundle and completed the WCAG 2.2 AA automated audit and responsive review while preserving the Light Mode Liquid Glass interface. Simulated final screenshots are in [docs/screenshots/phase-7](docs/screenshots/phase-7/). The real AtLogon sign-in cycle remains owner-run; no pass is claimed before its read-only post-login evidence is collected. The two historical task termination initiators and the earlier one-candidate discovery incident remain unknown because their historical logs are unavailable; current task lifecycle and discovery were separately verified. Details and measurements are in [Phase 7 stabilization](docs/phase-7-stabilization.md).
+Phase 7 reduced the initial JavaScript bundle and completed the WCAG 2.2 AA automated audit and responsive review while preserving the Light Mode Liquid Glass interface. Simulated final screenshots are in [docs/screenshots/phase-7](docs/screenshots/phase-7/). A real sign-out/sign-in confirmed automatic startup without a visible terminal, Password logon, session 0, task ownership of the healthy port 4780 listener, and two devices online with known state. The latest `0x800710E0` is consistent with an ignored duplicate trigger under `IgnoreNew`, but exact event history is unavailable because Task Scheduler Operational logging is disabled. Earlier task termination initiators and the one-candidate discovery incident also remain unknown. Details and measurements are in [Phase 7 stabilization](docs/phase-7-stabilization.md).
 
 ## Windows startup task
 
 The `LumaByte` task runs at the current user's `AtLogon` trigger with Task Scheduler's `Password` logon type and limited privileges. It runs whether the user is logged on or not, so Node has no interactive desktop or visible console window. Task Scheduler stores the Windows account password. `Install` and `Reconfigure` request it in the local PowerShell console with hidden `Read-Host -AsSecureString` input; the password is never saved in a file or passed on an external command line. The same Windows account and user profile preserve DPAPI CurrentUser access. The task references the checkout from which it was installed; keep that checkout and its production build available.
 
-To migrate the existing InteractiveToken task from this Phase 7 worktree, open PowerShell in the worktree and run:
+The existing installation was migrated and validated after a real sign-out/sign-in. See [Phase 7 stabilization](docs/phase-7-stabilization.md) for the observed status and the unavailable Task Scheduler history behind `0x800710E0`.
+
+To migrate a legacy InteractiveToken task from this Phase 7 worktree, open PowerShell in the worktree and run:
 
 ```powershell
 .\scripts\lumabyte.ps1 -Action Reconfigure

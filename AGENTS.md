@@ -1,7 +1,7 @@
 # Repository instructions
 
 - Follow `docs/lumabyte-plan.md`. Phases 0–6 are integrated into `main`; Phase 7 stabilization is in final review on the existing `phase-7-stabilization` branch and worktree. Do not create another branch/worktree, modify `main` directly, merge automatically, or create Phase 8.
-- Preserve all existing Phase 7 changes. The owner authorized safe migration of the installed LumaByte task on this existing branch/worktree; do not modify `main`, merge automatically, remove application data, sign out, reboot, shut down, or interrupt the owner's session. The real AtLogon sign-in validation is owner-run; report it as pending until post-login evidence is collected.
+- Preserve all existing Phase 7 changes. The owner authorized migration of the installed LumaByte task on this existing branch/worktree and completed the real sign-out/sign-in validation. Keep the current Password/AtLogon task configuration unchanged during review; do not modify `main`, merge automatically, remove application data, sign out, reboot, shut down, or interrupt the owner's session. See `docs/phase-7-stabilization.md` for the evidence and the unavailable task-history limitation.
 - Use native Windows, PowerShell, npm, and strict TypeScript. Keep code, interface text, commits, and technical documentation in English.
 - Preserve the portable Node.js 24 installation. Do not modify the global Windows PATH; use a process-local PATH when needed.
 - Never store or print Local Keys, cloud credentials, session secrets, full physical device IDs, or machine-specific device records in code, arguments, environment variables, logs, documentation, screenshots, build output, or Git. Public application UUIDs are normalized API identifiers.

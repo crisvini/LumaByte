@@ -1,12 +1,12 @@
 # Phase 7 Stabilization
 
-**Status:** the background-task migration is implemented on `phase-7-stabilization`. The installed task was observed in its legacy `Interactive` mode and still needs the owner's local password prompt to complete migration. Actual AtLogon sign-out/sign-in validation remains owner-run. No Phase 8 is planned.
+**Status:** Phase 7 implementation and the real Windows sign-out/sign-in validation are complete on `phase-7-stabilization`, ready for review against `main`. The owner completed migration to the Password/AtLogon task through the local secure password prompt. The post-login service was healthy and remained owned by Task Scheduler in session 0. The latest `LastTaskResult` was `2147946720` (`0x800710E0`); the most likely explanation and the unavailable event-history evidence are recorded below. No Phase 8 is planned.
 
 This work preserves the approved Light Mode Liquid Glass interface, existing LAN adapters, DPAPI CurrentUser store, per-device command queues, and loopback-only server. No physical lighting writes, resets, or unlink operations were performed during this stabilization.
 
 ## Windows Task Scheduler
 
-The installed task was inspected before migration. It is named `LumaByte`, belongs to the current Windows SID, uses an AtLogon trigger with `InteractiveToken`, and points to the production launcher in this existing Phase 7 worktree. Task Scheduler's running-instance `EnginePID` matched the Node process and the only port 4780 listener. The loopback health endpoint returned `ok`; a read-only `/api/v1/state` check reported two registered devices online with known state. Those online reads are evidence that the current process could access both devices' DPAPI CurrentUser credentials. This was device/read evidence, not visual confirmation. The current interactive session is `1`, which explains why the legacy task can show a console window.
+Before migration, the installed `LumaByte` task belonged to the current Windows SID, used an AtLogon trigger with `InteractiveToken`, and pointed to the production launcher in this Phase 7 worktree. Task Scheduler's running-instance `EnginePID` matched the Node process and the only port 4780 listener. The loopback health endpoint returned `ok`; a read-only `/api/v1/state` check reported two registered devices online with known state. Those online reads showed that the process could access both devices' DPAPI CurrentUser credentials. This was device/read evidence, not visual confirmation. The interactive task ran in session 1 and could show a console window.
 
 The updated manager creates an AtLogon trigger with Password logon and Run whether user is logged on or not, under the same Windows account/profile with limited privileges. `Read-Host -AsSecureString` requests the password in the local PowerShell console, and Task Scheduler securely stores it. A temporary BSTR is zeroed immediately after registration. The manager does not use S4U and does not fall back to InteractiveToken. The task continues to run Node directly with the TypeScript production launcher; Task Scheduler's `EnginePID` is checked against the single listener on port 4780. `IgnoreNew`, no execution time limit, its three one-minute restart attempts, battery operation, and the current checkout/build path are retained. Background Stop and Restart send a fixed local named-pipe shutdown request to the Task Scheduler process ID; the server closes Fastify and device clients before the task exits. The legacy Interactive task has no pipe and uses its existing Task Scheduler stop operation during migration.
 
@@ -21,7 +21,7 @@ Run these commands from the existing Phase 7 worktree. The password prompt appea
 
 `Reconfigure` verifies task ownership, current service health, and both devices with read-only API calls before changing the task. It keeps the original task XML in memory, disables and stops the legacy task, replaces it with Password/AtLogon registration, starts it, then verifies the scheduler-owned process, listener ownership, health, storage, and both devices' known online state. A canceled console prompt changes nothing. If registration or post-start checks fail, it restores the original task configuration and prior running state when possible; the script reports recovery instructions if Task Scheduler prevents restoration. Production data and DPAPI credentials remain in place. `Install` handles a missing task and applies the same background-only registration policy.
 
-The migration has not yet been run in this checkout because it requires the owner to enter the Windows account password into the local secure prompt. Until the command succeeds, the installed task remains in its existing Interactive mode, and no claim is made that the terminal is hidden.
+The owner completed this migration at the local PowerShell secure prompt. The corrected prompt uses `Read-Host -AsSecureString`; the migration registered the Password/AtLogon task without an InteractiveToken or S4U fallback. The current task status confirms `backgroundConfigured: true` and `logonType: Password`. The password was not entered into chat or stored in repository files, command arguments, environment variables, or logs.
 
 The two previously reported unexpected task terminations ended with `LastTaskResult` `0xC000013A`. This is consistent with a control-termination outcome, but it does not identify who initiated termination or why. Task Scheduler Operational logging was disabled. Enabling it with `wevtutil` was denied, and the historical task history needed to attribute those executions was unavailable. No matching historical event evidence was found. The initiating cause therefore remains unknown; it would be unsupported to attribute it to Node.js, Task Scheduler, a user action, or a health check.
 
@@ -29,20 +29,27 @@ The current manager's health polling only verifies bounded startup/reconfigurati
 
 The previous interactive configuration had passed read-only Stop/Start/Restart checks: Stop released port 4780, Start brought up the task-owned process, and Restart returned it to healthy service. The updated manager retains these actions, rejects a listener already occupying port 4780, and checks the task's Node process against the port owner before accepting health. The foreign-listener safety tests leave unrelated processes untouched. Startup and reconnect remain read-only.
 
-The new `Status` output also reports whether the task is background-configured, its Password/AtLogon settings, whether the scheduler process owns the listener, the process session ID, loopback health, and registered/online device counts. After migration, verify these fields show Password, AtLogon, background configuration, an owned listener, health `ok`, and two devices online with known state. The Password task must run without an interactive console; process session and local desktop visibility are checked during the owner-run sign-in validation.
+The new `Status` output reports whether the task is background-configured, its Password/AtLogon settings, whether the scheduler process owns the listener, the process session ID, loopback health, and registered/online device counts. The real sign-in validation below confirmed Password, AtLogon, background configuration, an owned listener, health `ok`, session 0, and two devices online with known state. The owner also observed that no terminal window appeared.
 
-Task Scheduler Operational logging could not be enabled from the current account due to access denial. If the owner wants additional evidence for the sign-in validation, they may enable it from Event Viewer if permitted. No password is needed in chat or repository files.
+Task Scheduler Operational logging is disabled. The channel reports no record count or last-write time, and a read-only query found no matching task events. Therefore there is no event-history record available to attribute the latest result or prove which trigger request produced it. No attempt was made to enable the channel or change task configuration.
 
-### Owner sign-out/sign-in procedure
+### Real sign-out/sign-in validation and latest task result
 
-The real AtLogon validation has **not** been performed. To perform it safely:
+The owner completed a real Windows sign-out and sign-in on December 16, 2026. After signing back into the same account, LumaByte started automatically without a visible terminal and was accessible at `http://127.0.0.1:4780`. The read-only `Status` result reported:
 
-1. Save work in all applications. If permitted, open Event Viewer > **Applications and Services Logs** > **Microsoft** > **Windows** > **TaskScheduler** > **Operational**, then choose **Enable Log**. If Windows denies this, leave logging disabled; do not change task configuration.
-2. Use Start > account/profile icon > **Sign out**. Do not choose Lock, Switch user, Restart, or Shut down.
-3. Sign back into the same Windows account that owns the task and DPAPI CurrentUser credentials. Wait up to 60 seconds for startup. Do not manually start or restart LumaByte before the checks.
-4. Return to this session and report that sign-in is complete. The verification will check task state and last run, the task-owned Node PID and port 4780 listener, loopback health, read-only device state, and credential-backed device connectivity. It will not send commands to the lamps.
+- `backgroundConfigured: true`
+- `taskState: Running`
+- `trigger: AtLogon`
+- `logonType: Password`
+- `taskOwnsListener: true`
+- `taskProcessSessionId: 0`
+- `health: ok`
+- `onlineDevicesWithKnownState: 2`
+- `lastTaskResult: 2147946720 (0x800710E0)`
 
-Until those observations are collected after a real sign-in, AtLogon behavior is **awaiting owner validation**, not passed.
+These observations confirm the task-owned process was still serving the healthy loopback application after sign-in. The two online devices are read/state evidence that the background process could use the DPAPI CurrentUser credentials; there were no lighting writes and no visual confirmation of lamp output in this login check.
+
+Windows describes `0x800710E0` as a request refused by the operator or administrator. The current task uses `MultipleInstances: IgnoreNew`; because a Password task in session 0 can remain running across sign-out, an AtLogon trigger on the next sign-in can be rejected when that instance is already active. That duplicate-trigger rejection is the most likely source of this result and is consistent with `taskState: Running`, `taskOwnsListener: true`, and `health: ok`. Since Task Scheduler Operational history is disabled and contains no retrievable events, the exact trigger/event that set `LastTaskResult` cannot be confirmed. The code does not indicate that the current healthy process failed, and the task was left running and unchanged.
 
 ## Network discovery
 
@@ -88,26 +95,26 @@ On-demand loading was extended to the contextual control panel and drawer. Manag
 
 | Production build measurement | Before Phase 7 | Final Phase 7 build |
 | --- | ---: | ---: |
-| Initial JavaScript | 909.77 kB | 715.40 kB |
-| Initial JavaScript gzip | 290.18 kB | 229.38 kB |
-| Total `dist/web` output | 3,247,528 bytes | 3,204,587 bytes |
+| Initial JavaScript | 909.77 kB | 786.77 kB |
+| Initial JavaScript gzip | 290.18 kB | 252.38 kB |
+| Total `dist/web` output | 3,247,528 bytes | 3,203,850 bytes |
 
-The initial JavaScript decreased by 194.37 kB (about 21.4%), and gzip size decreased by 60.80 kB (about 21.0%). Final lazy chunks include ControlPanel (120.03 kB; 39.10 kB gzip), management (32.52; 10.11), discovery (3.83; 1.65), and ControlDrawer (0.35; 0.26). The initial bundle still exceeds Vite's existing 500 kB advisory because the core React, Ant Design, and shared workspace dependencies remain required on initial load. The warning threshold was not increased, and no dependency was added for optimization.
+The initial JavaScript decreased by 123.00 kB (about 13.5%), and gzip size decreased by 37.80 kB (about 13.0%). The current lazy chunks include ControlPanel (49.75 kB; 16.09 kB gzip), management (32.51; 10.00), discovery (3.84; 1.65), and ControlDrawer (0.35; 0.26). The initial bundle still exceeds Vite's existing 500 kB advisory because the core React, Ant Design, and shared workspace dependencies remain required on initial load. The warning threshold was not increased, and no dependency was added for optimization.
 
 ## Final automated regression
 
-The complete existing suite passed after the background task and management-pipe updates:
+Fresh verification for this review passed with the portable Node.js 24.24.0/npm 11.21.3 installation:
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | Passed |
 | `npm run lint` | Passed |
 | `npm test` | Passed: 85 Vitest tests, 72 Node tests (71 passed, one platform-inapplicable skip), fictional-key DPAPI helper check, and mocked/non-mutating task-manager checks |
-| `npm run build` | Passed; existing 500 kB chunk advisory remains |
+| `npm run build` | Passed; initial JavaScript 786.77 kB (252.38 kB gzip); existing 500 kB chunk advisory remains |
 | `npm run test:e2e` | Passed: 23 Chromium scenarios against simulated API fixtures |
 
 The tests use synthetic devices for browser and command simulations. They do not issue physical lighting writes. The direct task, health, storage, and device-state checks described above are separate read-only production observations. The screenshots are simulated visual evidence. No visual confirmation of lamp output was made during this work.
 
-## Remaining acceptance item
+## Review status and remaining limits
 
-The stabilization code, accessibility corrections, performance work, documentation, and automated regressions are complete. Final owner approval still needs the actual sign-out/sign-in cycle and the read-only evidence listed in the procedure above. The causes of the two historical task terminations and the original one-candidate discovery incident cannot be reconstructed from unavailable historical logs; current task ownership/lifecycle and current discovery behavior were verified separately. No Phase 8 is being created.
+The stabilization code, secure password prompt, Password migration, accessibility corrections, performance work, real sign-out/sign-in validation, and automated regressions are complete for review. The cause of the latest `0x800710E0` is most likely an ignored duplicate trigger, but cannot be proven without Task Scheduler event history. The initiators of the two earlier `0xC000013A` terminations and the original one-candidate discovery incident also cannot be reconstructed from unavailable historical logs; current task ownership/lifecycle and current discovery behavior were verified separately. No Phase 8 is being created.
