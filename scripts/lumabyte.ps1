@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('Install', 'Remove', 'Start', 'Stop', 'Restart', 'Status')]
-    [string]$Action
+    [string]$Action,
+    [switch]$InteractiveLogon
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,9 +87,6 @@ function Wait-LumaByteHealth([int]$TimeoutSeconds = 60) {
         if ($health -and $health.status -eq 'degraded') {
             throw 'LumaByte started, but local storage is degraded.'
         }
-        if (Test-PortListening) {
-            throw "Port $port is already in use by another local service."
-        }
         Start-Sleep -Seconds 1
     }
     throw 'LumaByte health did not become available before the timeout.'
@@ -162,7 +160,9 @@ function Register-LumaByteTask {
     $plainPassword = $null
     $startupRegistered = $false
     try {
-        $credential = Get-Credential -UserName $user -Message 'Enter the Windows account password locally for LumaByte startup before sign-in.' -ErrorAction Stop
+        if (-not $InteractiveLogon) {
+            $credential = Get-Credential -UserName $user -Message 'Enter the Windows account password locally for LumaByte startup before sign-in.' -ErrorAction Stop
+        }
         if ($credential) {
             $plainPassword = $credential.GetNetworkCredential().Password
             $task = New-LumaByteTask (New-ScheduledTaskTrigger -AtStartup) 'Password'
@@ -213,7 +213,10 @@ switch ($Action) {
     'Start' {
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
-        Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
+        if ($task.State -ne 'Running') {
+            if (Test-PortListening) { throw "Port $port is already in use by another local service." }
+            Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
+        }
         $null = Wait-LumaByteHealth
         Write-Output 'Started'
     }
@@ -225,6 +228,7 @@ switch ($Action) {
         Stop-LumaByteTask
         $task = Get-LumaByteTask
         if (-not $task -or -not (Test-OwnedTask $task)) { throw 'The LumaByte scheduled task is not installed for this Windows account.' }
+        if (Test-PortListening) { throw "Port $port is already in use by another local service." }
         Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath
         $null = Wait-LumaByteHealth
         Write-Output 'Restarted'

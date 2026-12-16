@@ -33,4 +33,52 @@ Assert-Management ($status.port -eq 4780) 'Status must report the production loo
 Assert-Management ($null -ne $status.taskState) 'Status must report scheduled task state.'
 Assert-Management ($status.logDirectory -match 'LumaByte\\production\\logs$') 'Status must report the production log directory.'
 
+$parseErrors = $null
+$tokens = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($managementPath, [ref]$tokens, [ref]$parseErrors)
+Assert-Management ($parseErrors.Count -eq 0) 'Management script must parse.'
+$waitFunction = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Wait-LumaByteHealth' }, $true)
+Invoke-Expression $waitFunction.Extent.Text
+$port = 4780
+$script:healthChecks = 0
+function Get-LumaByteHealth {
+    $script:healthChecks++
+    if ($script:healthChecks -eq 1) { return $null }
+    return @{ status = 'ok' }
+}
+function Test-PortListening { return $true }
+function Start-Sleep { }
+$result = Wait-LumaByteHealth -TimeoutSeconds 1
+Assert-Management ($result.status -eq 'ok') 'Startup must allow the owned server to listen before its health route is ready.'
+
+$script:startCalls = 0
+function Get-ScheduledTask {
+    return @{
+        Description = 'LumaByte local backend managed by scripts/lumabyte.ps1'
+        Actions = @(@{ Arguments = (Join-Path $root 'scripts\run-server.ts') })
+        Principal = @{ UserId = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+        State = 'Ready'
+    }
+}
+function Get-NetTCPConnection { return @{ LocalPort = 4780 } }
+function Start-ScheduledTask { $script:startCalls++ }
+$occupiedRejected = $false
+try { & $managementPath -Action Start }
+catch { $occupiedRejected = $_.Exception.Message -match 'already in use' }
+Assert-Management $occupiedRejected 'Start must reject an occupied port before launching the task.'
+Assert-Management ($script:startCalls -eq 0) 'Start must not launch the task when the port is occupied.'
+
+$script:credentialPrompts = 0
+function Get-ScheduledTask { throw 'Task absent' }
+function Get-Credential { $script:credentialPrompts++; throw 'Credential prompt must not run' }
+function New-ScheduledTaskTrigger { return @{} }
+function New-ScheduledTaskAction { return @{} }
+function New-ScheduledTaskPrincipal { return @{} }
+function New-ScheduledTaskSettingsSet { return @{} }
+function New-ScheduledTask { return @{} }
+function Register-ScheduledTask { }
+$installResult = & $managementPath -Action Install -InteractiveLogon
+Assert-Management ($installResult -eq 'InstalledAtLogon') 'Interactive logon installation must use the logon fallback.'
+Assert-Management ($script:credentialPrompts -eq 0) 'Interactive logon installation must not ask for a password.'
+
 Write-Output 'Management script checks passed; no task was installed or removed.'
