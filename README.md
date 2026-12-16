@@ -2,7 +2,7 @@
 
 Local control for the owner's Tuya lamps over the LAN.
 
-Phases 0–4 are complete and integrated into `main`. Phase 5 collective lighting control is implemented on `phase-5-collective-control` and pending review. The complete control interface is planned for Phase 6; Phase 6 has not started.
+Phases 0–5 are complete and integrated into `main`. Phase 6 delivers the Reactive Obsidian Aero interface on `phase-6-reactive-obsidian-aero`; that branch is published for owner review and has not been merged. Phase 7 has not started.
 
 ## Requirements
 
@@ -56,6 +56,20 @@ A command request combines a target with an action. Group, selection, and all re
 RGB remains canonical in public contracts, with brightness independent of the RGB channels. HSV and DP20–24 encoding remain inside the server adapter. Private device identity, IP addresses, Local Keys, DPAPI blobs, raw payloads, and session data are not returned. Lighting presets and favorites store explicit white or RGB states; device bookmarks remain separate. Group membership changes and temporary target selection do not change lighting. See [Phase 5 collective control](docs/phase-5-collective-control.md).
 
 See [Phase 5 collective control](docs/phase-5-collective-control.md), [Phase 4 individual control](docs/phase-4-individual-control.md), [Phase 3 backend details](docs/phase-3-local-backend.md), and the [consolidated development plan](docs/lumabyte-plan.md).
+
+## Phase 6 interface
+
+The built application provides a dark Reactive Obsidian Aero workspace with device and group browsing, temporary multi-device selections, contextual lighting controls, SVG bulb visuals, discovery and registration, and device/group/preset/favorite management. State comes from the existing `/api/v1` API; the interface does not create a second device-control path. HTTP 202 is shown as Requested until the device state or event confirms the command.
+
+Production UI and API share the loopback server at `http://localhost:4780`. To start the built application from PowerShell without changing the global PATH:
+
+```powershell
+$nodeHome = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
+$env:PATH = "$nodeHome;$env:PATH"
+npm start
+```
+
+The Phase 6 E2E screenshots use explicitly simulated fixtures and are available in [docs/screenshots/phase-6](docs/screenshots/phase-6/). Physical and simulated evidence, including the restoration limitation from the authorized UI session, is recorded separately in [Phase 6 interface validation](docs/phase-6-interface.md) and [Testing](docs/testing.md).
 
 ## Windows startup task
 

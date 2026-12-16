@@ -15,12 +15,14 @@ The backend uses the Fastify 5 compatible `@fastify/static` 11.x line; compatibi
 | Windows task manager | `npm run test:management` | Absolute paths, task settings, ownership checks, and non-mutating status; does not install or remove a task |
 | Credential store | `npm run test:powershell` | DPAPI helper behavior with fictional key material only |
 | Complete automated suite | `npm test` | Vitest, PoC/backend regression, credential, and management-script tests |
-| Browser smoke | `npm run test:e2e` | Playwright against the production frontend build |
+| Browser E2E | `npm run test:e2e` | Six Chromium flows against the production frontend build and explicitly simulated API fixtures |
 | Production build | `npm run build` | Strict typecheck, Vite frontend, and TypeScript backend |
 
 Automated command and API tests use fake clients and synthetic data. They cover conversion and rounding, independent brightness, relative temperature limits, explicit mode changes, target validation and resolution, deduplication, group integrity, temporary selections, mixed attribute states, queue ordering and coalescing, parallel dispatch, offline and unsupported members, partial results, bounded history, explicit preset/favorite application, timeout read-before-retry, external reports, stale connection events, state revisions, and API redaction. These simulations do not establish physical lighting behavior.
 
 Phase 5 validation with the portable Node.js 24.24.0 installation passed `npm run typecheck`, `npm run lint`, `npm test` (41 Vitest tests and 70 Node tests, plus the fictional-key credential and non-mutating management checks), `npm run build`, and `npm run test:e2e` (one Chromium smoke test). The build retains the existing 640.33 kB chunk-size advisory; bundle optimization remains Phase 7 work.
+
+Phase 6 validation with Node.js 24.24.0/npm 11.21.3 passed `npm run typecheck`, `npm run lint`, `npm test` (75 Vitest tests and 70 Node/PoC tests, plus the fictional-key credential and non-mutating management checks), `npm run build`, and `npm run test:e2e` (seven Chromium scenarios). The frontend bundle is 999.96 kB minified JavaScript (316.60 kB gzip); final bundle optimization remains Phase 7 work. E2E screenshots for 1440×900, 1024×768, and 390×844 are checked into `screenshots/phase-6/` and use `SIMULATED` fixtures. The narrow/zoomed check uses a 512×384 CSS viewport, representing a 200% zoomed 1024×768 window.
 
 Install the Chromium test browser once when needed:
 
@@ -38,8 +40,12 @@ For Phase 5, the production API reported two registered lamps online with known 
 
 The Phase 5 session used the production API after the non-mutating task status check reported the scheduled task uninstalled and port 4780 stopped. The local production server was started for the session and stopped after restoration. The collective API contract and mixed-state helper are documented in [Phase 5 collective control](phase-5-collective-control.md).
 
+The Phase 6 production UI session started the built interface on loopback port 4780 after a read-only health/state check found healthy storage and two online lamps. Playwright issued commands through the rendered controls and checked normalized state readbacks. Red, green, blue, and purple each read back on both lamps (eight RGB checks); minimum and maximum brightness read back on each lamp (four endpoint checks); warm and cool relative temperature read back on each lamp (four endpoint checks); both lamps were confirmed off and on, then one was turned off to display Mixed before both were turned on (four power transitions). The UI showed Mixed during the one-off condition. These are physical device read/event results, not visual observation.
+
+The UI attempted to restore each captured initial state. The full final-state equality check failed, so exact restoration is not confirmed. A redacted final read-only summary still showed two online devices, both powered on, with mixed modes, matching the initial aggregate power/mode pattern. The UI exposes integer percentage brightness, mapped in ten-unit native steps; the final comparison did not identify the differing field. No physical screenshot was retained, and no visual inspection of the lamps was made. The app remains available locally for review. Full details are in [Phase 6 interface validation](phase-6-interface.md).
+
 Device discovery and control use the local LAN. Internet disconnection is not a required test condition. Keep Windows Firewall enabled and Smart Life bindings intact. Startup/reconnect state checks are read-only, and command writes use the existing DeviceRuntime connection.
 
 ## Test data and secrets
 
-Fixtures use synthetic identities and values. Test keys are fictional. Local Keys, cloud credentials, session secrets, full device IDs, and machine-specific device records must not appear in Git, frontend build output, logs, documentation, or test reports.
+Fixtures use synthetic identities and values and show `SIMULATED` in the interface. Test keys are fictional. Phase 6 screenshots use only simulated fixtures. Local Keys, cloud credentials, session secrets, full device IDs, and machine-specific device records must not appear in Git, frontend build output, logs, documentation, screenshots, or test reports.

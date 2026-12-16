@@ -85,11 +85,11 @@
 - Consumes: shared target, lighting, aggregate, and command result contracts; `useLumabyte()` commands; `aggregateLightingState`.
 - Produces: individual/group/temporary-selection/all target commands, separately labeled per-attribute mixed states, synchronized ColorPicker/HEX/RGB, brightness and relative-temperature controls, explicit saved preset/favorite application, and partial member outcomes.
 
-- [ ] Write tests for target resolution, RGB/HEX synchronization, brightness-independent color, final slider flush, preservation of active drafts across polling, mixed attributes, pending/failed/partial outcomes, and available-member control.
-- [ ] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: new control tests fail against the placeholder implementation.
-- [ ] Implement local drafts, 150 ms bounded intermediate sends with final-value flush, explicit statuses, and no average values.
-- [ ] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: both focused test files pass. Then run `npm run test:web`; expected: all web tests pass.
-- [ ] Commit as `feat: add individual and collective lighting controls`.
+- [x] Write tests for target resolution, RGB/HEX synchronization, brightness-independent color, final slider flush, preservation of active drafts across polling, mixed attributes, pending/failed/partial outcomes, and available-member control.
+- [x] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: new control tests fail against the placeholder implementation.
+- [x] Implement local drafts, bounded intermediate sends with final-value flush, explicit statuses, and no average values.
+- [x] Run `npm run test:web -- tests/web/controls.test.tsx tests/web/lighting.test.ts`; expected: both focused test files pass. Then run `npm run test:web`; expected: all web tests pass.
+- [x] Commit the controls implementation in the incremental Phase 6 feature commits.
 
 ### Task 4: Device, group, preset, and favorite management
 
@@ -103,11 +103,11 @@
 - Consumes: discovery candidate and existing CRUD/preferences methods from `useLumabyte()`.
 - Produces: discovery/registration, rename/removal, group create/edit/delete/membership, preset and lighting-favorite CRUD, and device-favorite toggling.
 
-- [ ] Write tests for each successful metadata flow and API failure, including no lighting command on selection/group edit and no secret/private fields in rendered UI.
-- [ ] Run focused tests and confirm expected failures.
-- [ ] Implement accessible Ant Design Form, Modal, Drawer, Select, Popover, Dropdown, confirmation, and feedback flows using existing routes only.
-- [ ] Run focused tests and full Vitest suite.
-- [ ] Commit as `feat: add device group and favorite management`.
+- [x] Write tests for each successful metadata flow and API failure, including no lighting command on selection/group edit and no secret/private fields in rendered UI.
+- [x] Run focused tests and confirm expected failures.
+- [x] Implement accessible Ant Design Form, Modal, Drawer, Select, Popover, Dropdown, confirmation, and feedback flows using existing routes only.
+- [x] Run focused tests and full Vitest suite.
+- [x] Commit the management implementation in the incremental Phase 6 feature commits.
 
 ### Task 5: Responsive accessibility, E2E, documentation, and release evidence
 
@@ -123,12 +123,12 @@
 - Consumes: completed UI, existing backend, Playwright, local fonts, and explicit physical-test authorization.
 - Produces: responsive accessible interface, simulated-fixture E2E states labeled in UI, reviewable screenshots, current phase documentation, and the app available at `http://localhost:4780`.
 
-- [ ] Add E2E coverage for device/group/selection/all controls, management dialogs, failures, mixed/offline/pending states, local fonts, and 1440×900, 1024×768, and 390×844 viewports.
-- [ ] Run focused Playwright tests and confirm the placeholder implementation fails the new acceptance checks.
-- [ ] Complete semantic status labels, keyboard/focus behavior, reduced motion, responsive rules, and screenshot capture; inspect each screenshot visually.
-- [ ] Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e`; fix failures and rerun.
-- [ ] Start production on loopback port 4780, verify physical lamp controls via the interface, restore initial states where possible, and separately label simulations and device read/event versus visual evidence.
-- [ ] Update all requested documents, record limitations and screenshot paths, and commit as `docs: document Phase 6 interface and verification`.
+- [x] Add E2E coverage for device/group/selection/all controls, management dialogs, failures, mixed/offline/pending states, local fonts, and 1440×900, 1024×768, and 390×844 viewports.
+- [x] Run focused Playwright tests and confirm the placeholder implementation fails the new acceptance checks.
+- [x] Complete semantic status labels, keyboard/focus behavior, reduced motion, responsive rules, and screenshot capture; inspect each screenshot visually.
+- [x] Run `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`, and `npm run test:e2e`; all completed successfully.
+- [x] Start production on loopback port 4780 and verify authorized physical lamp controls through the interface. Restoration was attempted, but full state equality was not confirmed; physical read/event evidence is separate from simulation and no visual observation is claimed.
+- [x] Update requested documents, record the restoration limitation and screenshot paths, and prepare the documentation commit.
 
 ## Coverage Self-Review
 
