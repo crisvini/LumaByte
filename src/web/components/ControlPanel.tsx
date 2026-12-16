@@ -1,11 +1,13 @@
 import { CheckOutlined, CloseOutlined, ControlOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, ColorPicker, Divider, Input, InputNumber, Select, Slider, Space, Tag } from 'antd';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Card, Divider, Input, InputNumber, Select, Slider, Space, Tag } from 'antd';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { aggregateLightingState } from '../../shared/aggregate-state.js';
 import type { AggregateAttribute, CommandMemberStatus, CommandResult, CommandTarget, Device, Group, LightingCommandRequest, Preset, RgbColor } from '../../shared/contracts.js';
 import { ApiRequestError, type CommandAcceptance } from '../api.js';
 import { formatHexColor, parseHexColor, resolveTargetDevices } from '../lighting.js';
 import { TargetSummary } from './TargetSummary.js';
+
+const ColorPicker = lazy(() => import('./LazyColorPicker.js'));
 
 interface QueuedCommand {
   readonly key: string;
@@ -147,6 +149,15 @@ export function ControlPanel({
   const confirmedTemperature = aggregate.temperature.status === 'uniform' ? aggregate.temperature.value : null;
 
   const [colorDraft, setColorDraft] = useState<RgbColor | null>(confirmedColor);
+  const [pickerLoaded, setPickerLoaded] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerFocusOnLoad = useRef(false);
+  const focusPickerTrigger = useCallback((button: HTMLButtonElement | null) => {
+    if (button && pickerFocusOnLoad.current) {
+      pickerFocusOnLoad.current = false;
+      button.focus();
+    }
+  }, []);
   const [hexDraft, setHexDraft] = useState(confirmedColor ? formatHexColor(confirmedColor) : '');
   const [rgbDraft, setRgbDraft] = useState<RgbFields>(() => colorFields(confirmedColor));
   const [brightnessDraft, setBrightnessDraft] = useState<number | null>(confirmedBrightness);
@@ -366,6 +377,10 @@ export function ControlPanel({
 
   const selectTarget = (value: string) => onTargetChange(targetFromOption(value, devices, groups, selectedIds));
   const targetReady = activeTarget !== null && members.length > 0 && onlineCount > 0;
+  const onlineMembers = members.filter(member => member.availability === 'online');
+  const canPower = targetReady && onlineMembers.some(member => member.capabilities.power);
+  const canColor = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('colour'));
+  const canWhite = targetReady && onlineMembers.some(member => member.capabilities.modes.includes('white'));
   const hasUniformColor = aggregate.color.status === 'uniform';
   const hasUniformBrightness = aggregate.brightness.status === 'uniform';
   const hasUniformTemperature = aggregate.temperature.status === 'uniform';
@@ -410,8 +425,8 @@ export function ControlPanel({
       <section className="control-section" aria-label="Power controls">
         <div className="control-section-heading"><h3>Power</h3><span>Explicit command</span></div>
         <Space.Compact block>
-          <Button className="power-control" icon={<CheckOutlined aria-hidden="true" />} disabled={!targetReady} onClick={() => sendImmediate({ type: 'power', value: true })} aria-label="Power on">On</Button>
-          <Button className="power-control" icon={<CloseOutlined aria-hidden="true" />} disabled={!targetReady} onClick={() => sendImmediate({ type: 'power', value: false })} aria-label="Power off">Off</Button>
+          <Button className="power-control" icon={<CheckOutlined aria-hidden="true" />} disabled={!canPower} onClick={() => sendImmediate({ type: 'power', value: true })} aria-label="Power on">On</Button>
+          <Button className="power-control" icon={<CloseOutlined aria-hidden="true" />} disabled={!canPower} onClick={() => sendImmediate({ type: 'power', value: false })} aria-label="Power off">Off</Button>
         </Space.Compact>
       </section>
 
@@ -420,8 +435,8 @@ export function ControlPanel({
       <section className="control-section" aria-label="Lighting mode controls">
         <div className="control-section-heading"><h3>Mode</h3><span>{aggregate.mode.status === 'uniform' ? (aggregate.mode.value === 'colour' ? 'Color mode' : 'White mode') : aggregateAttributeLabel(aggregate.mode)}</span></div>
         <div className="mode-controls">
-          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'colour' ? 'is-selected' : ''} disabled={!targetReady} onClick={() => sendImmediate({ type: 'mode', value: 'colour' })}>Color mode</Button>
-          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'white' ? 'is-selected' : ''} disabled={!targetReady} onClick={() => sendImmediate({ type: 'mode', value: 'white' })}>White mode</Button>
+          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'colour' ? 'is-selected' : ''} disabled={!canColor} onClick={() => sendImmediate({ type: 'mode', value: 'colour' })}>Color mode</Button>
+          <Button className={aggregate.mode.status === 'uniform' && aggregate.mode.value === 'white' ? 'is-selected' : ''} disabled={!canWhite} onClick={() => sendImmediate({ type: 'mode', value: 'white' })}>White mode</Button>
         </div>
       </section>
 
@@ -431,11 +446,13 @@ export function ControlPanel({
           {dirty.current.has('color') && <Tag color="processing">Preview</Tag>}
         </div>
         <div className="color-picker-row">
-          <ColorPicker
+          {pickerLoaded ? <Suspense fallback={<span role="status">Loading color picker…</span>}><ColorPicker
             value={colorDraft ? formatHexColor(colorDraft) : undefined}
             format="hex"
             disabledAlpha
-            disabled={!targetReady}
+            disabled={!canColor}
+            open={pickerOpen && canColor}
+            onOpenChange={setPickerOpen}
             onChange={color => {
               const rgb = color.toRgb();
               updateColorDraft({ red: rgb.r, green: rgb.g, blue: rgb.b });
@@ -445,11 +462,14 @@ export function ControlPanel({
               updateColorDraft({ red: rgb.r, green: rgb.g, blue: rgb.b }, true);
             }}
           >
-            <Button className="color-picker-trigger" aria-label="Choose RGB color">
+            <Button ref={focusPickerTrigger} className="color-picker-trigger" aria-label="Choose RGB color">
               <span className="color-picker-swatch" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
               Choose color
             </Button>
-          </ColorPicker>
+          </ColorPicker></Suspense> : <Button className="color-picker-trigger" aria-label="Choose RGB color" disabled={!canColor} onClick={event => { pickerFocusOnLoad.current = event.detail === 0; setPickerLoaded(true); setPickerOpen(true); }}>
+            <span className="color-picker-swatch" style={{ backgroundColor: colorDraft ? formatHexColor(colorDraft) : '#303238' }} />
+            Choose color
+          </Button>}
           <span className="confirmed-color-copy">{hasUniformColor ? formatHexColor(aggregate.color.value) : 'No uniform color'}</span>
         </div>
         <label className="control-field-label" htmlFor="hex-color">HEX</label>
@@ -461,7 +481,7 @@ export function ControlPanel({
           placeholder={hasUniformColor ? '#RRGGBB' : 'Choose a color'}
           maxLength={7}
           status={colorError ? 'error' : undefined}
-          disabled={!targetReady}
+          disabled={!canColor}
           onChange={event => onHexChange(event.target.value)}
           onBlur={() => flush('color')}
           onPressEnter={() => flush('color')}
@@ -476,7 +496,7 @@ export function ControlPanel({
                 min={0}
                 max={255}
                 value={rgbDraft[channel]}
-                disabled={!targetReady}
+                disabled={!canColor}
                 onChange={value => onRgbChange(channel, typeof value === 'number' ? value : null)}
                 onBlur={() => flush('color')}
                 onPressEnter={() => flush('color')}
@@ -550,7 +570,7 @@ export function ControlPanel({
           min={0}
           max={1000}
           value={temperatureDraft ?? 500}
-          disabled={!targetReady}
+          disabled={!canWhite}
           tooltip={{ formatter: value => `${value} / 1000 relative` }}
           onChange={value => updateTemperatureDraft(sliderValue(value))}
           onChangeComplete={value => updateTemperatureDraft(sliderValue(value), true)}
@@ -562,7 +582,7 @@ export function ControlPanel({
           max={1000}
           value={temperatureDraft}
           placeholder="Set relative value"
-          disabled={!targetReady}
+          disabled={!canWhite}
           onChange={value => { if (typeof value === 'number') updateTemperatureDraft(value); }}
           onBlur={() => flush('temperature')}
           onPressEnter={() => flush('temperature')}

@@ -1393,7 +1393,7 @@ textarea:focus-visible,
 
   .main-header-actions .ant-btn {
     min-width: 0;
-    flex: 1 1 50%;
+    flex: 1 1 auto;
     padding-inline: 8px;
     font-size: 0.78rem;
   }
