@@ -94,3 +94,16 @@ After reporting that the first run had not been observed, the owner requested on
 | Automatic retry or replay | None |
 
 The owner confirmed that red was visible, the blue `Corrugated` effect returned, and typing remained normal after this run. The owner did not measure the time until the original effect returned.
+
+## Stage 2 disposition and open release gates
+
+Stage 2 physical validation succeeded for the explicitly temporary, single-frame whole-board `#FE0000` behavior. The qualified requested-color profile remains restricted to `#FE0000`; continuous transmission remains disabled. These results do not qualify an ongoing RGB release.
+
+The following release requirements remain open and need their own approved implementation and physical evidence:
+
+- Sustained visible RGB output with an owner-approved maximum duration.
+- Bounded frame scheduling and cancellation during an inter-frame wait and during report transmission.
+- Safe behavior and restoration after normal completion, cancellation, disconnect, and application shutdown.
+- Vendor HID access and acknowledgement in the supported production context, including the Session 0 release gate.
+
+Until those gates pass, describe keyboard RGB only as a temporary single-frame override. Do not enable continuous RGB or begin Stage 3 as part of this validation record.
