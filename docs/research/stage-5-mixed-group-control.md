@@ -1,6 +1,6 @@
 # Stage 5 — Mixed Group Control
 
-**Review status:** implementation is available for owner review. Stage 5 shared-color completion remains pending the Stage 2 continuous-RGB physical evidence gate. No completion commit has been created.
+**Review status:** implemented, incomplete. Stage 5 shared-color completion remains pending the Stage 2 continuous-RGB physical evidence gate. The implementation commit for this review does not complete Stage 5; no Stage 5 completion commit is authorized while that gate remains open.
 
 ## Implemented scope
 
@@ -12,7 +12,7 @@
 
 ## Current keyboard limitation
 
-The capability profile permits only `#FE0000` for the single temporary whole-board RGB frame. The implementation does not clamp or replace other requested colors; it reports those keyboard members as `unsupported` while compatible lamp members still receive the exact requested color. The keyboard path sends one frame per explicit request, has no continuous sender or automatic frame retry, and does not select an effect. The supported visible duration is not established.
+The capability profile permits only `#FE0000` for the single temporary whole-board RGB frame. The implementation does not clamp or replace other requested colors; it reports those keyboard members as `unsupported` while compatible lamp members still receive the exact requested color. The group and public API paths still send one frame per explicit request and do not select an effect. An internal bounded continuous sender now exists in `PeripheralManager`, but it has no approved duration, frame-count limit, or cadence in production and is not exposed or enabled by the capability profile. It rejects requests without explicit validated configuration. The supported visible duration remains unestablished.
 
 `acknowledged` means protocol acknowledgement only. It is distinct from lamp confirmation and from a keyboard color observation. The current keyboard API has no color readback, so its physical observation remains `unknown` after acknowledgement. The earlier physical validation recorded in [Ghoul MK2 RGB validation](ghoul-mk2-rgb-validation.md) is not evidence from this Stage 5 implementation review.
 
@@ -30,6 +30,6 @@ These tests do not send HID reports to a physical keyboard or commands to physic
 
 ## Physical validation and completion gate
 
-No physical test was performed for this Stage 5 work. The shared-color completion gate remains open until Stage 2 physically demonstrates continuous visible RGB for an owner-approved duration, duration expiry, cancellation, and safe effect restoration after normal completion, cancellation, disconnect, and shutdown. The Stage 1 production Session 0 access gate and separate owner authorization for physical tests also remain applicable.
+No physical test was performed for this Stage 5 work or the bounded continuous sender. Stage 5 remains implemented but incomplete until Stage 2 physically demonstrates continuous visible RGB for an owner-agreed maximum duration and frame-count limit, the explicitly configured cadence, duration expiry, cancellation, disconnect, shutdown, natural effect restoration, and normal typing afterward. The Stage 1 production Session 0 access gate and separate owner authorization for physical tests also remain applicable.
 
-Until those gates pass, mixed group RGB remains explicitly temporary and must not be presented as continuous control. Stage 5 completion and its commit remain pending; no commit, push, merge, physical lighting write, or real HID report was made for this implementation.
+Until those gates pass, mixed group RGB remains explicitly temporary and must not be presented as continuous control. Stage 5 completion and its commit remain pending; the bounded sender extension does not change group behavior or close this gate. No physical lighting write or real HID report was made.

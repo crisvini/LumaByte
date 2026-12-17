@@ -42,7 +42,7 @@ export type HidDiscoveryResult =
 export interface HidPeripheralTransport {
   discover(): Promise<HidDiscoveryResult>;
   open(): Promise<void>;
-  isConnected(): Promise<boolean>;
+  isConnected(deadlineAt?: number, signal?: AbortSignal): Promise<boolean>;
   prepareRgbOperation(deadlineAt: number, signal?: AbortSignal): Promise<void>;
   transmitOutputReport(report: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array>;
   finishRgbOperation(deadlineAt: number, signal?: AbortSignal): Promise<void>;

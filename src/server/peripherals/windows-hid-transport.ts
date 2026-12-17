@@ -299,8 +299,15 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     return this.opening;
   }
 
-  async isConnected(): Promise<boolean> {
-    const code = await this.command('POLL');
+  async isConnected(deadlineAt?: number, signal?: AbortSignal): Promise<boolean> {
+    let timeoutMs = this.watchdogMs;
+    if (deadlineAt !== undefined) {
+      const remainingMs = Math.floor(deadlineAt - this.now());
+      if (remainingMs < 1) throw new HidTransportError('helper-timeout');
+      timeoutMs = Math.min(timeoutMs, remainingMs);
+    }
+    const code = await this.command('POLL', timeoutMs, signal);
+    if (deadlineAt !== undefined) this.assertBeforeDeadline(deadlineAt);
     if (code === 'CONNECTED') return true;
     if (code === 'DISCONNECTED') {
       this.opened = false;
@@ -412,7 +419,11 @@ export class WindowsHidTransport implements HidPeripheralTransport {
 
   async abort(): Promise<void> {
     this.failChannel();
-    await this.helperTermination?.catch(() => undefined);
+    try {
+      await this.helperTermination;
+    } catch {
+      throw new HidTransportError('helper-timeout');
+    }
     this.opened = false;
   }
 
@@ -430,8 +441,8 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     return this.disposePromise;
   }
 
-  private command(command: string): Promise<string> {
-    return this.serialized(() => this.commandInternal(command));
+  private command(command: string, timeoutMs = this.watchdogMs, signal?: AbortSignal): Promise<string> {
+    return this.serialized(() => this.commandInternal(command, false, timeoutMs, signal));
   }
 
   private async commandInternal(

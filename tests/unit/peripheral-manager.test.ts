@@ -127,6 +127,13 @@ function managerFor(
     readonly onStateChange?: (state: string) => void;
     readonly onRgbOperationChange?: (state: string, id: string) => void;
     readonly now?: () => number;
+    readonly timestampNow?: () => string;
+    readonly continuousRgbConfiguration?: {
+      readonly maxOperationDurationMs: number;
+      readonly maxFrames: number;
+      readonly frameSchedulingIntervalMs: number;
+    };
+    readonly waitUntil?: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
   } = {},
 ) {
   return new PeripheralManager({
@@ -137,6 +144,9 @@ function managerFor(
     onRgbOperationChange: options.onRgbOperationChange
       ? result => options.onRgbOperationChange?.(result.state, result.id) : undefined,
     now: options.now,
+    timestampNow: options.timestampNow,
+    continuousRgbConfiguration: options.continuousRgbConfiguration,
+    waitUntil: options.waitUntil,
   });
 }
 
@@ -600,5 +610,522 @@ describe('PeripheralManager', () => {
 
   it('constructs one captured frame rather than replaying or modifying a lamp command', () => {
     expect(buildGhoulMk2RgbFrame(red).reports).toHaveLength(7);
+  });
+
+  it('rejects continuous transmission when its explicit safety configuration is absent or invalid', async () => {
+    const unconfiguredTransport = new FakeHidTransport();
+    const unconfigured = managerFor(unconfiguredTransport);
+    await unconfigured.start();
+
+    await expect(unconfigured.applyContinuousRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'configuration-required', framesAttempted: 0,
+    });
+    expect(unconfiguredTransport.reportsSent).toBe(0);
+    await unconfigured.stop();
+
+    const invalidTransport = new FakeHidTransport();
+    const invalid = managerFor(invalidTransport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 0,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 30,
+      },
+    });
+    await invalid.start();
+    await expect(invalid.applyContinuousRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'invalid-configuration', framesAttempted: 0,
+    });
+    expect(invalidTransport.reportsSent).toBe(0);
+    await invalid.stop();
+  });
+
+  it('transmits multiple fully acknowledged frames through one prepared HID session', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      timestampNow: () => `t${now}`,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 4_000,
+        maxFrames: 3,
+        frameSchedulingIntervalMs: 1_000,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'succeeded',
+      requestedRgb: red,
+      encodedRgb: red,
+      framesAttempted: 3,
+      framesAcknowledged: 3,
+      reportsAcknowledged: 21,
+      startedAt: 't0',
+      transmissionEndedAt: 't2007',
+      endedAt: 't2007',
+      cleanupCompletedAt: 't2007',
+      stopReason: 'frame-limit',
+      physicalObservation: null,
+    });
+    expect(transport.prepareCount).toBe(1);
+    expect(transport.finishCount).toBe(1);
+    expect(transport.reportsSent).toBe(21);
+    expect(transport.maxConcurrentReports).toBe(1);
+    expect(transport.operationEvents.filter(event => event === 'operation-discover')).toHaveLength(1);
+    expect(transport.operationEvents.filter(event => event === 'operation-open')).toHaveLength(1);
+    expect(result.actualElapsedDurationMs).toBeLessThanOrEqual(4_000);
+    expect(result.transmissionElapsedDurationMs).toBeLessThanOrEqual(4_000);
+    await manager.stop();
+  });
+
+  it('does not exceed the duration deadline or start a frame without a full frame budget', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 1_500,
+        maxFrames: 20,
+        frameSchedulingIntervalMs: 500,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result.state).toBe('succeeded');
+    expect(result.framesAttempted).toBe(2);
+    expect(transport.reportsSent).toBe(14);
+    expect(now).toBeLessThanOrEqual(1_500);
+    expect(result.actualElapsedDurationMs).toBeLessThanOrEqual(1_500);
+    expect(result.transmissionElapsedDurationMs).toBeLessThanOrEqual(1_500);
+    await manager.stop();
+  });
+
+  it('stops at the maximum duration after a delayed scheduling wake without catch-up', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 4_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+      waitUntil: async (_deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = 4_000;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'succeeded', stopReason: 'duration-limit',
+      framesAttempted: 1, framesAcknowledged: 1,
+    });
+    expect(transport.reportsSent).toBe(7);
+    expect(result.actualElapsedDurationMs).toBe(4_000);
+    await manager.stop();
+  });
+
+  it('snapshots validated limits so later configuration mutation cannot raise the frame cap', async () => {
+    let now = 0;
+    const configuration = {
+      maxOperationDurationMs: 5_000,
+      maxFrames: 2,
+      frameSchedulingIntervalMs: 1_000,
+    };
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: configuration,
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        configuration.maxFrames = 100;
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({ state: 'succeeded', framesAttempted: 2, framesAcknowledged: 2 });
+    expect(transport.reportsSent).toBe(14);
+    await manager.stop();
+  });
+
+  it('schedules from actual frame starts and skips missed intervals without catch-up', async () => {
+    let now = 0;
+    const frameStarts: number[] = [];
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async (report, index) => {
+      if ((index - 1) % 7 === 0) frameStarts.push(now);
+      now += 120;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 4_000,
+        maxFrames: 3,
+        frameSchedulingIntervalMs: 500,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({ state: 'succeeded', framesAcknowledged: 3 });
+    expect(frameStarts).toEqual([0, 1_000, 2_000]);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('cancels between complete frames during the scheduling wait without another report', async () => {
+    let releaseWait!: () => void;
+    let markWaitStarted!: () => void;
+    const waitStarted = new Promise<void>(resolve => { markWaitStarted = resolve; });
+    const transport = new FakeHidTransport();
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+      waitUntil: async (_deadlineAt, signal) => {
+        markWaitStarted();
+        await Promise.race([
+          new Promise<void>(resolve => { releaseWait = resolve; }),
+          new Promise<never>((_resolve, reject) => signal.addEventListener(
+            'abort', () => reject(Object.assign(new Error('cancelled'), { code: 'cancelled' })),
+            { once: true },
+          )),
+        ]);
+      },
+    });
+    await manager.start();
+    const controller = new AbortController();
+    const operation = manager.applyContinuousRgb(red, { signal: controller.signal });
+    await waitStarted;
+    controller.abort();
+
+    await expect(operation).resolves.toMatchObject({
+      state: 'cancelled', cancellationReason: 'requested', framesAcknowledged: 1,
+      reportsAcknowledged: 7, stopReason: 'cancelled',
+    });
+    releaseWait();
+    expect(transport.reportsSent).toBe(7);
+    await manager.stop();
+  });
+
+  it('marks cancellation during report transmission uncertain and never sends later reports', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+    const controller = new AbortController();
+    const operation = manager.applyContinuousRgb(red, { signal: controller.signal });
+    await flushMicrotasks();
+    controller.abort();
+
+    await expect(operation).resolves.toMatchObject({
+      state: 'uncertain', cancellationReason: 'requested', framesAttempted: 1,
+      framesAcknowledged: 0, reportsAcknowledged: 0, stopReason: 'cancelled',
+    });
+    releaseReport();
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('stops on disconnect during a report and invalidates the generation without replay', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native detail'), { code: 'disconnected' });
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'uncertain', disconnectOrShutdownReason: 'disconnect',
+      stopReason: 'disconnect', errorCode: 'disconnected',
+    });
+    expect(manager.snapshot.generation).toBe(3);
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('detects disconnect during an inter-frame wait before scheduling another frame', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 10_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 5_000,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+        transport.connected = false;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'failed', disconnectOrShutdownReason: 'disconnect',
+      framesAttempted: 1, framesAcknowledged: 1,
+    });
+    expect(transport.reportsSent).toBe(7);
+    await manager.stop();
+  });
+
+  it('cancels and cleans up an active report during application shutdown', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+    const operation = manager.applyContinuousRgb(red);
+    await flushMicrotasks();
+    const stopping = manager.stop();
+
+    await expect(operation).resolves.toMatchObject({
+      state: 'uncertain', cancellationReason: 'shutdown',
+      disconnectOrShutdownReason: 'shutdown', stopReason: 'shutdown',
+    });
+    releaseReport();
+    await stopping;
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    expect(transport.disposeCount).toBe(1);
+  });
+
+  it('reports partial acknowledgements and stops after a device rejection', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async (report, index) => {
+      const reply = report.slice();
+      if (index === 4) reply[7] = 1;
+      return reply;
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'uncertain', framesAttempted: 1, framesAcknowledged: 0,
+      reportsAcknowledged: 3, stopReason: 'uncertain-delivery', errorCode: 'device-rejected',
+    });
+    expect(transport.reportsSent).toBe(4);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('reports a rejection on the first report as failed with no uncertain delivery', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      const reply = report.slice();
+      reply[7] = 1;
+      return reply;
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'failed', framesAttempted: 1, framesAcknowledged: 0,
+      reportsAcknowledged: 0, errorCode: 'device-rejected',
+    });
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('reports report timeout as uncertain and never retries an incomplete frame', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 201;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'uncertain', errorCode: 'report-timeout', framesAttempted: 1,
+      framesAcknowledged: 0, reportsAcknowledged: 0,
+    });
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('marks helper crashes uncertain and performs no automatic retry', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native detail'), { code: 'helper-crashed' });
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({ state: 'uncertain', errorCode: 'helper-crashed' });
+    expect(transport.reportsSent).toBe(1);
+    transport.reportBehavior = undefined;
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('blocks new operations while helper cleanup is unresolved and after cleanup failure', async () => {
+    const transport = new FakeHidTransport();
+    let failAbort!: (error: Error) => void;
+    let markAbortStarted!: () => void;
+    const abortStarted = new Promise<void>(resolve => { markAbortStarted = resolve; });
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native detail'), { code: 'helper-timeout' });
+    };
+    transport.abortBehavior = () => {
+      markAbortStarted();
+      return new Promise<void>((_resolve, reject) => { failAbort = reject; });
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+    const active = manager.applyContinuousRgb(red);
+    await abortStarted;
+
+    await expect(manager.applyContinuousRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'busy', framesAttempted: 0,
+    });
+    await expect(manager.applyTemporaryRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'busy',
+    });
+    failAbort(Object.assign(new Error('private cleanup failure'), { code: 'helper-timeout' }));
+    await expect(active).resolves.toMatchObject({ state: 'uncertain' });
+    expect(transport.reportsSent).toBe(1);
+    await expect(manager.applyContinuousRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'busy', framesAttempted: 0,
+    });
+    await manager.stop();
+  });
+
+  it('keeps continuous work internal, separate from single-frame execution, and blocks overlaps', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+    const continuous = manager.applyContinuousRgb(red);
+    await flushMicrotasks();
+
+    await expect(manager.applyContinuousRgb(red)).resolves.toMatchObject({ state: 'failed', errorCode: 'busy' });
+    await expect(manager.applyTemporaryRgb(red)).resolves.toMatchObject({ state: 'failed', errorCode: 'busy' });
+    const stopping = manager.stop();
+    releaseReport();
+    await expect(continuous).resolves.toMatchObject({ state: 'uncertain', cancellationReason: 'shutdown' });
+    await stopping;
   });
 });

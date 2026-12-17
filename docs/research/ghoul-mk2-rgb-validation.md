@@ -2,7 +2,7 @@
 
 ## Authorization and scope
 
-This procedure is for a separately owner-authorized physical HID Output test. Stage 2 implementation and automated tests do not authorize or perform a physical lighting write. The current engine permits one explicit temporary `#FE0000` frame and keeps repeated transmission disabled.
+This procedure is for a separately owner-authorized physical HID Output test. Stage 2 implementation and automated tests do not authorize or perform a physical lighting write. The only physically qualified color remains `#FE0000`. The single-frame action remains unchanged. The bounded continuous sender is internal, has no approved configuration in production, and remains disabled in the capability profile.
 
 Use the verified vendor collection only. Keep GHOUL, OpenRGB, and other RGB controllers closed during each run. Do not reset, unlink, reconfigure, or power-cycle the keyboard. Do not test persistence, effects, brightness, speed, direction, or per-key output.
 
@@ -10,8 +10,20 @@ Use the verified vendor collection only. Keep GHOUL, OpenRGB, and other RGB cont
 
 1. Confirm the keyboard is typing normally and record the owner-visible baseline effect and color. The previously reported baseline was the blue `Corrugated` effect.
 2. Confirm no other RGB application is open and that the selected device is the verified Ghoul MK2 revision.
-3. Start with a single frame. Do not continue if output acknowledgement, keyboard operation, or expected restoration is missing.
+3. For single-frame color qualification, start with one frame. Do not continue if output acknowledgement, keyboard operation, or expected restoration is missing.
 4. Record normalized outcomes only. Keep raw HID reports, device paths, instance identifiers, serials, and driver details out of the record.
+
+## Continuous transmission authorization and limits
+
+Before any physical repeated-transmission test, obtain separate owner authorization for the test and record the owner-agreed values for all three required settings:
+
+- Maximum operation duration.
+- Hard maximum frame count.
+- Frame scheduling interval.
+
+The owner must explicitly agree to the maximum duration and frame-count limit before any physical test of continuous transmission. The scheduling interval also must be supplied explicitly; it has no default. No duration or cadence has been physically approved yet. Do not choose values from the OpenRGB capture timing or use a test fixture value as hardware approval. If the reviewed configuration is absent or invalid, the request must remain disabled and produce no HID reports.
+
+The internal sender accepts only `#FE0000`. It prepares one HID session, transmits complete frames sequentially, and closes the session after transmission. Each frame keeps the existing 200 ms per-report timeout and one-second frame ceiling. It will not start a frame unless at least one full frame budget remains, will skip missed scheduling intervals, and will not replay a partial or uncertain frame. The configured duration bounds preparation, waiting, and report transmission. Bounded helper cleanup is recorded separately and does not prove visual restoration.
 
 ## Color qualification matrix
 
@@ -34,16 +46,17 @@ Begin with `#FE0000`. Continue through the remaining colors only if the owner au
 
 For each initially qualified single-frame color, measure the time from the first visible change until the prior effect returns. Record the observed duration as an owner observation, not a firmware guarantee. Verify normal typing before and after the frame.
 
-Repeated transmission remains disabled in the Stage 2 engine. A separate owner authorization and test implementation are required before exercising it. Before that test begins, agree on a maximum duration and a hard frame-count limit. Then validate:
+The bounded implementation is present, but physical repeated transmission remains unqualified and disabled unless an explicitly reviewed configuration is supplied. A separate owner authorization is required before exercising it. Record the approved duration, frame-count limit, and scheduling interval before the run. Run one scenario at a time:
 
-1. One repeated frame is active at a time, with no catch-up frames after a missed schedule.
-2. Normal completion at the approved duration.
-3. Cancellation during an inter-frame wait and during report transmission.
-4. Device disconnect during transmission.
-5. Application shutdown during transmission.
-6. Automatic return of the original effect after normal completion, cancellation, disconnect, and shutdown.
+1. Record the baseline `Corrugated` effect and normal typing.
+2. Run to normal completion using the approved limits. Verify the frame-count cap and maximum duration, then observe whether the original effect returns naturally.
+3. Cancel during the wait between complete frames. Confirm that no later frame is sent.
+4. Cancel during report transmission. Treat the interrupted frame as uncertain and confirm no later report or frame is sent.
+5. Perform the owner-approved disconnect scenario. Confirm scheduling stops, the connection generation is invalidated, and the operation is not replayed after reconnect.
+6. Shut down the application during transmission. Confirm bounded helper termination and handle release, with no replay on a later startup.
+7. After each scenario, observe whether the original effect returns naturally and verify normal keyboard typing.
 
-Stop on an uncertain reply, timeout, missing frame, unexpected lighting, or loss of keyboard input. Do not resend a partial or uncertain frame. Do not invent a restoration command. If the original effect does not return, leave the device untouched and ask the owner to restore the recorded baseline through the vendor UI.
+Stop on an uncertain reply, timeout, missing frame, unexpected lighting, or loss of keyboard input. Do not resend a partial or uncertain frame. Do not issue an effect-selection or restoration command. If the original effect does not return, leave the device untouched and ask the owner to restore the recorded baseline through the vendor UI.
 
 ## Evidence record
 
@@ -97,7 +110,7 @@ The owner confirmed that red was visible, the blue `Corrugated` effect returned,
 
 ## Stage 2 disposition and open release gates
 
-Stage 2 physical validation succeeded for the explicitly temporary, single-frame whole-board `#FE0000` behavior. The qualified requested-color profile remains restricted to `#FE0000`; continuous transmission remains disabled. These results do not qualify an ongoing RGB release.
+Stage 2 physical validation succeeded for the explicitly temporary, single-frame whole-board `#FE0000` behavior. The qualified requested-color profile remains restricted to `#FE0000`. The bounded continuous sender is implemented internally with required explicit limits, but no duration, frame count, or cadence is approved for production and no continuous physical test has been performed. The capability profile remains disabled. The existing single-frame result does not qualify an ongoing RGB release.
 
 The following release requirements remain open and need their own approved implementation and physical evidence:
 

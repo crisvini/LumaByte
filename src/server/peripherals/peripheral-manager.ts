@@ -54,17 +54,96 @@ export interface KeyboardRgbOperationResult {
   readonly errorCode: KeyboardRgbOperationError | null;
 }
 
+export interface ContinuousRgbSafetyConfiguration {
+  readonly maxOperationDurationMs: number;
+  readonly maxFrames: number;
+  readonly frameSchedulingIntervalMs: number;
+}
+
+export type ContinuousRgbOperationState =
+  | 'running'
+  | 'succeeded'
+  | 'cancelled'
+  | 'failed'
+  | 'uncertain';
+
+export type ContinuousRgbStopReason =
+  | 'duration-limit'
+  | 'frame-limit'
+  | 'insufficient-time'
+  | 'cancelled'
+  | 'disconnect'
+  | 'shutdown'
+  | 'failure'
+  | 'uncertain-delivery';
+
+export interface ContinuousRgbOperationResult {
+  readonly id: string;
+  readonly generation: number;
+  readonly state: ContinuousRgbOperationState;
+  readonly requestedRgb: GhoulMk2Rgb | null;
+  readonly encodedRgb: GhoulMk2Rgb | null;
+  readonly framesAttempted: number;
+  readonly framesAcknowledged: number;
+  readonly reportsAcknowledged: number;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+  readonly transmissionEndedAt: string | null;
+  readonly cleanupCompletedAt: string | null;
+  readonly actualElapsedDurationMs: number;
+  readonly transmissionElapsedDurationMs: number;
+  readonly cancellationReason: 'requested' | 'shutdown' | null;
+  readonly disconnectOrShutdownReason: 'disconnect' | 'shutdown' | null;
+  readonly stopReason: ContinuousRgbStopReason | null;
+  readonly physicalObservation: string | null;
+  readonly errorCode: KeyboardRgbOperationError | 'configuration-required' | 'invalid-configuration' | null;
+}
+
 export interface PeripheralManagerOptions {
   readonly transport: HidPeripheralTransport;
   readonly pollIntervalMs?: number;
   readonly onStateChange?: (snapshot: PeripheralSnapshot) => void;
   readonly onRgbOperationChange?: (result: KeyboardRgbOperationResult) => void;
+  readonly onContinuousRgbOperationChange?: (result: ContinuousRgbOperationResult) => void;
   readonly now?: () => number;
+  readonly timestampNow?: () => string;
+  readonly waitUntil?: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
+  readonly continuousRgbConfiguration?: ContinuousRgbSafetyConfiguration;
   readonly idFactory?: () => string;
 }
 
 export interface ApplyTemporaryRgbOptions {
   readonly signal?: AbortSignal;
+}
+
+interface PendingContinuousRgbOperation {
+  readonly id: string;
+  readonly configuration: ContinuousRgbSafetyConfiguration;
+  readonly deadlineAt: number;
+  readonly startedAt: string;
+  readonly startMonotonic: number;
+  readonly requestedRgb: GhoulMk2Rgb;
+  readonly frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
+  readonly resolve: (result: ContinuousRgbOperationResult) => void;
+  generation: number;
+  state: ContinuousRgbOperationState;
+  framesAttempted: number;
+  framesAcknowledged: number;
+  reportsAcknowledged: number;
+  currentFrameReportsSubmitted: number;
+  cancellationReason: 'requested' | 'shutdown' | null;
+  disconnectOrShutdownReason: 'disconnect' | 'shutdown' | null;
+  stopReason: ContinuousRgbStopReason | null;
+  errorCode: ContinuousRgbOperationResult['errorCode'];
+  controller: AbortController | undefined;
+  externalSignal: AbortSignal | undefined;
+  externalAbort: (() => void) | undefined;
+  transmissionEndMonotonic: number | undefined;
+  transmissionEndedAt: string | undefined;
+  completionMonotonic: number | undefined;
+  endedAt: string | undefined;
+  cleanupCompletedAt: string | undefined;
+  settled: boolean;
 }
 
 export const GHOUL_MK2_RGB_OPERATION_DEADLINE_MS = 1_000;
@@ -97,7 +176,11 @@ export class PeripheralManager {
   private readonly pollIntervalMs: number;
   private readonly onStateChange: ((snapshot: PeripheralSnapshot) => void) | undefined;
   private readonly onRgbOperationChange: ((result: KeyboardRgbOperationResult) => void) | undefined;
+  private readonly onContinuousRgbOperationChange: ((result: ContinuousRgbOperationResult) => void) | undefined;
   private readonly now: () => number;
+  private readonly timestampNow: () => string;
+  private readonly waitUntil: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
+  private readonly continuousRgbConfiguration: ContinuousRgbSafetyConfiguration | undefined;
   private readonly idFactory: (() => string) | undefined;
   private currentState: PeripheralState = 'disconnected';
   private generation = 0;
@@ -110,6 +193,10 @@ export class PeripheralManager {
   private activeOperation: PendingRgbOperation | undefined;
   private activeTask: Promise<void> | undefined;
   private pendingOperation: PendingRgbOperation | undefined;
+  private continuousOperation: PendingContinuousRgbOperation | undefined;
+  private continuousTask: Promise<void> | undefined;
+  private cleanupInProgress = false;
+  private cleanupBlocked = false;
   private nextOperationId = 1;
   private hasConnected = false;
 
@@ -118,7 +205,11 @@ export class PeripheralManager {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.onStateChange = options.onStateChange;
     this.onRgbOperationChange = options.onRgbOperationChange;
+    this.onContinuousRgbOperationChange = options.onContinuousRgbOperationChange;
     this.now = options.now ?? (() => performance.now());
+    this.timestampNow = options.timestampNow ?? (() => new Date().toISOString());
+    this.waitUntil = options.waitUntil ?? ((deadlineAt, signal) => waitUntilMonotonic(deadlineAt, this.now, signal));
+    this.continuousRgbConfiguration = options.continuousRgbConfiguration;
     this.idFactory = options.idFactory;
   }
 
@@ -145,7 +236,7 @@ export class PeripheralManager {
   }
 
   async pollNow(): Promise<void> {
-    if (!this.started || this.stopped || this.activeOperation) return;
+    if (!this.started || this.stopped || this.activeOperation || this.continuousOperation) return;
     await this.runCycle();
   }
 
@@ -207,6 +298,14 @@ export class PeripheralManager {
       this.finishOperation(operation, 'failed', 'shutdown');
       return promise;
     }
+    if (this.continuousOperation || this.continuousTask) {
+      this.finishOperation(operation, 'failed', 'busy');
+      return promise;
+    }
+    if (this.cleanupInProgress || this.cleanupBlocked) {
+      this.finishOperation(operation, 'failed', 'disconnected');
+      return promise;
+    }
     const canQueueBehindActive = this.activeOperation !== undefined
       && (this.currentState === 'connected' || this.currentState === 'disconnected');
     const canStartFromDisconnected = this.activeOperation === undefined
@@ -244,6 +343,129 @@ export class PeripheralManager {
     return promise;
   }
 
+  applyContinuousRgb(
+    value: unknown,
+    options: ApplyTemporaryRgbOptions = {},
+  ): Promise<ContinuousRgbOperationResult> {
+    const id = this.idFactory?.() ?? `ghoul-rgb-${this.nextOperationId++}`;
+    let requestedRgb: GhoulMk2Rgb;
+    try {
+      requestedRgb = normalizeGhoulMk2Rgb(value);
+    } catch (error) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, protocolOperationError(error), null));
+    }
+    try {
+      validateGhoulMk2Rgb(requestedRgb);
+    } catch (error) {
+      return Promise.resolve(rejectedContinuousResult(
+        id,
+        this.generation,
+        protocolOperationError(error),
+        requestedRgb,
+      ));
+    }
+
+    if (!this.continuousRgbConfiguration) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'configuration-required', requestedRgb));
+    }
+    if (!isValidContinuousRgbConfiguration(this.continuousRgbConfiguration)) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'invalid-configuration', requestedRgb));
+    }
+    const configuration = Object.freeze({
+      maxOperationDurationMs: this.continuousRgbConfiguration.maxOperationDurationMs,
+      maxFrames: this.continuousRgbConfiguration.maxFrames,
+      frameSchedulingIntervalMs: this.continuousRgbConfiguration.frameSchedulingIntervalMs,
+    });
+    if (this.stopped) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'shutdown', requestedRgb, {
+        stopReason: 'shutdown',
+        disconnectOrShutdownReason: 'shutdown',
+      }));
+    }
+    if (this.continuousOperation || this.continuousTask || this.activeOperation || this.pendingOperation
+        || this.cleanupInProgress || this.cleanupBlocked) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'busy', requestedRgb));
+    }
+    if (!this.started || this.currentState !== 'connected') {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'disconnected', requestedRgb));
+    }
+    if (options.signal?.aborted) {
+      const stoppedAt = this.timestampNow();
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'cancelled', requestedRgb, {
+        state: 'cancelled',
+        startedAt: stoppedAt,
+        endedAt: stoppedAt,
+        cancellationReason: 'requested',
+        stopReason: 'cancelled',
+      }));
+    }
+
+    const startMonotonic = this.now();
+    const deadlineAt = startMonotonic + configuration.maxOperationDurationMs;
+    if (!Number.isFinite(deadlineAt)) {
+      return Promise.resolve(rejectedContinuousResult(id, this.generation, 'invalid-configuration', requestedRgb));
+    }
+    const frame = buildGhoulMk2RgbFrame(requestedRgb);
+    let resolve!: (result: ContinuousRgbOperationResult) => void;
+    const promise = new Promise<ContinuousRgbOperationResult>(resolveResult => {
+      resolve = resolveResult;
+    });
+    const operation: PendingContinuousRgbOperation = {
+      id,
+      configuration,
+      deadlineAt,
+      startedAt: this.timestampNow(),
+      startMonotonic,
+      requestedRgb,
+      frame,
+      resolve,
+      generation: this.generation,
+      state: 'running',
+      framesAttempted: 0,
+      framesAcknowledged: 0,
+      reportsAcknowledged: 0,
+      currentFrameReportsSubmitted: 0,
+      cancellationReason: null,
+      disconnectOrShutdownReason: null,
+      stopReason: null,
+      errorCode: null,
+      controller: undefined,
+      externalSignal: options.signal,
+      externalAbort: undefined,
+      transmissionEndMonotonic: undefined,
+      transmissionEndedAt: undefined,
+      completionMonotonic: undefined,
+      endedAt: undefined,
+      cleanupCompletedAt: undefined,
+      settled: false,
+    };
+    if (options.signal) {
+      operation.externalAbort = () => {
+        operation.cancellationReason = 'requested';
+        operation.controller?.abort();
+      };
+      options.signal.addEventListener('abort', operation.externalAbort, { once: true });
+    }
+    this.continuousOperation = operation;
+    this.notifyContinuousOperation(operation);
+    this.continuousTask = this.executeContinuousRgb(operation).then(() => {
+      this.finishContinuousOperation(operation);
+    }).catch(error => {
+      const errorCode = operationError(error);
+      const uncertain = operation.currentFrameReportsSubmitted > 0;
+      operation.stopReason = uncertain ? 'uncertain-delivery' : 'failure';
+      operation.errorCode = errorCode;
+      operation.state = uncertain ? 'uncertain' : 'failed';
+      this.markContinuousTransmissionEnded(operation);
+      this.finishContinuousOperation(operation);
+    }).finally(() => {
+      if (this.continuousOperation === operation) this.continuousOperation = undefined;
+      this.continuousTask = undefined;
+      this.pumpQueue();
+    });
+    return promise;
+  }
+
   async stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = this.stopInternal();
@@ -260,8 +482,14 @@ export class PeripheralManager {
       this.pendingOperation = undefined;
     }
     this.activeOperation?.controller?.abort();
+    if (this.continuousOperation) {
+      this.continuousOperation.cancellationReason = 'shutdown';
+      this.continuousOperation.disconnectOrShutdownReason = 'shutdown';
+      this.continuousOperation.controller?.abort();
+    }
     await this.cycle?.catch(() => undefined);
     await this.activeTask?.catch(() => undefined);
+    await this.continuousTask?.catch(() => undefined);
     if (this.currentState === 'connected') {
       this.transition('disconnecting');
       this.generation += 1;
@@ -282,7 +510,7 @@ export class PeripheralManager {
 
   private runCycle(): Promise<void> {
     if (this.cycle) return this.cycle;
-    if (this.stopped || this.activeOperation) return Promise.resolve();
+    if (this.stopped || this.activeOperation || this.continuousOperation) return Promise.resolve();
     this.cycle = this.reconcile().finally(() => {
       this.cycle = undefined;
     });
@@ -290,7 +518,7 @@ export class PeripheralManager {
   }
 
   private async reconcile(): Promise<void> {
-    if (this.stopped || this.activeOperation) return;
+    if (this.stopped || this.activeOperation || this.continuousOperation) return;
 
     if (this.currentState === 'connected') {
       try {
@@ -453,7 +681,12 @@ export class PeripheralManager {
       operation.phase = 'finishing';
       remainingOperationMs = operationDeadline - this.now();
       if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
-      await this.transport.finishRgbOperation(operationDeadline, controller.signal);
+      this.cleanupInProgress = true;
+      try {
+        await this.transport.finishRgbOperation(operationDeadline, controller.signal);
+      } finally {
+        this.cleanupInProgress = false;
+      }
       if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
 
       this.currentError = null;
@@ -482,6 +715,321 @@ export class PeripheralManager {
     }
   }
 
+  private async executeContinuousRgb(
+    operation: PendingContinuousRgbOperation,
+  ): Promise<ContinuousRgbOperationResult> {
+    const controller = new AbortController();
+    operation.controller = controller;
+    // The existing one-second frame ceiling gates new starts; cleanup has its own bounded window.
+    const latestFrameStartAt = operation.deadlineAt - GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
+    let prepared = false;
+    let preparationStarted = false;
+    let terminalError: unknown;
+    let frameReportsAcknowledgedBeforeStart = 0;
+
+    try {
+      if (this.stopped) throw operationFailure('shutdown');
+      if (controller.signal.aborted) throw operationFailure('cancelled');
+      if (this.now() >= operation.deadlineAt) throw operationFailure('overall-timeout');
+
+      if (this.currentState === 'connected') this.transition('disconnecting');
+      else this.transition(this.hasConnected ? 'reconnecting' : 'discovering');
+      this.generation += 1;
+      operation.generation = this.generation;
+      this.transition('connecting');
+      const preparationDeadline = Math.min(
+        operation.deadlineAt,
+        this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS,
+      );
+      preparationStarted = true;
+      await this.transport.prepareRgbOperation(preparationDeadline, controller.signal);
+      prepared = true;
+      if (this.now() >= preparationDeadline) throw operationFailure('overall-timeout');
+      if (controller.signal.aborted) throw operationFailure('cancelled');
+      if (operation.generation !== this.generation || this.stopped) {
+        throw operationFailure(this.stopped ? 'shutdown' : 'stale-generation');
+      }
+      this.currentError = null;
+      this.hasConnected = true;
+      this.transition('connected');
+
+      let scheduledStartAt: number | undefined;
+      for (;;) {
+        if (controller.signal.aborted) throw operationFailure('cancelled');
+        if (this.stopped) throw operationFailure('shutdown');
+        if (operation.generation !== this.generation || this.currentState !== 'connected') {
+          throw operationFailure('stale-generation');
+        }
+        if (this.now() >= operation.deadlineAt) {
+          operation.stopReason = 'duration-limit';
+          break;
+        }
+        if (operation.framesAttempted >= operation.configuration.maxFrames) {
+          operation.stopReason = 'frame-limit';
+          break;
+        }
+
+        if (scheduledStartAt !== undefined) {
+          const now = this.now();
+          if (scheduledStartAt <= now) {
+            const missedIntervals = Math.floor(
+              (now - scheduledStartAt) / operation.configuration.frameSchedulingIntervalMs,
+            ) + 1;
+            scheduledStartAt += missedIntervals * operation.configuration.frameSchedulingIntervalMs;
+          }
+          if (scheduledStartAt > latestFrameStartAt) {
+            operation.stopReason = this.now() >= operation.deadlineAt
+              ? 'duration-limit' : 'insufficient-time';
+            break;
+          }
+          while (this.now() < scheduledStartAt) {
+            const disconnectCheckAt = Math.min(
+              scheduledStartAt,
+              this.now() + Math.max(1, this.pollIntervalMs),
+            );
+            await this.waitUntil(disconnectCheckAt, controller.signal);
+            if (controller.signal.aborted) throw operationFailure('cancelled');
+            if (this.now() < scheduledStartAt) {
+              if (!await this.transport.isConnected(operation.deadlineAt, controller.signal)) {
+                throw operationFailure('disconnected');
+              }
+              if (operation.generation !== this.generation || this.currentState !== 'connected') {
+                throw operationFailure('stale-generation');
+              }
+            }
+          }
+          if (controller.signal.aborted) throw operationFailure('cancelled');
+          if (this.now() >= operation.deadlineAt) {
+            operation.stopReason = 'duration-limit';
+            break;
+          }
+        }
+
+        if (this.now() > latestFrameStartAt) {
+          operation.stopReason = 'insufficient-time';
+          if (operation.framesAttempted === 0) throw operationFailure('overall-timeout');
+          break;
+        }
+
+        const connected = await this.transport.isConnected(operation.deadlineAt, controller.signal);
+        if (!connected) throw operationFailure('disconnected');
+        if (controller.signal.aborted) throw operationFailure('cancelled');
+        if (operation.generation !== this.generation || this.currentState !== 'connected') {
+          throw operationFailure('stale-generation');
+        }
+        const frameStartedAt = this.now();
+        if (frameStartedAt > latestFrameStartAt) {
+          operation.stopReason = 'insufficient-time';
+          if (operation.framesAttempted === 0) throw operationFailure('overall-timeout');
+          break;
+        }
+        const frameDeadline = Math.min(
+          frameStartedAt + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS,
+          operation.deadlineAt,
+        );
+        const replyValidator = new GhoulMk2FrameReplyValidator();
+        operation.currentFrameReportsSubmitted = 0;
+        frameReportsAcknowledgedBeforeStart = operation.reportsAcknowledged;
+        let reportIndex = 0;
+        for (const report of operation.frame.reports) {
+          if (controller.signal.aborted) throw operationFailure('cancelled');
+          if (operation.generation !== this.generation || this.currentState !== 'connected') {
+            throw operationFailure('stale-generation');
+          }
+          if (reportIndex === 0) {
+            operation.framesAttempted += 1;
+            this.notifyContinuousOperation(operation);
+          }
+          const reportStartedAt = this.now();
+          const remainingFrameMs = Math.min(frameDeadline, operation.deadlineAt) - reportStartedAt;
+          const timeoutMs = Math.floor(Math.min(GHOUL_MK2_RGB_REPORT_DEADLINE_MS, remainingFrameMs));
+          if (timeoutMs < 1) {
+            throw operationFailure(reportStartedAt >= operation.deadlineAt
+              ? 'overall-timeout' : 'report-timeout');
+          }
+          const reportDeadline = reportStartedAt + timeoutMs;
+          operation.currentFrameReportsSubmitted += 1;
+          const reply = await this.transport.transmitOutputReport(report, timeoutMs, controller.signal);
+          if (this.now() >= reportDeadline || this.now() >= frameDeadline) {
+            throw operationFailure('report-timeout');
+          }
+          if (this.now() >= operation.deadlineAt) throw operationFailure('overall-timeout');
+          if (operation.generation !== this.generation || this.currentState !== 'connected') {
+            throw operationFailure('stale-generation');
+          }
+          replyValidator.accept(report, reply);
+          operation.reportsAcknowledged += 1;
+          this.notifyContinuousOperation(operation);
+          reportIndex += 1;
+        }
+
+        if (!replyValidator.complete) throw operationFailure('protocol-error');
+        operation.framesAcknowledged += 1;
+        operation.currentFrameReportsSubmitted = 0;
+        this.notifyContinuousOperation(operation);
+        if (operation.framesAttempted >= operation.configuration.maxFrames) {
+          operation.stopReason = 'frame-limit';
+          break;
+        }
+        scheduledStartAt = frameStartedAt + operation.configuration.frameSchedulingIntervalMs;
+      }
+      operation.state = 'succeeded';
+    } catch (error) {
+      terminalError = error;
+      const errorCode = operationError(error);
+      const interruptedFrame = operation.currentFrameReportsSubmitted > 0;
+      const definiteRejection = errorCode === 'device-rejected'
+        && operation.reportsAcknowledged === frameReportsAcknowledgedBeforeStart;
+      operation.errorCode = errorCode;
+      if (errorCode === 'cancelled' || errorCode === 'shutdown') {
+        operation.cancellationReason ??= errorCode === 'shutdown' ? 'shutdown' : 'requested';
+        if (operation.cancellationReason === 'shutdown') {
+          operation.disconnectOrShutdownReason = 'shutdown';
+          operation.stopReason = 'shutdown';
+        } else {
+          operation.stopReason = 'cancelled';
+        }
+      } else if (errorCode === 'disconnected') {
+        operation.disconnectOrShutdownReason = 'disconnect';
+        operation.stopReason = 'disconnect';
+      } else if (interruptedFrame && !definiteRejection) {
+        operation.stopReason = 'uncertain-delivery';
+      } else if (operation.stopReason !== 'insufficient-time') {
+        operation.stopReason = 'failure';
+      }
+      operation.state = interruptedFrame && !definiteRejection ? 'uncertain'
+        : errorCode === 'cancelled' || errorCode === 'shutdown' ? 'cancelled' : 'failed';
+    }
+
+    if (controller.signal.aborted && operation.state === 'succeeded') {
+      operation.errorCode = 'cancelled';
+      operation.state = operation.currentFrameReportsSubmitted > 0 ? 'uncertain' : 'cancelled';
+      if (operation.cancellationReason === 'shutdown' || this.stopped) {
+        operation.cancellationReason = 'shutdown';
+        operation.disconnectOrShutdownReason = 'shutdown';
+        operation.stopReason = 'shutdown';
+      } else {
+        operation.cancellationReason = 'requested';
+        operation.stopReason = operation.state === 'uncertain' ? 'uncertain-delivery' : 'cancelled';
+      }
+    }
+    this.markContinuousTransmissionEnded(operation);
+    if (prepared) {
+      if (operation.state === 'succeeded' && !controller.signal.aborted && !this.stopped) {
+        if (this.currentState === 'connected') this.transition('disconnecting');
+        this.generation += 1;
+        operation.generation = this.generation;
+        const cleanupDeadline = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
+        try {
+          if (cleanupDeadline - this.now() < 1) throw operationFailure('overall-timeout');
+          this.cleanupInProgress = true;
+          await this.transport.finishRgbOperation(cleanupDeadline, controller.signal);
+          if (this.now() >= cleanupDeadline) throw operationFailure('overall-timeout');
+          this.cleanupInProgress = false;
+          this.currentError = null;
+          this.transition('disconnected');
+          operation.cleanupCompletedAt = this.timestampNow();
+        } catch (error) {
+          this.cleanupInProgress = false;
+          const cleanupError = operationError(error);
+          operation.errorCode = cleanupError === 'report-timeout' ? 'overall-timeout' : cleanupError;
+          operation.state = operation.framesAttempted > 0 ? 'uncertain' : 'failed';
+          if (operation.cancellationReason === 'shutdown' || this.stopped) {
+            operation.cancellationReason = 'shutdown';
+            operation.disconnectOrShutdownReason = 'shutdown';
+            operation.stopReason = 'shutdown';
+          } else if (operation.cancellationReason === 'requested') {
+            operation.stopReason = operation.framesAttempted > 0 ? 'uncertain-delivery' : 'cancelled';
+          } else {
+            operation.stopReason = operation.framesAttempted > 0 ? 'uncertain-delivery' : 'failure';
+          }
+          await this.invalidateContinuousConnection(operation, error);
+        }
+      } else {
+        await this.invalidateContinuousConnection(operation, terminalError ?? operationFailure('cancelled'));
+      }
+    } else if (preparationStarted) {
+      await this.invalidateContinuousConnection(operation, terminalError ?? operationFailure('io-error'));
+    }
+    if (!operation.errorCode && operation.stopReason === null) operation.stopReason = 'duration-limit';
+    return this.continuousSnapshot(operation);
+  }
+
+  private async invalidateContinuousConnection(
+    operation: PendingContinuousRgbOperation,
+    error: unknown,
+  ): Promise<void> {
+    if (operation.generation === this.generation) {
+      if (this.currentState === 'connected') this.transition('disconnecting');
+      this.generation += 1;
+      operation.generation = this.generation;
+    }
+    this.currentError = toPeripheralErrorCode(error);
+    this.cleanupInProgress = true;
+    try {
+      await this.transport.abort();
+      operation.cleanupCompletedAt = this.timestampNow();
+    } catch {
+      this.cleanupBlocked = true;
+    } finally {
+      this.cleanupInProgress = false;
+    }
+    if (!this.stopped) this.transition('error');
+  }
+
+  private markContinuousTransmissionEnded(operation: PendingContinuousRgbOperation): void {
+    if (operation.transmissionEndMonotonic !== undefined) return;
+    operation.transmissionEndMonotonic = this.now();
+    operation.transmissionEndedAt = this.timestampNow();
+  }
+
+  private continuousSnapshot(operation: PendingContinuousRgbOperation): ContinuousRgbOperationResult {
+    return Object.freeze({
+      id: operation.id,
+      generation: operation.generation,
+      state: operation.state,
+      requestedRgb: operation.requestedRgb,
+      encodedRgb: operation.requestedRgb,
+      framesAttempted: operation.framesAttempted,
+      framesAcknowledged: operation.framesAcknowledged,
+      reportsAcknowledged: operation.reportsAcknowledged,
+      startedAt: operation.startedAt,
+      endedAt: operation.endedAt ?? null,
+      transmissionEndedAt: operation.transmissionEndedAt ?? null,
+      cleanupCompletedAt: operation.cleanupCompletedAt ?? null,
+      actualElapsedDurationMs: Math.max(0,
+        (operation.completionMonotonic ?? this.now()) - operation.startMonotonic),
+      transmissionElapsedDurationMs: Math.max(0,
+        (operation.transmissionEndMonotonic ?? this.now()) - operation.startMonotonic),
+      cancellationReason: operation.cancellationReason,
+      disconnectOrShutdownReason: operation.disconnectOrShutdownReason,
+      stopReason: operation.stopReason,
+      physicalObservation: null,
+      errorCode: operation.errorCode,
+    });
+  }
+
+  private notifyContinuousOperation(operation: PendingContinuousRgbOperation): void {
+    try {
+      this.onContinuousRgbOperationChange?.(this.continuousSnapshot(operation));
+    } catch {
+      // Observers cannot change frame scheduling, USB output, or operation results.
+    }
+  }
+
+  private finishContinuousOperation(operation: PendingContinuousRgbOperation): void {
+    if (operation.settled) return;
+    operation.settled = true;
+    operation.completionMonotonic = this.now();
+    operation.endedAt = this.timestampNow();
+    if (operation.externalSignal && operation.externalAbort) {
+      operation.externalSignal.removeEventListener('abort', operation.externalAbort);
+    }
+    const result = this.continuousSnapshot(operation);
+    this.notifyContinuousOperation(operation);
+    operation.resolve(result);
+  }
+
   private async invalidateConnection(
     operation: PendingRgbOperation,
     error: unknown,
@@ -492,10 +1040,13 @@ export class PeripheralManager {
     }
     const peripheralCode = toPeripheralErrorCode(error);
     this.currentError = peripheralCode;
+    this.cleanupInProgress = true;
     try {
       await this.transport.abort();
     } catch {
-      // The transport owns helper termination and handle cleanup.
+      this.cleanupBlocked = true;
+    } finally {
+      this.cleanupInProgress = false;
     }
     if (!this.stopped) this.transition('error');
   }
@@ -632,4 +1183,63 @@ function operationError(error: unknown): KeyboardRgbOperationError {
 
 function operationFailure(code: KeyboardRgbOperationError): Error & { code: KeyboardRgbOperationError } {
   return Object.assign(new Error(code), { code });
+}
+
+function isValidContinuousRgbConfiguration(value: ContinuousRgbSafetyConfiguration): boolean {
+  return Number.isSafeInteger(value.maxOperationDurationMs) && value.maxOperationDurationMs > 0
+    && value.maxOperationDurationMs <= 2_147_483_647
+    && Number.isSafeInteger(value.maxFrames) && value.maxFrames > 0
+    && Number.isSafeInteger(value.frameSchedulingIntervalMs) && value.frameSchedulingIntervalMs > 0
+    && value.frameSchedulingIntervalMs <= 2_147_483_647;
+}
+
+function rejectedContinuousResult(
+  id: string,
+  generation: number,
+  errorCode: ContinuousRgbOperationResult['errorCode'],
+  requestedRgb: GhoulMk2Rgb | null,
+  details: Partial<ContinuousRgbOperationResult> = {},
+): ContinuousRgbOperationResult {
+  return Object.freeze({
+    id,
+    generation,
+    state: details.state ?? 'failed',
+    requestedRgb,
+    encodedRgb: null,
+    framesAttempted: 0,
+    framesAcknowledged: 0,
+    reportsAcknowledged: 0,
+    startedAt: details.startedAt ?? null,
+    endedAt: details.endedAt ?? null,
+    transmissionEndedAt: details.transmissionEndedAt ?? null,
+    cleanupCompletedAt: null,
+    actualElapsedDurationMs: 0,
+    transmissionElapsedDurationMs: 0,
+    cancellationReason: details.cancellationReason ?? null,
+    disconnectOrShutdownReason: details.disconnectOrShutdownReason ?? null,
+    stopReason: details.stopReason ?? (errorCode === 'cancelled' ? 'cancelled' : 'failure'),
+    physicalObservation: null,
+    errorCode,
+  });
+}
+
+async function waitUntilMonotonic(
+  deadlineAt: number,
+  now: () => number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) throw operationFailure('cancelled');
+  const remainingMs = deadlineAt - now();
+  if (remainingMs <= 0) return;
+  await new Promise<void>((resolveWait, rejectWait) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolveWait();
+    }, remainingMs);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      rejectWait(operationFailure('cancelled'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }

@@ -226,6 +226,32 @@ describe('WindowsHidTransport', () => {
     expect(operationChannel.terminated).toBe(1);
   });
 
+  it('keeps one prepared helper session across two complete sequential frames', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    const frame = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 });
+    await transport.prepareRgbOperation(deadlineAfter(1_000));
+
+    for (let frameIndex = 0; frameIndex < 2; frameIndex += 1) {
+      for (const report of frame.reports) {
+        await transport.transmitOutputReport(report, 200);
+      }
+    }
+    await transport.finishRgbOperation(deadlineAfter(1_000));
+
+    expect(channel.requests.map(line => line.split(' ')[2])).toEqual([
+      'DISCOVER', 'OPEN',
+      ...Array(14).fill('REPORT'),
+      'CLOSE', 'QUIT',
+    ]);
+    expect(channel.requests.filter(line => line.includes(' REPORT ')).map(line => {
+      const encoded = line.split(' ')[4]!;
+      return Number.parseInt(encoded.slice(10, 12), 16)
+        | (Number.parseInt(encoded.slice(12, 14), 16) << 8);
+    })).toEqual([0, 56, 112, 168, 224, 280, 336, 0, 56, 112, 168, 224, 280, 336]);
+    expect(channel.terminated).toBe(1);
+  });
+
   it('closes the HID handle and normally terminates without rediscovery inside the remaining deadline', async () => {
     let now = 0;
     const channel = new FakeChannel();
@@ -451,6 +477,36 @@ describe('WindowsHidTransport', () => {
     controller.abort();
     await expect(operation).rejects.toMatchObject({ code: 'cancelled' });
     expect(channel.terminated).toBeGreaterThan(0);
+  });
+
+  it('cancels a bounded connection check through the existing helper session', async () => {
+    const channel = new FakeChannel();
+    let markPollStarted!: () => void;
+    const pollStarted = new Promise<void>(resolve => { markPollStarted = resolve; });
+    channel.onExchange = command => {
+      if (command !== 'POLL') return defaultResponse(command);
+      markPollStarted();
+      return new Promise<string>(() => undefined);
+    };
+    const transport = createTransport(channel);
+    await transport.open();
+    const controller = new AbortController();
+    const operation = transport.isConnected(deadlineAfter(500), controller.signal);
+    await pollStarted;
+    controller.abort();
+
+    await expect(operation).rejects.toMatchObject({ code: 'cancelled' });
+    expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual(['OPEN', 'POLL']);
+    expect(channel.terminated).toBeGreaterThan(0);
+  });
+
+  it('reports when forced helper termination did not release the session', async () => {
+    const channel = new FakeChannel();
+    channel.onForceTerminate = () => { throw new Error('private termination detail'); };
+    const transport = createTransport(channel);
+    await transport.open();
+
+    await expect(transport.abort()).rejects.toMatchObject({ code: 'helper-timeout' });
   });
 
   it('refuses non-Windows or non-x64 runtimes before launching a helper', async () => {
