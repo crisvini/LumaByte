@@ -1,0 +1,280 @@
+﻿# LumaByte Ghoul MK2 RGB integration plan
+
+## 1. Executive summary
+
+Add the Mancer Ghoul MK2 as an independent USB peripheral. Keep Tuya lamp execution and history in `DeviceRuntime`. A small API coordinator lets one saved group command reach both runtimes and report each member’s outcome. **Shared color. Independent effects.** Mixed-group RGB and shared presets never dispatch effect commands.
+
+Start with one explicitly requested, temporary RGB frame. Use a monotonic operation deadline, qualify the keyboard’s RGB range before exposing it, and require separate physical evidence for repeated transmission. Roll back keyboard functionality by disabling the peripheral subsystem in a v2-capable build so all newer lamp and group data stays available.
+
+## 2. Current repository architecture
+
+| Area | Relevant source and implications |
+|---|---|
+| Tuya execution | `src/server/device-runtime.ts` owns each lamp client, ordered queue, reconciliation, and command history. It already exposes `submitCollectiveCommand` for group fan-out. The 150 ms interval, 100 outstanding commands per queue, coalescing, read-before-retry, and terminal-only history eviction remain in place. |
+| API and contracts | `src/server/api.ts` resolves targets, submits commands, and normalizes results. `src/server/app.ts` applies loopback request guards. `src/shared/contracts.ts` defines lamp-specific state, groups with `deviceIds`, and full-state presets and favorites. `src/shared/aggregate-state.ts` handles lamp aggregation. |
+| Persistence | `src/server/state-schema.ts` validates v1 and its references. `src/server/state-store.ts` serializes writes, atomically replaces the primary, and retains a backup. Its current reader treats unknown schemas like other invalid snapshots. The v2 reader needs an explicit incompatible-schema outcome before backup recovery. |
+| React | `src/web/App.tsx`, `api.ts`, and `use-lumabyte.ts` handle navigation and revisioned state. `ControlPanel.tsx` currently uses a native color input plus HEX/RGB fields. The keyboard UI will use Ant Design ColorPicker and reuse existing RGB helpers. |
+| Windows lifecycle | `src/server/index.ts` composes and shuts down the runtime. `scripts/lumabyte.ps1` owns Password/AtLogon task actions and checks current commands before migration. `README.md` reports completed migration to `main`, while `AGENTS.md` and the Phase 7 record describe migration as pending. Git state cannot establish the live task’s checkout. Stage 7 requires owner-authorized, read-only verification. |
+
+## 3. Confirmed hardware capabilities
+
+The verified Mancer/EVision Ghoul MK2 fingerprint is USB `320F:5078`, revision `0103`, interface `MI_01`, top-level vendor Usage Page `FF1C`, Usage `0092`, report ID `0x04`, and 64-byte Input and Output reports including the report ID. The verified collection declares no Feature report. The authorized interactive test used `HidD_SetOutputReport` with GHOUL closed. All seven reports for one `0x12` frame received correlated status `00` replies. The owner saw `#FE0000` and then saw the original blue `Corrugated` effect return. The duration was unmeasured. [Repository feasibility report](mancer-ghoul-mk2-feasibility.md)
+
+The original GitLab captures were reanalyzed in memory using only vendor Output transfers and corresponding vendor replies. Across all three colors, the 384-byte payload contained 128 three-byte slots with the same 119 active positions and nine zero slots. The final report declared 48 payload bytes and retained eight captured tail bytes covered by the checksum. Each complete frame received seven matching acknowledgements. No active RGB payload contained `0xFF`. The captures show channel order for their primary colors. They do not establish the meaning of unobserved channel values. [Original OpenRGB captures](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/4210)
+
+| Capture | Complete frames | Active slot bytes | Median frame duration | Median gap between frame starts |
+|---|---:|---|---:|---:|
+| Red | 459 | `FE 00 00` | 13.502 ms | 31.111 ms |
+| Green | 431 | `00 FE 00` | 13.501 ms | 30.899 ms |
+| Blue | 445 | `00 00 FE` | 13.541 ms | 30.993 ms |
+
+Across the three captures, correlated replies took 0.726–2.884 ms and complete acknowledged frames took 11.366–14.627 ms. Frame-start gaps ranged from 14.513 to 44.666 ms. These measurements describe the captured OEM traffic. They establish neither an application timeout nor a required refresh interval. The `DeviceOff` capture contained no vendor Output command on interface 1. [Original OpenRGB captures](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/4210)
+
+## 4. Unverified capabilities
+
+The three traces establish RGB byte ordering for the captured primaries. Only red has local visual confirmation. The behavior of `0xFF`, the complete channel range, blended colors, low intensities, all-zero RGB, color readback, display duration, and sustained transmission remain unverified. The traces provide no evidence that `0xFF` is reserved or that firmware scales color intensity linearly.
+
+Persistence, effect selection, brightness, speed, direction, lighting off, per-key mapping, concurrent use with other RGB applications, multi-unit behavior, and production Session 0 access also require qualification. Mancer advertises 18 effects. That supports testing effect selection without establishing the commands, supported settings, or effect names for LumaByte. [Mancer’s product specification](https://mancer.com.br/p/teclado-mecanico-gamer-mancer-ghoul-mk2-rgb-abnt2-switch-huano-marrom-preto-mcr-ghm2-rgb01bw/)
+
+## 5. Functional requirements
+
+- Automatically discover verified hardware. Allow explicit registration and naming, report connection state and capabilities, and reconnect only to an unambiguously matched registration.
+- Provide individual uniform RGB, editable HEX and RGB, favorite colors, RGB presets, and individually configured effects once validated. Keep startup, registration, and reconnect free of lighting commands.
+- Support saved groups containing lamps and keyboards. Preserve existing lamp-only groups, selections, All Lights commands, full-state presets, favorites, bookmarks, White Mode, and CCT.
+- Use native Windows, portable Node.js 24, npm, strict TypeScript, Fastify, React/Vite, Ant Design, and Ant Design Icons. Defer additional peripherals, per-key patterns, media synchronization, scenes, and automation.
+
+## 6. Individual keyboard control
+
+Add a Peripherals view with registration, rename, model, connection state, capabilities, and last command result. Use an alpha-disabled Ant Design ColorPicker, synchronized six-digit HEX and integer RGB fields, favorite colors, and RGB presets. Editing or selecting a swatch updates the preview. **Apply temporary color** is the action that submits a write. [Ant Design ColorPicker](https://ant.design/components/color-picker/)
+
+Show the requested color, protocol acknowledgement, and observed current color independently. A user can see that the keyboard acknowledged a request while current color remains unknown. Expose effect and effect-specific controls only when verified for that keyboard profile. One keyboard’s command can affect only that keyboard’s queue and settings.
+
+## 7. Mixed group control
+
+A group such as **Gaming Setup** can contain two Tuya lamps and one Ghoul MK2. Store typed member references `{ type: 'lamp' | 'keyboard', id }`, preserving membership order. Resolve and deduplicate members at acceptance, create one operation ID, and record all result slots before dispatch. An unavailable, unsupported, failed, or superseded member does not prevent dispatch to the others. Successful members stay applied. Later group edits do not change the accepted operation’s membership.
+
+For current group color, show **Uniform** only when all applicable members are online and their comparable observed values match. Show **Mixed** when known values differ. Show **Unknown** for incomplete observations, **Unavailable** when all applicable members are offline, and **Not applicable** when no member has applicable RGB. Report unsupported and offline members separately. A keyboard acknowledgement does not supply current-color evidence. Keep lamp power, brightness, White Mode, and CCT on their existing lamp aggregation path.
+
+## 8. Shared color and independent effects
+
+A group RGB command sends the same requested RGB through each compatible member’s existing color semantics. Lamps retain their current power and brightness behavior and Tuya conversion. Keyboards accept only values in their qualified profile. Keep the requested RGB, the encoded device value, and any physical observation distinct. An out-of-profile keyboard reports `unsupported` while other eligible members proceed.
+
+Remove the proposed `min(channel, 254)` conversion. Use identity byte encoding for qualified values and reject values outside the verified profile. A full-byte profile requires Stage 2 evidence. If an endpoint is unqualified or behaves unexpectedly, keep it unavailable and report the limitation. A restricted profile can ship only if the supported range is independently verified and the owner approves that release scope.
+
+RGB favorites and presets store color alone. They can briefly obscure a keyboard’s effect while sending a live override, and they never change its configured effect. End the override by ceasing transmission and releasing the vendor handle. Any future effect command targets one keyboard and settles its temporary RGB operation before effect execution. Group dispatch has no effect-selection action.
+## 9. Proposed architecture
+
+```text
+React → loopback Fastify
+          ├─ existing lamp-only routes → Tuya DeviceRuntime
+          └─ peripheral and mixed operations → API coordinator
+                  ├─ existing Tuya collective submission for lamp members
+                  └─ PeripheralManager → Ghoul MK2 protocol → Windows HID helper
+```
+
+Keep the lamp runtime’s client ownership, queue settings, retry and reconciliation behavior, revisioning, and history storage. The coordinator owns only the public record for keyboard and mixed operations. It submits lamp members through `submitCollectiveCommand`, with one runtime command ID for the lamp subset, and submits keyboard members through `PeripheralManager`. A full lamp queue or full lamp history produces a lamp member failure and leaves keyboard dispatch independent. The coordinator has a separate bounded history that protects active records and checks capacity before dispatch.
+
+Add one optional synchronous, read-only result notification at the existing lamp history write point. Publish a detached result after the lamp runtime records it. The coordinator copies matched updates into its operation before runtime history can evict a terminal result. Polling `commandResults()` alone can miss an entry that finishes and is evicted between polls. The notification lets mixed history capture terminal lamp outcomes without moving or duplicating the runtime’s history. Keep it failure-isolated, omit it for existing callers, and ensure it cannot change a runtime record, throw into queue execution, or initiate dispatch. Use the submission return to detect admission and preserve more recent states already seen by the notification.
+
+Suppress coordinator-owned lamp bookkeeping rows in the legacy API projection while the corresponding runtime records remain present. Keep the suppression bookkeeping bounded by the runtime’s retained records, including after the public mixed result is evicted. Leave lamp-only request routing and result shapes intact. Test that observer failures, coalescing across lamp-only and mixed commands, and history pressure preserve the current lamp behavior.
+
+## 10. Windows HID transport recommendation
+
+Use a small source-built Windows x64 helper with inbox SetupAPI and HID APIs. Enumerate and revalidate the exact vendor collection before opening it. Use the proven `HidD_SetOutputReport` path and overlapped `ReadFile` for correlated vendor replies. Build with MSVC and the Windows SDK outside the runtime environment. Package the executable outside the static web root and launch it hidden from portable Node 24 using an absolute path and private inherited pipes. `node-hid` remains a candidate if its packaged API demonstrates equivalent Output transport and bounded behavior. [Microsoft HID collection discovery](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/finding-and-opening-a-hid-collection), [Microsoft HID Output guidance](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/sending-hid-reports), [node-hid platform and API documentation](https://github.com/node-hid/node-hid)
+
+Allow one LumaByte writer per keyboard across interactive and background sessions. Use a Windows global mutex scoped to a private collection fingerprint and restricted to the owner and SYSTEM. Qualify operation with other RGB applications closed. Keep standard keyboard input collections outside the helper. Map contention and access failures to normalized availability. [Microsoft kernel object namespaces](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)
+
+**Single-frame deadline.** After verified handle acquisition, start a monotonic overall deadline before sending the frame to the ready helper. Use a provisional 1,000 ms overall budget and a provisional 200 ms cap per report. For report `i`, set `reportDeadline = min(operationDeadline, now + reportCap)`. This sub-budget includes submission, reply wait, and validation. Recompute the remaining time before each send and wait. Send report `i + 1` only after the matching reply for report `i` validates. Seven full report caps would total 1,400 ms. The 1,000 ms overall deadline takes precedence, so later reports can receive less time or never start. Use monotonic clocks in both processes, pass remaining time to the helper, and have the parent enforce its own deadline independently. These values are failure ceilings for qualification, with no promise about visual duration. [Node.js monotonic performance timer](https://nodejs.org/docs/latest-v24.x/api/perf_hooks.html#performancenow)
+
+**Abort and recovery.** Stop issuing reports on timeout, disconnect, invalid reply, or cancellation. Cancel pending reads and close the vendor handle. The parent can terminate its own helper if the synchronous Output call stalls. Keep the device unavailable until the old helper and handle are gone. Cancellation can race delivery, so mark an interrupted frame as uncertain, invalidate its connection generation, and require a new explicit request. Never retry or resume a partially delivered frame. [Microsoft `HidD_SetOutputReport`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_setoutputreport), [Microsoft I/O cancellation](https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations)
+
+**Repeated transmission.** The initial strategy is one frame per Apply. Keep repeated transmission disabled unless Stage 2 demonstrates sustained visible RGB and effect restoration, and Stage 7 confirms it in the supported production context. If qualified, choose the cadence and hard time and frame-count bounds from measured results. Allow one frame at a time, schedule from the actual prior start, skip missed opportunities, and stop at the overall deadline. Never accumulate or send catch-up frames. The captured median near 31 ms is a trial reference.
+
+## 11. Session 0 validation strategy
+
+Use a separate owner-approved native Windows validation environment for the Stage 1 production-build test. Use `scripts/lumabyte.ps1` and the same limited Password/AtLogon configuration as production. Verify Session ID `0`, the expected account/profile, helper launch, exact collection match, and successful open/close with zero HID reports. Test denied access, a missing or busy keyboard, and normal typing. [Microsoft Task Scheduler logon types](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype)
+
+In Stage 7, confirm the actual production checkout and existing task configuration read-only before scheduling qualification. Record the scheduler-owned `127.0.0.1:4780` listener, Session 0, HTTP/storage health, known lamp state, and successful vendor handle access. Any keyboard write belongs to a separately approved test after that preflight. A failure in Session 0 keeps production keyboard control disabled. Preserve Password/AtLogon and the same DPAPI profile. Use contemporaneous evidence because the recorded Task Scheduler Operational history is unavailable.
+
+## 12. Backend API and contracts
+
+- Extend `GET /api/v1/state` with normalized peripherals, opaque registration candidates, RGB presets, and `peripheralCommands` for keyboard and mixed operation results. Keep legacy `commands` for legacy requests. Include peripheral changes in the existing `(bootId, revision)` state flow. Keep Tuya health counts and lamp projections compatible.
+- Add `POST /api/v1/peripherals` and `PATCH`/`DELETE` `/api/v1/peripherals/:id` for registration, rename, and removal. Revalidate candidate generation, fingerprint, and uniqueness during registration. Removal updates stored references without sending a device command.
+- Extend `POST /api/v1/commands` with a keyboard target and an RGB-preset action. Keep the existing `color` action for saved group RGB and individual keyboard RGB. Use RGB-only CRUD under `/api/v1/rgb-presets`. Legacy full-state presets retain lamp behavior. A keyboard in a mixed group reports `unsupported` for a full-state preset, power, mode, CCT, or other action outside its capabilities. Return HTTP `202` and one public operation ID for accepted commands.
+- Accept typed `members` for group writes and preserve legacy `deviceIds` for lamp-only requests. In mixed responses, `deviceIds` is the lamp projection and `members` contains the complete membership. Reject a legacy membership edit that would discard a keyboard. Allow name-only edits.
+- Use `requested` and `pending` for active results, with `transmitting` as keyboard progress. `acknowledged` means all required keyboard replies were validated. Existing lamp `confirmed` keeps its matching read/event meaning. A fully successful mixed operation containing keyboard acknowledgements reports `acknowledged`. Differing terminal success and failure outcomes report `partial`. Keep physical observation separate. Update the PowerShell idleness check to validate both histories, including active mixed commands and terminal acknowledgements. Keep it compatible with legacy servers that only expose `commands`.
+
+## 13. Storage and migration strategy
+
+Use one v2 snapshot in the existing mode-specific Local AppData store. Convert v1 lamp `deviceIds` to typed lamp members in place, preserving group IDs, names, group order, and member order. Preserve lamp registrations, LAN settings, preferences, full-state presets, favorites, public IDs, and revisions. Initialize keyboard registrations and RGB assets empty. Keep DPAPI credential files outside this process. Persist private keyed identity fingerprints instead of USB paths or raw identifiers. Changed or ambiguous identity requires explicit rebinding.
+
+Treat migration as a storage transaction before the first v2 mutation. Validate the v1 source, write and verify a protected v1 checkpoint, then atomically publish its equivalent v2 backup before replacing the primary with the same validated v2 state. The conversion keeps the revision. Subsequent application mutations increment it through the existing single-writer path. A restart between v2 backup and primary publication can complete migration only when the valid v1 primary converts to the same v2 backup. A v2 primary bypasses conversion. An unexplained version or revision mismatch stops automatic writes and preserves the files.
+
+Classify each primary and backup as missing, corrupt, supported, or unsupported newer schema before attempting recovery or rotation. An unsupported newer schema blocks automatic writes and remains byte-for-byte intact. A corrupt primary may recover from a valid v2 backup and must surface recovered status. If only the archived v1 checkpoint is available after migration, preserve it for owner-directed recovery without restoring it automatically. A missing backup with a valid primary permits operation and is repaired by the next successful atomic write. If no valid live copy remains for an existing installation, report storage unavailable and preserve the artifacts. Ordinary backup recovery can recover only the last valid backup revision. It is separate from feature rollback.
+
+**Feature rollback uses the current v2-capable build with HID disabled.** Keep the JSON v2 reader and writer active, allow lamp controls and edits, and retain keyboard registrations, mixed memberships, RGB assets, and all newer lamp changes. Existing mixed groups continue to accept lamp actions with keyboard members reported unavailable. Re-enabling HID recovers those registrations and groups without replaying commands. Keep a verified v2-capable release build available. An older v1 binary is outside the live-data rollback path and may be used only with isolated compatible data.
+
+## 14. Frontend UX
+
+Use Dark Mode exclusively through the application’s Ant Design `ConfigProvider`, `theme.darkAlgorithm`, and centralized tokens. Stage 0 must approve the successor theme because `AGENTS.md`, the consolidated plan, and the design system specify Light Mode. Preserve the logo, favicon, browser title, Geist fonts, discovery panel, scrollbar layout, responsive behavior, and unrelated lamp workflows. Historical Phase 6 records still describe the delivered light interface. [Ant Design theme customization](https://ant.design/docs/react/customize-theme/)
+
+Place the new peripheral and mixed-group workflows within the existing navigation and control-drawer patterns. Show connection status, temporary color activity, command results, and partial failure with text labels. Provide direct access to per-keyboard effects from group member rows. Verify keyboard operation, focus restoration, reduced motion, accessible announcements, contrast, mobile layouts, and 200% zoom.
+
+## 15. Eight-stage implementation roadmap
+
+All stages require the common commit gate in section 23. Each Definition of Done adds stage-specific evidence.
+
+### Stage 0 — Scope and architecture approval
+
+- **Objective and deliverables.** Approve the scope exception for this integration, the dark-only successor, the narrow runtime observation boundary, the storage rollback policy, and the physical gates. Existing files for future governance alignment are `AGENTS.md`, `docs/lumabyte-plan.md`, and `docs/design-system.md`. The expected new document is this plan.
+- **Dependencies and risks.** The current governance closes the MVP and specifies Light Mode. Record the owner’s approval before updating future governance. Use the existing research branch and preserve worktree and task restrictions.
+- **Automated tests.** Run the automated baseline. No physical tests are needed.
+- **Acceptance criteria and Definition of Done.** Record written owner approval of scope, theme, verified-color release policy, and Session 0 test conditions. Review the complete documentation diff before committing.
+- **Proposed commit.** `docs: approve Ghoul MK2 integration architecture`
+
+### Stage 1 — USB integration foundation
+
+- **Objective and deliverables.** Discover and open the verified vendor collection, track connection generations, and isolate helper failure from the lamp service. Existing files include `src/server/index.ts`, `src/server/runtime-config.ts`, and the npm build configuration. Proposed new files include `src/server/peripherals/peripheral-manager.ts`, `src/server/peripherals/windows-hid-transport.ts`, and `native/ghoul-hid/main.cpp`.
+- **Dependencies and risks.** Stage 0, the Windows toolchain, portable Node 24, and a separately authorized validation environment. Main risks are revision mismatch, cross-session access, device ownership, and blocked native I/O.
+- **Automated tests.** Mock unsupported hardware, ambiguous matches, plug/unplug, reconnect, busy handles, helper crashes, and zero startup/reconnect writes.
+- **Physical tests.** Physically verify the production build can open and close the handle in Session 0 without reports or typing interference.
+- **Acceptance criteria and Definition of Done.** Retain passing helper packaging and identity tests plus the authorized Session 0 metadata and access result. Desktop access alone cannot pass this stage.
+- **Proposed commit.** `feat(keyboard): add Ghoul MK2 USB discovery`
+
+### Stage 2 — Keyboard RGB engine
+
+- **Objective and deliverables.** Implement explicit one-frame RGB over the dedicated keyboard queue. Use the reviewed active-slot mask, seven sequential reports, captured final padding, and checksum over report bytes 3–63. Correlate report ID, command, checksum, length, offset, and status. Existing foundation files are the Stage 1 manager and transport. Proposed new files are `src/server/peripherals/ghoul-mk2-protocol.ts` and `tests/ghoul-mk2-protocol.test.ts`.
+- **Dependencies and risks.** Stage 1 and the reviewed capture evidence. Ambiguous replies, uncertain delivery, unqualified byte values, and unknown display duration restrict what can ship.
+- **Automated tests.** Check frame reconstruction, correlation, deadlines under simulated clock changes, late replies, disconnect, supersession, helper watchdog, shutdown, and zero automatic retries.
+- **Physical tests.** Run the separately authorized color and timing matrix in section 19.
+- **Acceptance criteria and Definition of Done.** Require seven matching replies and owner visual evidence for the supported representative colors and effect restoration. Record any endpoint exclusions and approved release scope. Keep repeat mode gated until distinct repeated-mode evidence exists. Record the provisional timeout settings and measured results.
+- **Proposed commit.** `feat(keyboard): implement Ghoul MK2 RGB engine`
+
+### Stage 3 — Backend API and shared contracts
+
+- **Objective and deliverables.** Add normalized peripheral and RGB contracts, typed groups, independent operation results, and v2 storage. Existing files include `src/server/api.ts`, `api-validation.ts`, `device-runtime.ts` at the optional notification boundary, `state-schema.ts`, `state-store.ts`, shared contracts, and `scripts/lumabyte.ps1` for idleness checks. Proposed new files include `src/server/mixed-command-coordinator.ts` and v1/v2 migration fixtures.
+- **Dependencies and risks.** Stage 2. Prevent cross-history result loss, shadow result leakage, premature task reconfiguration, schema downgrade, and data loss during migration.
+- **Automated tests.** Exercise legacy shapes, all new routes, candidate expiry, capability rejection, independent dispatch, saturation, publication before eviction, observer failure, idleness, and every storage scenario in section 18. No new hardware write is needed.
+- **Acceptance criteria and Definition of Done.** Require proof that lamp-only traffic still takes the existing execution path, terminal results survive runtime history eviction for mixed operations, and disable/restore preserves v2 lamp changes. Inspect the runtime diff for the notification-only change.
+- **Proposed commit.** `feat(api): add RGB peripheral control contracts`
+
+### Stage 4 — Individual keyboard interface
+
+- **Objective and deliverables.** Add registration, individual color, HEX/RGB inputs, favorite colors, RGB presets, availability, and truthful outcome display. Apply the approved dark-only tokens. Existing files include `src/web/App.tsx`, `api.ts`, `use-lumabyte.ts`, and `theme.ts`. Proposed new components are `PeripheralGrid.tsx` and `KeyboardControls.tsx`.
+- **Dependencies and risks.** Stage 3 and approved dark tokens. Risks include applying a picker preview implicitly, exposing unqualified controls, and regressing lamp usability or focus.
+- **Automated tests.** Exercise picker validation, explicit Apply, unsupported values, unknown observed state, favorites, responsive layouts, keyboard focus, and legacy lamp flows.
+- **Physical tests.** Perform a separately authorized one-keyboard browser smoke test.
+- **Acceptance criteria and Definition of Done.** Verify one explicit action produces the qualified keyboard request and that acknowledgement and visual observation are distinct. Review dark accessibility and regression evidence.
+- **Proposed commit.** `feat(ui): add individual keyboard RGB controls`
+
+### Stage 5 — Mixed group control
+
+- **Objective and deliverables.** Add typed membership editing, shared RGB and RGB presets, independent outcome rows, and mixed state. Existing files include `ManagementDialogs.tsx`, `GroupGrid.tsx`, and the lamp target summary. Proposed new files are `MixedGroupControls.tsx` and `src/shared/mixed-rgb-state.ts`.
+- **Dependencies and risks.** Stages 3 and 4. Preserve old lamp-only editors, ordering, and lamp controls while handling unavailable and unsupported mixed members.
+- **Automated tests.** Cover membership changes during commands, parallel dispatch, partial failure, supersession, observed-state aggregation, and zero effect-selection dispatch.
+- **Physical tests.** With separate authorization, exercise one mixed-group RGB command and one lamp-only CCT action.
+- **Acceptance criteria and Definition of Done.** One command ID covers both lamps and the keyboard, independent results are visible, and keyboard effect settings are preserved. Record lamp read/event confirmation and separate keyboard acknowledgement and owner visual observations.
+- **Proposed commit.** `feat(groups): support mixed RGB lighting groups`
+
+### Stage 6 — Advanced keyboard controls
+
+- **Objective and deliverables.** Qualify individually addressed effects and, where safe, effect-specific color, brightness, speed, direction, lighting off, and persistence. Extend the existing peripheral protocol, capability contracts, and `KeyboardControls.tsx` only for verified controls. The proposed new file is `docs/research/mancer-ghoul-mk2-capability-validation.md`. Record any per-key findings for future work.
+- **Dependencies and risks.** Stage 5 and separate approval for each new write family. Potentially persistent configuration writes require a verified recovery method before testing.
+- **Automated tests.** Verify disabled-by-default capabilities, valid ranges, individual targeting, independent keyboard effects, and rejection through group commands or presets.
+- **Physical tests.** Physically demonstrate each enabled action and safe restoration on the verified revision. Certifying two physical keyboards requires a test with distinct baselines and a change addressed to one keyboard.
+- **Acceptance criteria and Definition of Done.** Every exposed advanced control has explicit hardware evidence. If effect selection cannot be qualified, leave it unavailable and apply the Stage 0 release decision for RGB-only operation.
+- **Proposed commit.** `feat(keyboard): add validated lighting effects and controls`
+
+### Stage 7 — Stabilization and release
+
+- **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive dark visuals. Existing files include `README.md`, `docs/project-structure.md`, and `docs/testing.md`. Add a sanitized release evidence record under `docs/research`.
+- **Dependencies and risks.** Stage 6, owner-approved production access, and verification of the active checkout. Keep the keyboard subsystem opt-in while qualifying Session 0 and rollback.
+- **Automated tests.** Run the full automated suites, native package smoke tests, security and accessibility review, and v2 disable/re-enable test.
+- **Physical tests.** Perform the authorized read-only production preflight and separate physical tests for keyboard RGB, effect restoration, reconnect, cancellation, and normal typing.
+- **Acceptance criteria and Definition of Done.** Record Session 0 acknowledgement and owner visual evidence, lamp and task regression results, and proof that disabling HID retains newer v2 lamp data. Require release review before any separately approved deployment, merge, or push.
+- **Proposed commit.** `test: stabilize Ghoul MK2 integration`
+## 16. Stage dependencies
+
+Proceed in order from Stage 0 through Stage 7. Qualify vendor handle access before lighting writes. Qualify RGB and recovery before publishing capabilities. Stabilize individual controls before adding mixed-group UI. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
+
+## 17. Acceptance criteria
+
+- A registered keyboard can apply a qualified temporary color and show accurate connection, acknowledgement, and observed-state information.
+- One saved mixed-group operation targets every compatible member independently. The UI shows pending, confirmed, acknowledged, unavailable, unsupported, failed, and superseded outcomes as applicable. A member failure leaves successful members applied.
+- Shared RGB and RGB presets preserve each keyboard’s effect configuration. Any qualified effect selector affects only its target keyboard.
+- Existing lamp execution, discovery, controls, selections, favorites, presets, White Mode, CCT, and background operation pass regression checks.
+- Feature rollback preserves v2 and ongoing lamp operation. The production keyboard release requires Session 0 access, secure packaging, and documented physical qualification.
+
+## 18. Automated testing strategy
+
+Use Vitest for contracts, framing, color validation, aggregation, and migration. Use the existing Node backend suite for API injection, real queue integration with fake clients, observer isolation, history eviction, deadline and cancellation races, and shutdown. Use React Testing Library and Playwright for the dark UI and command feedback. Use the existing PowerShell suites for task ownership, safe migration, idleness, and DPAPI with synthetic credentials.
+
+| Required storage case | Acceptance |
+|---|---|
+| Interrupted migration or write | Inject failure before and after checkpoint, backup, and primary publication. The next open finds a valid generation or stops safely. Original lamp data and the checkpoint survive. |
+| Corrupt primary | Recover a valid v2 backup and report recovery. Preserve the corrupt file and never restore the pre-v2 checkpoint automatically. |
+| Missing backup | A valid primary opens and can safely recreate a backup. With no valid live snapshot for an existing installation, storage stays unavailable without creating empty replacement data. |
+| Repeated migration | IDs, names, group and member order, membership, presets, favorites, and lamp settings match the original. Reopening an already migrated store does not duplicate entries or run conversion again. |
+| Unsupported newer schema | A newer primary or backup blocks automatic recovery and rotation. Verify byte-for-byte preservation and clear health reporting. |
+| Rollback after v2 lamp changes | Change a lamp name, group membership, and favorite under v2. Disable HID and restart the v2 build. All changes and the retained keyboard records survive. |
+| HID disabled while lamps operate | The helper is never spawned, lamp discovery and commands still work, mixed groups can control lamps, and keyboard members report unavailable. Re-enable without replay. |
+
+## 19. Physical validation strategy
+
+Obtain explicit owner authorization for each physical test and command family. Record the keyboard’s baseline effect, close competing RGB applications, and stop on unexpected behavior or typing interference. Record submitted RGB, encoded bytes, native transport result, correlated acknowledgement, and visual observation in separate fields. Record observed duration and effect restoration without making a colorimetric claim from visual inspection.
+
+| Test | Required evidence |
+|---|---|
+| Pure red | Reproduce `#FE0000`, then compare `#FF0000`. Record acknowledgement, visible red, unexpected behavior, and baseline restoration. |
+| Pure green | Compare `#00FE00` and `#00FF00` to qualify the second channel and its upper endpoint. |
+| Pure blue | Compare `#0000FE` and `#0000FF` to qualify the third channel and its upper endpoint. |
+| Blended color | Use a nonsymmetric blend such as `#4080C0` to detect channel swapping or truncation. |
+| Low intensity | Use a sample such as `#010203` and record whether a change is visible. Wire acceptance alone does not establish visible low-intensity output. |
+| Black | Keep keyboard black unsupported unless a separate review and owner-approved trial establish safe semantics and recovery. The nine zero slots and `DeviceOff` trace do not establish that an all-zero frame turns the lights off. |
+
+Start with the smallest matrix above. If the profile is to claim acceptance of every RGB byte value, qualify `0–255` for each channel using documented device evidence or separately authorized bounded stepped trials with a fixed nonzero companion channel. Record the tested combinations. If `255` fails or changes behavior, advertise only the verified range and do not substitute `254`. No test result proves all possible colors look identical across devices.
+
+Measure frame and reply timing on the supported host and in Session 0. Test repeated transmission only after a visible single frame and reliable restoration are established. Require measured cadence, cancellation and unplug behavior, and restoration after transmission ceases before enabling repeated mode. No physical test was performed during this planning review.
+
+## 20. Security and regression requirements
+
+Preserve loopback-only HTTP at `127.0.0.1`, the existing local request guard, the authorized Ethernet interface for Tuya, Local AppData separation, and DPAPI CurrentUser. Keep Local Keys, credentials, raw HID reports, paths, serials, device identities, and driver errors outside public APIs and logs. Use normalized identifiers and fixed diagnostics.
+
+Keep the in-box HID driver and normal typing path. Leave firewall configuration, physical pairings, firmware, and unrelated port owners alone. Use only the existing local secure password prompt for task actions. Keep migration health checks and device verification read-only. Any later task reconfiguration or physical test needs its own authorization, and recovery must preserve the task definition, application data, and credential material.
+
+## 21. Risks and unresolved decisions
+
+| Risk or decision | Resolution for approval |
+|---|---|
+| Closed MVP scope and Light Mode governance | Stage 0 explicitly authorizes this integration and the dark-only successor before development. |
+| Full RGB range unqualified | Require verified identity encoding for the advertised range. Obtain owner approval before shipping a restricted range. |
+| Repeated RGB unqualified | Ship the qualified, clearly labeled single-frame action if its visible result and restoration are acceptable. Keep repeated transmission disabled. |
+| Effects unqualified | Keep the selector unavailable. The proposed release default is verified RGB with independent settings preserved, subject to Stage 0 approval. |
+| Unknown production checkout or HID access | Resolve the documentation discrepancy with a read-only check during authorized release work. Keep production HID disabled until the Session 0 gate passes. |
+| Newer or unrecoverable storage | Preserve all snapshots and stop automatic writes. Use the current-format reader and HID disable switch for feature rollback. |
+
+## 22. Complexity estimates
+
+| Stage | Engineer days |
+|---|---:|
+| 0 | 1–2 |
+| 1 | 2–4 |
+| 2 | 3–5 |
+| 3 | 3–5 |
+| 4 | 2–4 |
+| 5 | 3–5 |
+| 6 | 2–6 |
+| 7 | 2–4 |
+| **Total** | **18–35** |
+
+The estimate excludes owner approval time and hardware availability. If Session 0 cannot safely open the vendor collection, production enablement is blocked. Additional effect or intensity research may exceed the Stage 6 estimate and remains capability-gated.
+
+## 23. Git commit strategy
+
+Use exactly one validated commit per completed stage on the approved existing branch, with the messages in section 15. Stage 0 requires explicit owner approval before its commit. For every stage, run `npm run typecheck`, `npm run lint`, the stage tests and relevant regressions, `git diff --check`, and `git diff --cached --check`. Inspect the entire staged diff and attach the stage’s acceptance evidence. Fix failures before committing. Stage 7 also requires `npm test`, `npm run build`, `npm run test:e2e`, and the packaged native helper checks.
+
+Review and approve each completed stage before proceeding. Keep changes within their stage and preserve the rollback path for earlier completed work. A commit provides no authorization to merge into `main` or push to GitHub.
+
+## 24. Final recommended implementation order
+
+Approve the scope and dark-only design. Prove vendor HID access in Session 0, then qualify a bounded single frame and its RGB range. Add the peripheral API and v2 migration with the existing lamp runtime preserved. Deliver individual controls, then shared color and independent results for mixed groups. Qualify effect controls per keyboard, then complete production, rollback, and regression checks before release.
