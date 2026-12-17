@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.server.json",
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tests/ghoul-mk2-protocol.test.ts"
+  ]
+}

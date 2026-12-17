@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { access } from 'node:fs/promises';
+import { performance } from 'node:perf_hooks';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -9,7 +10,7 @@ import type {
 } from './types.js';
 
 const IPC_VERSION = 1;
-const MAX_IPC_LINE_LENGTH = 128;
+const MAX_IPC_LINE_LENGTH = 256;
 const MAX_QUEUED_OPERATIONS = 8;
 const MAX_REQUEST_ID = 0xffff_ffff;
 const DEFAULT_WATCHDOG_MS = 2_000;
@@ -26,7 +27,7 @@ export interface HidHelperRuntimeInfo {
 export interface HidHelperChannel {
   readonly ready: Promise<HidHelperRuntimeInfo>;
   exchange(requestLine: string): Promise<string>;
-  terminate(): Promise<void>;
+  terminate(force?: boolean): Promise<void>;
 }
 
 export type HidHelperChannelFactory = (helperPath: string) => HidHelperChannel;
@@ -108,7 +109,7 @@ class SpawnedHidHelperChannel implements HidHelperChannel {
     });
   }
 
-  terminate(): Promise<void> {
+  terminate(force = false): Promise<void> {
     if (this.terminating) return this.terminating;
     this.terminating = new Promise((resolveTermination, rejectTermination) => {
       if (this.child.exitCode !== null || this.child.signalCode !== null) {
@@ -121,17 +122,16 @@ class SpawnedHidHelperChannel implements HidHelperChannel {
         resolveTermination();
       };
       this.child.once('exit', finish);
-      setTimeout(() => {
-        if (this.child.exitCode !== null || this.child.signalCode !== null) {
-          finish();
-          return;
-        }
+      const killAndWait = (): void => {
+        if (this.child.exitCode !== null || this.child.signalCode !== null) return finish();
         this.child.kill();
         finalTimer = setTimeout(() => {
           if (this.child.exitCode !== null || this.child.signalCode !== null) finish();
           else rejectTermination(new HidTransportError('helper-timeout'));
         }, this.watchdogMs);
-      }, Math.min(this.watchdogMs, 250));
+      };
+      if (force) killAndWait();
+      else setTimeout(killAndWait, Math.min(this.watchdogMs, 250));
       this.child.stdin.end();
     });
     return this.terminating;
@@ -277,6 +277,55 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     throw this.errorForResponse(code);
   }
 
+  async transmitOutputReport(report: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array> {
+    if (!(report instanceof Uint8Array) || report.byteLength !== 64 || report[0] !== 0x04
+        || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 200) {
+      throw new HidTransportError('protocol-error');
+    }
+    if (!this.opened) throw new HidTransportError('disconnected');
+    if (signal?.aborted) throw new HidTransportError('cancelled');
+    const deadline = performance.now() + timeoutMs;
+
+    return this.serialized(async () => {
+      const remainingBeforeLaunch = Math.floor(deadline - performance.now());
+      if (remainingBeforeLaunch < 1) {
+        this.failChannel();
+        throw new HidTransportError('helper-timeout');
+      }
+      const info = await withWatchdog(
+        this.ensureChannel(),
+        remainingBeforeLaunch,
+        () => this.failChannel(),
+        signal,
+        () => this.failChannel(),
+      );
+      if (info.architecture !== 'x64') throw new HidTransportError('helper-unavailable');
+      if (!this.opened) throw new HidTransportError('disconnected');
+      const hexReport = Buffer.from(report).toString('hex').toUpperCase();
+      const remainingMs = Math.floor(deadline - performance.now());
+      if (remainingMs < 1) {
+        this.failChannel();
+        throw new HidTransportError('helper-timeout');
+      }
+      const response = await this.commandInternal(`REPORT ${remainingMs} ${hexReport}`, false, remainingMs, signal);
+      if (performance.now() >= deadline) {
+        this.failChannel();
+        throw new HidTransportError('helper-timeout');
+      }
+      if (!response.startsWith('REPORT ')) {
+        const error = this.errorForResponse(response);
+        this.failChannel(true);
+        throw error;
+      }
+      const encodedReply = response.slice('REPORT '.length);
+      if (!/^[0-9A-F]{128}$/.test(encodedReply)) {
+        this.failChannel(true);
+        throw new HidTransportError('protocol-error');
+      }
+      return Uint8Array.from(Buffer.from(encodedReply, 'hex'));
+    });
+  }
+
   async close(): Promise<void> {
     if (this.closing) return this.closing;
     if (!this.channel) {
@@ -293,6 +342,12 @@ export class WindowsHidTransport implements HidPeripheralTransport {
       this.closing = undefined;
     });
     return this.closing;
+  }
+
+  async abort(): Promise<void> {
+    this.failChannel();
+    await this.helperTermination?.catch(() => undefined);
+    this.opened = false;
   }
 
   async dispose(): Promise<void> {
@@ -324,9 +379,15 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     return this.serialized(() => this.commandInternal(command));
   }
 
-  private async commandInternal(command: string, allowDisposed = false): Promise<string> {
+  private async commandInternal(
+    command: string,
+    allowDisposed = false,
+    timeoutMs = this.watchdogMs,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const info = await this.ensureChannel(allowDisposed);
     if (info.architecture !== 'x64') throw new HidTransportError('helper-unavailable');
+    if (signal?.aborted) throw new HidTransportError('cancelled');
     const requestId = this.nextRequestId;
     this.nextRequestId = requestId >= MAX_REQUEST_ID ? 1 : requestId + 1;
     const request = `GHID/${IPC_VERSION} ${requestId} ${command}`;
@@ -336,15 +397,17 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     try {
       responseLine = await withWatchdog(
         channel.exchange(request),
-        this.watchdogMs,
+        timeoutMs,
       () => this.failChannel(),
+        signal,
+        () => this.failChannel(),
       );
     } catch (error) {
       const code = error instanceof HidTransportError ? error.code : 'helper-crashed';
       if (code !== 'helper-timeout') this.failChannel();
       throw new HidTransportError(code);
     }
-    const match = new RegExp(`^GHID/${IPC_VERSION} ${requestId} ([A-Z_]+)$`).exec(responseLine);
+    const match = new RegExp(`^GHID/${IPC_VERSION} ${requestId} ([A-Z_]+(?: [0-9A-F]+)?)$`).exec(responseLine);
     if (!match) {
       this.failChannel();
       throw new HidTransportError('protocol-error');
@@ -389,14 +452,14 @@ export class WindowsHidTransport implements HidPeripheralTransport {
     return this.channelStart;
   }
 
-  private failChannel(): void {
+  private failChannel(force = true): void {
     const channel = this.channel;
     this.channel = undefined;
     this.runtimeInfo = undefined;
     this.channelStart = undefined;
     this.opened = false;
     if (channel) {
-      const termination = channel.terminate().catch(() => {
+      const termination = channel.terminate(force).catch(() => {
         this.helperTerminationFailed = true;
         throw new HidTransportError('helper-timeout');
       });
@@ -417,6 +480,8 @@ export class WindowsHidTransport implements HidPeripheralTransport {
       case 'UNSUPPORTED': return new HidTransportError('io-error');
       case 'IO_ERROR': return new HidTransportError('io-error');
       case 'PROTOCOL_ERROR': return new HidTransportError('protocol-error');
+      case 'REPORT_TIMEOUT': return new HidTransportError('helper-timeout');
+      case 'REPORT_ERROR': return new HidTransportError('io-error');
       default: return new HidTransportError('protocol-error');
     }
   }
@@ -449,20 +514,35 @@ async function withWatchdog<T>(
   operation: Promise<T>,
   timeoutMs: number,
   onTimeout: () => void,
+  signal?: AbortSignal,
+  onAbort?: () => void,
 ): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
+  let abortHandler: (() => void) | undefined;
   try {
-    return await Promise.race([
-      operation,
-      new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          onTimeout();
-          reject(new HidTransportError('helper-timeout'));
-        }, timeoutMs);
-      }),
-    ]);
+    const bounded = new Promise<T>((resolveOperation, rejectOperation) => {
+      if (signal?.aborted) {
+        onAbort?.();
+        rejectOperation(new HidTransportError('cancelled'));
+        return;
+      }
+      if (signal) {
+        abortHandler = () => {
+          onAbort?.();
+          rejectOperation(new HidTransportError('cancelled'));
+        };
+        signal.addEventListener('abort', abortHandler, { once: true });
+      }
+      timer = setTimeout(() => {
+        onTimeout();
+        rejectOperation(new HidTransportError('helper-timeout'));
+      }, timeoutMs);
+      operation.then(resolveOperation, rejectOperation);
+    });
+    return await bounded;
   } finally {
     if (timer) clearTimeout(timer);
+    if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
   }
 }
 

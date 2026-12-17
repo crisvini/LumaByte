@@ -7,6 +7,11 @@ $sourcePath = Join-Path $repositoryRoot 'native\ghoul-hid\main.cpp'
 $outputDirectory = Join-Path $repositoryRoot 'dist\native\ghoul-hid'
 $binaryPath = Join-Path $outputDirectory 'ghoul-hid.exe'
 $objectPath = Join-Path $outputDirectory 'ghoul-hid.obj'
+$staticWebRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'dist\web'))
+$helperOutputRoot = [System.IO.Path]::GetFullPath($outputDirectory)
+if ($helperOutputRoot.StartsWith("$staticWebRoot$([System.IO.Path]::DirectorySeparatorChar)", [StringComparison]::OrdinalIgnoreCase) -or $helperOutputRoot -eq $staticWebRoot) {
+    throw 'The native helper must remain outside the static web root.'
+}
 
 if (-not [Environment]::Is64BitOperatingSystem) {
     throw 'The Ghoul HID helper requires 64-bit Windows.'
@@ -23,8 +28,14 @@ if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
 }
 
 $source = Get-Content -Raw -Encoding utf8 $sourcePath
-if ($source -match '\b(?:HidD_SetOutputReport|HidD_GetOutputReport|HidD_GetInputReport|HidD_GetFeature|ReadFile|WriteFile|DeviceIoControl)\s*\(') {
-    throw 'The Stage 1 helper must not read or transmit HID reports.'
+if ($source -notmatch '\bHidD_SetOutputReport\s*\(' -or
+    $source -notmatch '\bReadFile\s*\(' -or
+    $source -notmatch '\bCancelIoEx\s*\(' -or
+    $source -notmatch 'FILE_FLAG_OVERLAPPED') {
+    throw 'The Stage 2 helper must use the reviewed Output call and bounded overlapped Input operations.'
+}
+if ($source -match '\b(?:HidD_GetOutputReport|HidD_GetInputReport|HidD_GetFeature|WriteFile|DeviceIoControl)\s*\(') {
+    throw 'The helper contains an unapproved HID operation.'
 }
 
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null

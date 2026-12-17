@@ -37,7 +37,13 @@ constexpr std::uint16_t kUsagePage = 0xFF1C;
 constexpr std::uint16_t kUsage = 0x0092;
 constexpr std::uint8_t kReportId = 0x04;
 constexpr std::uint16_t kReportBytes = 64;
-constexpr std::size_t kMaxLineBytes = 128;
+constexpr std::uint8_t kRgbCommand = 0x12;
+constexpr std::size_t kReportHeaderBytes = 8;
+constexpr std::size_t kReportPayloadBytes = 56;
+constexpr std::size_t kFinalPayloadBytes = 48;
+constexpr std::size_t kFinalPaddingBytes = 8;
+constexpr std::uint16_t kLastFrameOffset = 0x0150;
+constexpr std::size_t kMaxLineBytes = 256;
 constexpr wchar_t kOwnerMutexName[] = L"Global\\LumaByte.GhoulMK2.320F5078.0103";
 
 enum class DiscoveryKind {
@@ -380,7 +386,7 @@ class Helper final {
 
     HANDLE opened = CreateFileW(fresh.candidate.path.c_str(), GENERIC_READ | GENERIC_WRITE,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                                FILE_ATTRIBUTE_NORMAL, nullptr);
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
     if (opened == INVALID_HANDLE_VALUE) {
       const DWORD error = GetLastError();
       releaseOwnerMutex();
@@ -420,6 +426,61 @@ class Helper final {
     return true;
   }
 
+  enum class ReportResult { kSuccess, kInvalid, kDisconnected, kTimeout, kIoError };
+
+  ReportResult exchangeRgbReport(const std::array<UCHAR, kReportBytes>& request,
+                                 DWORD timeoutMs,
+                                 std::array<UCHAR, kReportBytes>& reply) {
+    if (timeoutMs == 0 || timeoutMs > 200 || !validateRgbReport(request)) {
+      return ReportResult::kInvalid;
+    }
+    if (handle_ == INVALID_HANDLE_VALUE || !pollConnected()) return ReportResult::kDisconnected;
+
+    const ULONGLONG startedAt = GetTickCount64();
+    if (!HidD_SetOutputReport(handle_, const_cast<PUCHAR>(request.data()), kReportBytes)) {
+      return classifyIoError(GetLastError());
+    }
+    const ULONGLONG elapsed = GetTickCount64() - startedAt;
+    if (elapsed >= timeoutMs) return ReportResult::kTimeout;
+    const DWORD remainingMs = timeoutMs - static_cast<DWORD>(elapsed);
+
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (event == nullptr) return ReportResult::kIoError;
+    OVERLAPPED overlapped{};
+    overlapped.hEvent = event;
+    DWORD received = 0;
+    BOOL readCompleted = ReadFile(handle_, reply.data(), kReportBytes, &received, &overlapped);
+    DWORD readError = readCompleted ? ERROR_SUCCESS : GetLastError();
+    if (!readCompleted && readError == ERROR_IO_PENDING) {
+      const DWORD waitResult = WaitForSingleObject(event, remainingMs);
+      if (waitResult == WAIT_TIMEOUT) {
+        CancelIoEx(handle_, &overlapped);
+        WaitForSingleObject(event, INFINITE);
+        DWORD ignored = 0;
+        GetOverlappedResult(handle_, &overlapped, &ignored, FALSE);
+        CloseHandle(event);
+        return ReportResult::kTimeout;
+      }
+      if (waitResult != WAIT_OBJECT_0) {
+        CancelIoEx(handle_, &overlapped);
+        WaitForSingleObject(event, INFINITE);
+        DWORD ignored = 0;
+        GetOverlappedResult(handle_, &overlapped, &ignored, FALSE);
+        CloseHandle(event);
+        return ReportResult::kIoError;
+      }
+      readCompleted = GetOverlappedResult(handle_, &overlapped, &received, FALSE);
+      if (!readCompleted) readError = GetLastError();
+    }
+    CloseHandle(event);
+    if (!readCompleted) return classifyIoError(readError);
+    if (received != kReportBytes) return ReportResult::kIoError;
+    std::copy(request.end() - kFinalPaddingBytes, request.end(), previousReportTail_.begin());
+    expectedReportOffset_ = request[5] == 0x50 && request[6] == 0x01
+        ? 0 : static_cast<std::uint16_t>(expectedReportOffset_ + kReportPayloadBytes);
+    return ReportResult::kSuccess;
+  }
+
   bool closeOwned() {
     if (notification_ != nullptr) {
       CM_Unregister_Notification(notification_);
@@ -432,12 +493,42 @@ class Helper final {
     openPath_.clear();
     openInstanceId_.clear();
     lastCandidate_.reset();
+    expectedReportOffset_ = 0;
+    previousReportTail_.fill(0);
     removalObserved_.store(false);
     releaseOwnerMutex();
     return true;
   }
 
  private:
+  bool validateRgbReport(const std::array<UCHAR, kReportBytes>& report) const {
+    if (report[0] != kReportId || report[3] != kRgbCommand || report[7] != 0) return false;
+    const std::uint16_t offset = static_cast<std::uint16_t>(report[5] | (report[6] << 8));
+    const std::uint8_t expectedLength = offset == kLastFrameOffset
+        ? static_cast<std::uint8_t>(kFinalPayloadBytes)
+        : static_cast<std::uint8_t>(kReportPayloadBytes);
+    if (offset != expectedReportOffset_ || offset > kLastFrameOffset
+        || offset % kReportPayloadBytes != 0 || report[4] != expectedLength) {
+      return false;
+    }
+    if (offset == kLastFrameOffset
+        && !std::equal(report.end() - kFinalPaddingBytes, report.end(), previousReportTail_.begin())) {
+      return false;
+    }
+    std::uint32_t sum = 0;
+    for (std::size_t index = 3; index < kReportBytes; ++index) sum += report[index];
+    const std::uint16_t checksum = static_cast<std::uint16_t>(report[1] | (report[2] << 8));
+    return checksum == static_cast<std::uint16_t>(sum & 0xffff);
+  }
+
+  static ReportResult classifyIoError(DWORD error) {
+    if (error == ERROR_DEVICE_NOT_CONNECTED || error == ERROR_FILE_NOT_FOUND
+        || error == ERROR_PATH_NOT_FOUND || error == ERROR_NO_SUCH_DEVICE) {
+      return ReportResult::kDisconnected;
+    }
+    return ReportResult::kIoError;
+  }
+
   static DWORD CALLBACK onDeviceNotification(HCMNOTIFICATION, PVOID context,
                                              CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA,
                                              DWORD) {
@@ -513,6 +604,8 @@ class Helper final {
   std::atomic<bool> removalObserved_{false};
   bool ownsMutex_ = false;
   bool mutexAccessDenied_ = false;
+  std::uint16_t expectedReportOffset_ = 0;
+  std::array<UCHAR, kFinalPaddingBytes> previousReportTail_{};
 };
 
 bool readBoundedLine(std::string& line) {
@@ -537,7 +630,7 @@ bool parseRequest(const std::string& line, std::uint32_t& requestId, std::string
   const auto parsed = std::from_chars(begin, end, requestId);
   if (parsed.ec != std::errc{} || parsed.ptr != end || requestId == 0) return false;
   command = line.substr(idEnd + 1);
-  return !command.empty() && command.find(' ') == std::string::npos;
+  return !command.empty();
 }
 
 const char* discoveryCode(DiscoveryKind kind) {
@@ -570,6 +663,57 @@ const char* openCode(OpenResult result) {
   return "IO_ERROR";
 }
 
+bool parseReportCommand(std::string_view command, DWORD& timeoutMs,
+                        std::array<UCHAR, kReportBytes>& report) {
+  constexpr std::string_view prefix = "REPORT ";
+  if (!command.starts_with(prefix)) return false;
+  const std::size_t timeoutEnd = command.find(' ', prefix.size());
+  if (timeoutEnd == std::string_view::npos) return false;
+  const char* timeoutBegin = command.data() + prefix.size();
+  const char* timeoutFinish = command.data() + timeoutEnd;
+  const auto timeoutResult = std::from_chars(timeoutBegin, timeoutFinish, timeoutMs);
+  if (timeoutResult.ec != std::errc{} || timeoutResult.ptr != timeoutFinish
+      || timeoutMs == 0 || timeoutMs > 200) return false;
+
+  const std::string_view encoded = command.substr(timeoutEnd + 1);
+  if (encoded.size() != kReportBytes * 2) return false;
+  const auto nibble = [](char value, UCHAR& result) {
+    if (value >= '0' && value <= '9') result = static_cast<UCHAR>(value - '0');
+    else if (value >= 'A' && value <= 'F') result = static_cast<UCHAR>(value - 'A' + 10);
+    else if (value >= 'a' && value <= 'f') result = static_cast<UCHAR>(value - 'a' + 10);
+    else return false;
+    return true;
+  };
+  for (std::size_t index = 0; index < kReportBytes; ++index) {
+    UCHAR high = 0;
+    UCHAR low = 0;
+    if (!nibble(encoded[index * 2], high) || !nibble(encoded[index * 2 + 1], low)) return false;
+    report[index] = static_cast<UCHAR>((high << 4) | low);
+  }
+  return true;
+}
+
+std::string encodeReport(const std::array<UCHAR, kReportBytes>& report) {
+  constexpr char kHex[] = "0123456789ABCDEF";
+  std::string encoded(kReportBytes * 2, '0');
+  for (std::size_t index = 0; index < kReportBytes; ++index) {
+    encoded[index * 2] = kHex[report[index] >> 4];
+    encoded[index * 2 + 1] = kHex[report[index] & 0x0f];
+  }
+  return encoded;
+}
+
+const char* reportCode(Helper::ReportResult result) {
+  switch (result) {
+    case Helper::ReportResult::kSuccess: return "REPORT";
+    case Helper::ReportResult::kInvalid: return "PROTOCOL_ERROR";
+    case Helper::ReportResult::kDisconnected: return "DISCONNECTED";
+    case Helper::ReportResult::kTimeout: return "REPORT_TIMEOUT";
+    case Helper::ReportResult::kIoError: return "REPORT_ERROR";
+  }
+  return "REPORT_ERROR";
+}
+
 }  // namespace
 
 int wmain() {
@@ -588,6 +732,7 @@ int wmain() {
     std::string command;
     if (!parseRequest(line, requestId, command)) return 4;
     const char* result = "PROTOCOL_ERROR";
+    std::string responsePayload;
     if (command == "DISCOVER") {
       result = discoveryCode(helper.discover());
     } else if (command == "OPEN") {
@@ -596,12 +741,23 @@ int wmain() {
       result = helper.pollConnected() ? "CONNECTED" : "DISCONNECTED";
     } else if (command == "CLOSE") {
       result = helper.closeOwned() ? "CLOSED" : "IO_ERROR";
+    } else if (command.starts_with("REPORT ")) {
+      DWORD timeoutMs = 0;
+      std::array<UCHAR, kReportBytes> request{};
+      std::array<UCHAR, kReportBytes> reply{};
+      if (parseReportCommand(command, timeoutMs, request)) {
+        const Helper::ReportResult reportResult = helper.exchangeRgbReport(request, timeoutMs, reply);
+        result = reportCode(reportResult);
+        if (reportResult == Helper::ReportResult::kSuccess) responsePayload = encodeReport(reply);
+      }
     } else if (command == "QUIT") {
       helper.closeOwned();
       std::cout << "GHID/1 " << requestId << " BYE\n" << std::flush;
       return 0;
     }
-    std::cout << "GHID/1 " << requestId << ' ' << result << '\n' << std::flush;
+    std::cout << "GHID/1 " << requestId << ' ' << result;
+    if (!responsePayload.empty()) std::cout << ' ' << responsePayload;
+    std::cout << '\n' << std::flush;
   }
   return 0;
 }

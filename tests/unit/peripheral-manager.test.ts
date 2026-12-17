@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildGhoulMk2RgbFrame } from '../../src/server/peripherals/ghoul-mk2-protocol.js';
 import { PeripheralManager } from '../../src/server/peripherals/peripheral-manager.js';
 import type {
   HidDiscoveryResult,
@@ -6,16 +7,29 @@ import type {
   PeripheralErrorCode,
 } from '../../src/server/peripherals/types.js';
 
+type ReportBehavior = (
+  report: Uint8Array,
+  index: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+) => Promise<Uint8Array>;
+
 class FakeHidTransport implements HidPeripheralTransport {
   discovery: HidDiscoveryResult = { kind: 'supported' };
   connected = false;
   openError: PeripheralErrorCode | undefined;
   connectionError: PeripheralErrorCode | undefined;
+  reportBehavior: ReportBehavior | undefined;
+  reportGate: Promise<void> | undefined;
   discoverCount = 0;
   openCount = 0;
   closeCount = 0;
   disposeCount = 0;
+  abortCount = 0;
   reportsSent = 0;
+  activeReports = 0;
+  maxConcurrentReports = 0;
+  readonly sentOffsets: number[] = [];
 
   async discover(): Promise<HidDiscoveryResult> {
     this.discoverCount += 1;
@@ -35,8 +49,37 @@ class FakeHidTransport implements HidPeripheralTransport {
     return this.connected;
   }
 
+  async transmitOutputReport(report: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array> {
+    this.reportsSent += 1;
+    this.activeReports += 1;
+    this.maxConcurrentReports = Math.max(this.maxConcurrentReports, this.activeReports);
+    this.sentOffsets.push(report[5]! | (report[6]! << 8));
+    try {
+      if (!this.connected) throw Object.assign(new Error('private native detail'), { code: 'disconnected' });
+      if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      if (this.reportGate) {
+        await Promise.race([
+          this.reportGate,
+          new Promise<never>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { code: 'cancelled' })), { once: true });
+          }),
+        ]);
+      }
+      if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      if (this.reportBehavior) return this.reportBehavior(report, this.reportsSent, timeoutMs, signal);
+      return report.slice();
+    } finally {
+      this.activeReports -= 1;
+    }
+  }
+
   async close(): Promise<void> {
     this.closeCount += 1;
+    this.connected = false;
+  }
+
+  async abort(): Promise<void> {
+    this.abortCount += 1;
     this.connected = false;
   }
 
@@ -46,19 +89,36 @@ class FakeHidTransport implements HidPeripheralTransport {
   }
 }
 
-function managerFor(transport: FakeHidTransport, onStateChange?: (state: string) => void) {
+function managerFor(
+  transport: FakeHidTransport,
+  options: {
+    readonly onStateChange?: (state: string) => void;
+    readonly onRgbOperationChange?: (state: string, id: string) => void;
+    readonly now?: () => number;
+  } = {},
+) {
   return new PeripheralManager({
     transport,
     pollIntervalMs: 60_000,
-    onStateChange: onStateChange ? snapshot => onStateChange(snapshot.state) : undefined,
+    onStateChange: options.onStateChange
+      ? snapshot => options.onStateChange?.(snapshot.state) : undefined,
+    onRgbOperationChange: options.onRgbOperationChange
+      ? result => options.onRgbOperationChange?.(result.state, result.id) : undefined,
+    now: options.now,
   });
 }
+
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+}
+
+const red = { r: 254, g: 0, b: 0 } as const;
 
 describe('PeripheralManager', () => {
   it('discovers and opens only a supported collection on startup without report operations', async () => {
     const transport = new FakeHidTransport();
     const states: string[] = [];
-    const manager = managerFor(transport, state => states.push(state));
+    const manager = managerFor(transport, { onStateChange: state => states.push(state) });
     await manager.start();
 
     expect(manager.snapshot).toMatchObject({
@@ -132,7 +192,237 @@ describe('PeripheralManager', () => {
     await manager.stop();
   });
 
-  it('closes after helper failure and can reconnect on a later poll', async () => {
+  it('applies seven acknowledged reports, releases the handle, and reports no visual observation', async () => {
+    const transport = new FakeHidTransport();
+    const changes: string[] = [];
+    const manager = managerFor(transport, {
+      onRgbOperationChange: state => changes.push(state),
+    });
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'acknowledged',
+      requestedRgb: red,
+      encodedRgb: red,
+      acknowledgedReports: 7,
+      acknowledgement: 'complete',
+      observedRgb: null,
+      errorCode: null,
+    });
+    expect(transport.reportsSent).toBe(7);
+    expect(transport.sentOffsets).toEqual([0, 56, 112, 168, 224, 280, 336]);
+    expect(transport.maxConcurrentReports).toBe(1);
+    expect(transport.closeCount).toBe(1);
+    expect(manager.snapshot.state).toBe('connected');
+    expect(manager.snapshot.generation).toBe(3);
+    expect(changes).toContain('requested');
+    expect(changes).toContain('pending');
+    expect(changes).toContain('transmitting');
+    expect(changes).toContain('acknowledged');
+    await manager.stop();
+  });
+
+  it('rejects unsupported, malformed, offline, and stopped requests without output', async () => {
+    const transport = new FakeHidTransport();
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const unsupported = await manager.applyTemporaryRgb({ r: 255, g: 0, b: 0 });
+    expect(unsupported).toMatchObject({
+      state: 'failed', errorCode: 'unsupported-rgb', requestedRgb: { r: 255, g: 0, b: 0 }, encodedRgb: null,
+    });
+    const invalid = await manager.applyTemporaryRgb({ r: 2.5, g: 0, b: 0 });
+    expect(invalid).toMatchObject({ state: 'failed', errorCode: 'invalid-rgb', requestedRgb: null });
+    expect(transport.reportsSent).toBe(0);
+    await manager.stop();
+    expect(await manager.applyTemporaryRgb(red)).toMatchObject({ state: 'failed', errorCode: 'shutdown' });
+    expect(transport.reportsSent).toBe(0);
+  });
+
+  it('supersedes eligible pending requests and never overlaps complete frames', async () => {
+    const transport = new FakeHidTransport();
+    let releaseFirst!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const active = manager.applyTemporaryRgb(red);
+    await flushMicrotasks();
+    expect(transport.reportsSent).toBe(1);
+    const superseded = manager.applyTemporaryRgb(red);
+    const latest = manager.applyTemporaryRgb(red);
+    await expect(superseded).resolves.toMatchObject({ state: 'superseded' });
+    releaseFirst();
+
+    await expect(active).resolves.toMatchObject({ state: 'acknowledged' });
+    await expect(latest).resolves.toMatchObject({ state: 'acknowledged' });
+    expect(transport.reportsSent).toBe(14);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('cancels pending work without output and marks an interrupted report uncertain', async () => {
+    const transport = new FakeHidTransport();
+    let releaseFirst!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const active = manager.applyTemporaryRgb(red);
+    await flushMicrotasks();
+    const pendingController = new AbortController();
+    const pending = manager.applyTemporaryRgb(red, { signal: pendingController.signal });
+    pendingController.abort();
+    await expect(pending).resolves.toMatchObject({ state: 'cancelled', errorCode: 'cancelled' });
+    releaseFirst();
+    await expect(active).resolves.toMatchObject({ state: 'acknowledged' });
+    expect(transport.reportsSent).toBe(7);
+    await manager.stop();
+  });
+
+  it('cancels an active report, stops the frame, invalidates its generation, and does not retry', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport);
+    await manager.start();
+    const controller = new AbortController();
+    const operation = manager.applyTemporaryRgb(red, { signal: controller.signal });
+    await flushMicrotasks();
+    controller.abort();
+
+    await expect(operation).resolves.toMatchObject({
+      state: 'uncertain', errorCode: 'cancelled', acknowledgedReports: 0,
+    });
+    releaseReport();
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    expect(manager.snapshot.generation).toBe(2);
+    transport.reportGate = undefined;
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('enforces a monotonic per-report deadline without wall-clock sleeps', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 201;
+      return report.slice();
+    };
+    const manager = managerFor(transport, { now: () => now });
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+    expect(result).toMatchObject({ state: 'uncertain', errorCode: 'report-timeout' });
+    expect(now).toBe(201);
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('bounds a frame by the one-second overall deadline even when each report is individually timely', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async (report, _index, timeoutMs) => {
+      now += timeoutMs === 100 ? 100 : 150;
+      return report.slice();
+    };
+    const manager = managerFor(transport, { now: () => now });
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+    expect(result.state).toBe('uncertain');
+    expect(result.errorCode).toBe('report-timeout');
+    expect(now).toBeLessThanOrEqual(1_000);
+    expect(transport.reportsSent).toBeLessThanOrEqual(7);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it.each([
+    ['disconnect', 'disconnected'],
+    ['helper crash', 'helper-crashed'],
+  ] as const)('stops after a %s and records uncertain delivery without replay', async (_name, code) => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native details'), { code });
+    };
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+    expect(result.state).toBe('uncertain');
+    expect(result.errorCode).toBe(code === 'helper-crashed' ? 'helper-crashed' : 'disconnected');
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.abortCount).toBe(1);
+    transport.reportBehavior = undefined;
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('fails on nonzero device status and stops before the next report', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async (report, index) => {
+      const reply = report.slice();
+      if (index === 3) reply[7] = 1;
+      return reply;
+    };
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+    expect(result).toMatchObject({
+      state: 'failed', errorCode: 'device-rejected', acknowledgedReports: 2, acknowledgement: 'partial',
+    });
+    expect(transport.reportsSent).toBe(3);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('invalidates a connection generation after helper failure and refuses queued stale work', async () => {
+    const transport = new FakeHidTransport();
+    let releaseFirst!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native details'), { code: 'helper-crashed' });
+    };
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const active = manager.applyTemporaryRgb(red);
+    await flushMicrotasks();
+    const stale = manager.applyTemporaryRgb(red);
+    releaseFirst();
+    await expect(active).resolves.toMatchObject({ state: 'uncertain' });
+    await expect(stale).resolves.toMatchObject({ state: 'failed', errorCode: 'stale-generation' });
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('closes and disposes on shutdown while an active report is cancelled', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport);
+    await manager.start();
+    const operation = manager.applyTemporaryRgb(red);
+    await flushMicrotasks();
+    const stopping = manager.stop();
+
+    await expect(operation).resolves.toMatchObject({ state: 'uncertain', errorCode: 'cancelled' });
+    releaseReport();
+    await stopping;
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.disposeCount).toBe(1);
+    expect(manager.snapshot).toMatchObject({ state: 'disconnected', device: null });
+  });
+
+  it('closes after helper failure and can reconnect on a later poll without replay', async () => {
     const transport = new FakeHidTransport();
     const manager = managerFor(transport);
     await manager.start();
@@ -140,13 +430,13 @@ describe('PeripheralManager', () => {
     await manager.pollNow();
     expect(manager.snapshot).toMatchObject({ state: 'error', error: 'helper-crashed', generation: 2 });
     expect(transport.closeCount).toBe(1);
-    expect(transport.disposeCount).toBe(0);
 
     transport.connectionError = undefined;
     transport.discovery = { kind: 'supported' };
     await manager.pollNow();
     expect(manager.snapshot).toMatchObject({ state: 'connected', generation: 3 });
     expect(transport.openCount).toBe(2);
+    expect(transport.reportsSent).toBe(0);
     await manager.stop();
   });
 
@@ -158,6 +448,11 @@ describe('PeripheralManager', () => {
     expect(manager.snapshot).toMatchObject({ state: 'disconnected', generation: 2, device: null });
     expect(transport.closeCount).toBe(1);
     expect(transport.disposeCount).toBe(1);
+    expect(transport.reportsSent).toBe(0);
     await expect(manager.start()).rejects.toThrow('PeripheralManager has been stopped');
+  });
+
+  it('constructs one captured frame rather than replaying or modifying a lamp command', () => {
+    expect(buildGhoulMk2RgbFrame(red).reports).toHaveLength(7);
   });
 });

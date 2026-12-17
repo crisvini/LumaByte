@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { buildGhoulMk2RgbFrame } from '../../src/server/peripherals/ghoul-mk2-protocol.js';
 import {
   WindowsHidTransport,
   type HidHelperChannel,
@@ -16,12 +17,14 @@ class FakeChannel implements HidHelperChannel {
   async exchange(requestLine: string): Promise<string> {
     this.requests.push(requestLine);
     if (this.failure) throw this.failure;
-    const match = /^GHID\/1 (\d+) ([A-Z_]+)$/.exec(requestLine);
+    const match = /^GHID\/1 (\d+) (.+)$/.exec(requestLine);
     if (!match) return 'invalid';
-    const [, id, command] = match;
+    const [, id, body] = match;
+    const [command, ...arguments_] = body!.split(' ');
     this.pendingCommands.add(command!);
     if (command === 'OPEN' && this.delayOpen) await this.delayOpen;
-    const result = this.responses.get(command!) ?? defaultResponse(command!);
+    const result = this.responses.get(command!)
+      ?? (command === 'REPORT' ? `REPORT ${arguments_[1]}` : defaultResponse(command!));
     return `GHID/1 ${id} ${result}`;
   }
 
@@ -65,7 +68,7 @@ describe('WindowsHidTransport', () => {
     expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual([
       'DISCOVER', 'OPEN', 'POLL', 'CLOSE', 'CLOSE', 'QUIT',
     ]);
-    expect(channel.requests.every(line => line.length <= 128)).toBe(true);
+    expect(channel.requests.every(line => line.length <= 256)).toBe(true);
     expect(channel.terminated).toBe(1);
   });
 
@@ -153,6 +156,95 @@ describe('WindowsHidTransport', () => {
     await expect(transport.discover()).resolves.toEqual({ kind: 'supported' });
     expect(launches).toBe(2);
     await transport.dispose();
+  });
+
+  it('sends one private report request and parses its 64-byte correlated reply', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+    await transport.open();
+
+    const reply = await transport.transmitOutputReport(request, 200);
+
+    expect(reply).toEqual(request);
+    expect(channel.requests).toHaveLength(2);
+    expect(channel.requests[1]).toMatch(/^GHID\/1 2 REPORT \d{1,3} [0-9A-F]{128}$/);
+    expect(Number(channel.requests[1]!.split(' ')[3])).toBeLessThanOrEqual(200);
+    expect(channel.requests[1]!.length).toBeLessThanOrEqual(256);
+    await transport.dispose();
+  });
+
+  it('rejects malformed Output reports before IPC', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    await transport.open();
+    const invalid = new Uint8Array(64);
+    await expect(transport.transmitOutputReport(invalid, 200)).rejects.toMatchObject({ code: 'protocol-error' });
+    expect(channel.requests).toHaveLength(1);
+    await transport.dispose();
+  });
+
+  it('closes the helper after a native report timeout or a malformed reply payload', async () => {
+    const timeoutChannel = new FakeChannel();
+    timeoutChannel.responses.set('REPORT', 'REPORT_TIMEOUT');
+    const timeoutTransport = createTransport(timeoutChannel);
+    await timeoutTransport.open();
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+    await expect(timeoutTransport.transmitOutputReport(request, 200)).rejects.toMatchObject({
+      code: 'helper-timeout',
+    });
+    expect(timeoutChannel.terminated).toBe(1);
+
+    const malformedChannel = new FakeChannel();
+    malformedChannel.responses.set('REPORT', 'REPORT BAD');
+    const malformedTransport = createTransport(malformedChannel);
+    await malformedTransport.open();
+    await expect(malformedTransport.transmitOutputReport(request, 200)).rejects.toMatchObject({
+      code: 'protocol-error',
+    });
+    expect(malformedChannel.terminated).toBe(1);
+  });
+
+  it('enforces its own report watchdog and terminates the blocked helper', async () => {
+    vi.useFakeTimers();
+    const channel = new FakeChannel();
+    channel.exchange = async requestLine => {
+      channel.requests.push(requestLine);
+      if (requestLine.includes(' REPORT ')) return new Promise<string>(() => undefined);
+      const match = /^GHID\/1 (\d+) (.+)$/.exec(requestLine)!;
+      const [command, ...args] = match[2]!.split(' ');
+      const response = command === 'REPORT' ? `REPORT ${args[1]}` : defaultResponse(command!);
+      return `GHID/1 ${match[1]} ${response}`;
+    };
+    const transport = createTransport(channel, { watchdogMs: 500 });
+    await transport.open();
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+    const operation = transport.transmitOutputReport(request, 25);
+    const assertion = expect(operation).rejects.toMatchObject({ code: 'helper-timeout' });
+    await vi.advanceTimersByTimeAsync(25);
+    await assertion;
+    expect(channel.terminated).toBeGreaterThan(0);
+    vi.useRealTimers();
+  });
+
+  it('cancels a blocked native report operation by terminating its helper', async () => {
+    const channel = new FakeChannel();
+    channel.exchange = async requestLine => {
+      channel.requests.push(requestLine);
+      if (requestLine.includes(' REPORT ')) return new Promise<string>(() => undefined);
+      const match = /^GHID\/1 (\d+) (.+)$/.exec(requestLine)!;
+      const [command, ...args] = match[2]!.split(' ');
+      const response = command === 'REPORT' ? `REPORT ${args[1]}` : defaultResponse(command!);
+      return `GHID/1 ${match[1]} ${response}`;
+    };
+    const transport = createTransport(channel);
+    await transport.open();
+    const controller = new AbortController();
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+    const operation = transport.transmitOutputReport(request, 200, controller.signal);
+    controller.abort();
+    await expect(operation).rejects.toMatchObject({ code: 'cancelled' });
+    expect(channel.terminated).toBeGreaterThan(0);
   });
 
   it('refuses non-Windows or non-x64 runtimes before launching a helper', async () => {

@@ -29,6 +29,7 @@ export type PeripheralErrorCode =
   | 'helper-crashed'
   | 'helper-timeout'
   | 'protocol-error'
+  | 'cancelled'
   | 'ambiguous-device'
   | 'io-error';
 
@@ -42,7 +43,9 @@ export interface HidPeripheralTransport {
   discover(): Promise<HidDiscoveryResult>;
   open(): Promise<void>;
   isConnected(): Promise<boolean>;
+  transmitOutputReport(report: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array>;
   close(): Promise<void>;
+  abort(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -59,7 +62,7 @@ export function toPeripheralErrorCode(error: unknown): PeripheralErrorCode {
     if (code === 'busy' || code === 'access-denied' || code === 'disconnected'
       || code === 'helper-unavailable' || code === 'helper-crashed'
       || code === 'helper-timeout' || code === 'protocol-error'
-      || code === 'ambiguous-device' || code === 'io-error') {
+      || code === 'cancelled' || code === 'ambiguous-device' || code === 'io-error') {
       return code;
     }
   }
