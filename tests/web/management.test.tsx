@@ -1,7 +1,7 @@
 ﻿import { App as AntApp, ConfigProvider } from 'antd';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
-import type { Device, Group, LightingState, Preset } from '../../src/shared/contracts.js';
+import type { Device, Group, LightingState, PeripheralRegistration, Preset } from '../../src/shared/contracts.js';
 import type { DeviceCreateRequest, DiscoveryCandidate, GroupCreateRequest, PresetCreateRequest } from '../../src/web/api.js';
 import { DiscoveryDrawer } from '../../src/web/components/DiscoveryDrawer.js';
 import { ManagementDialogs, type ManagementTab } from '../../src/web/components/ManagementDialogs.js';
@@ -24,10 +24,16 @@ const lamp: Device = {
 const group: Group = { id: groupId, name: 'Reading corner', members: [{ type: 'lamp', id: deviceId }], deviceIds: [deviceId] };
 const preset: Preset = { id: presetId, name: 'Warm evening', category: 'preset', state: { power: true, mode: 'white', brightness: 360, temperature: 220 } };
 const candidate: DiscoveryCandidate = { id: candidateId, alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.4' };
+const keyboardId = 'ab5cf648-5f43-4b26-9a4a-684e073f8c01';
+const keyboard: PeripheralRegistration = {
+  id: keyboardId, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
+  capabilities: { rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true }, effects: false, brightness: false, speed: false },
+};
 
-function renderManagement({ initialTab = 'devices', devices = [lamp], groups = [], presets = [], favoriteDeviceIds = [], ...callbacks }: {
+function renderManagement({ initialTab = 'devices', devices = [lamp], keyboards = [], groups = [], presets = [], favoriteDeviceIds = [], ...callbacks }: {
   readonly initialTab?: ManagementTab;
   readonly devices?: readonly Device[];
+  readonly keyboards?: readonly PeripheralRegistration[];
   readonly groups?: readonly Group[];
   readonly presets?: readonly Preset[];
   readonly favoriteDeviceIds?: readonly string[];
@@ -45,6 +51,7 @@ function renderManagement({ initialTab = 'devices', devices = [lamp], groups = [
       onClose={vi.fn()}
       initialTab={initialTab}
       devices={devices}
+      keyboards={keyboards}
       groups={groups}
       presets={presets}
       favoriteDeviceIds={favoriteDeviceIds}
@@ -103,9 +110,10 @@ test('creates and edits groups without issuing lighting commands', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Desk pair' } });
-  fireEvent.click(screen.getByRole('checkbox', { name: /Desk lamp/ }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Add group member' }));
+  fireEvent.click(screen.getByRole('option', { name: /Desk lamp.*Lamp.*online/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Save group' }));
-  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(undefined, { name: 'Desk pair', deviceIds: [deviceId] }));
+  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(undefined, { name: 'Desk pair', members: [{ type: 'lamp', id: deviceId }] }));
 
   expect(screen.queryByRole('button', { name: 'Power on' })).not.toBeInTheDocument();
 });
@@ -118,11 +126,51 @@ test('edits and deletes an existing group', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Edit Reading corner' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Reading lights' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save group' }));
-  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(groupId, { name: 'Reading lights', deviceIds: [deviceId] }));
+  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(groupId, { name: 'Reading lights', members: [{ type: 'lamp', id: deviceId }] }));
 
   fireEvent.click(screen.getByRole('button', { name: 'Delete Reading corner' }));
   fireEvent.click(await screen.findByRole('button', { name: /^Delete$/ }));
   await waitFor(() => expect(onDeleteGroup).toHaveBeenCalledWith(groupId));
+});
+
+test('creates a mixed group with typed members and preserves explicit member order', async () => {
+  const onSaveGroup = vi.fn(async () => undefined);
+  renderManagement({ initialTab: 'groups', keyboards: [keyboard], onSaveGroup });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Studio setup' } });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Add group member' }));
+  fireEvent.click(screen.getByRole('option', { name: /Desk lamp.*Lamp.*online/ }));
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Add group member' }));
+  fireEvent.click(screen.getByRole('option', { name: /Studio keyboard.*Keyboard.*online/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Move Studio keyboard up' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save group' }));
+
+  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(undefined, {
+    name: 'Studio setup',
+    members: [{ type: 'keyboard', id: keyboardId }, { type: 'lamp', id: deviceId }],
+  }));
+});
+
+test('removes a keyboard from a mixed group without dropping its lamp member', async () => {
+  const onSaveGroup = vi.fn(async () => undefined);
+  const mixedGroup: Group = {
+    id: groupId, name: 'Studio setup',
+    members: [{ type: 'lamp', id: deviceId }, { type: 'keyboard', id: keyboardId }], deviceIds: [deviceId],
+  };
+  renderManagement({ initialTab: 'groups', groups: [mixedGroup], keyboards: [keyboard], onSaveGroup });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Studio setup' }));
+  const orderedMembers = screen.getByRole('list', { name: 'Ordered group members' });
+  const keyboardRow = within(orderedMembers).getByRole('listitem', { name: 'Studio keyboard, keyboard, connected' });
+  expect(within(keyboardRow).getByText('Keyboard', { selector: '.group-member-type' })).toBeInTheDocument();
+  expect(within(keyboardRow).getByText('connected', { selector: '.group-member-availability' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove Studio keyboard from group' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save group' }));
+
+  await waitFor(() => expect(onSaveGroup).toHaveBeenCalledWith(groupId, {
+    name: 'Studio setup', members: [{ type: 'lamp', id: deviceId }],
+  }));
 });
 
 test('creates a lighting favorite with independent RGB and brightness state', async () => {

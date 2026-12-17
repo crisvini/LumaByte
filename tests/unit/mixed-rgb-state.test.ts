@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { aggregateMixedRgbState, type RgbMemberState } from '../../src/shared/mixed-rgb-state.js';
+import { aggregateMixedRgbState, mixedRgbMemberStates, type RgbMemberState } from '../../src/shared/mixed-rgb-state.js';
+import type { Device, GroupMember, PeripheralRegistration } from '../../src/shared/contracts.js';
 
 const lamp = { type: 'lamp' as const, id: 'lamp-id' };
 const keyboard = { type: 'keyboard' as const, id: 'keyboard-id' };
@@ -55,4 +56,50 @@ test('reports not applicable when no member supports RGB', () => {
     unsupportedMembers: [lamp, keyboard],
     offlineMembers: [],
   });
+});
+
+test('uses observed lamp colors and never infers a keyboard color from its protocol acknowledgement', () => {
+  const lampDevice = {
+    id: lamp.id, name: 'Desk lamp', model: 'LED BULB W5K', availability: 'online',
+    capabilities: {
+      power: true, modes: ['white', 'colour'],
+      white: { brightness: { minimum: 10, maximum: 1000, step: 1 }, temperature: { minimum: 0, maximum: 1000, step: 1, unit: 'relative' } },
+      color: { brightness: { minimum: 0, maximum: 1000, step: 1 }, red: { minimum: 0, maximum: 255, step: 1 }, green: { minimum: 0, maximum: 255, step: 1 }, blue: { minimum: 0, maximum: 255, step: 1 } },
+    },
+    state: { power: true, mode: 'colour', color: red, brightness: 700 },
+  } satisfies Device;
+  const keyboardPeripheral = {
+    id: keyboard.id, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
+    capabilities: { rgb: { supportedColors: [red], temporary: true }, effects: false, brightness: false, speed: false },
+  } satisfies PeripheralRegistration;
+  const members: readonly GroupMember[] = [lamp, keyboard];
+
+  const states = mixedRgbMemberStates(members, [lampDevice], [keyboardPeripheral]);
+  expect(states).toEqual([
+    { member: lamp, supportsRgb: true, availability: 'online', observedColor: red },
+    { member: keyboard, supportsRgb: true, availability: 'online', observedColor: null },
+  ]);
+  expect(aggregateMixedRgbState(states).status).toBe('unknown');
+});
+
+test('recomputes RGB aggregation as a member moves online, becomes unknown, and goes offline', () => {
+  const lampDevice = {
+    id: lamp.id, name: 'Desk lamp', model: 'LED BULB W5K', availability: 'online',
+    capabilities: {
+      power: true, modes: ['white', 'colour'],
+      white: { brightness: { minimum: 10, maximum: 1000, step: 1 }, temperature: { minimum: 0, maximum: 1000, step: 1, unit: 'relative' } },
+      color: { brightness: { minimum: 0, maximum: 1000, step: 1 }, red: { minimum: 0, maximum: 255, step: 1 }, green: { minimum: 0, maximum: 255, step: 1 }, blue: { minimum: 0, maximum: 255, step: 1 } },
+    },
+    state: { power: true, mode: 'colour', color: red, brightness: 700 },
+  } satisfies Device;
+  const online = mixedRgbMemberStates([lamp], [lampDevice], []);
+  expect(aggregateMixedRgbState(online).status).toBe('uniform');
+
+  const reconnectingDevice: Device = { ...lampDevice, availability: 'unknown', state: null };
+  const reconnecting = mixedRgbMemberStates([lamp], [reconnectingDevice], []);
+  expect(aggregateMixedRgbState(reconnecting).status).toBe('unknown');
+
+  const offlineDevice: Device = { ...lampDevice, availability: 'offline', state: null };
+  const offline = mixedRgbMemberStates([lamp], [offlineDevice], []);
+  expect(aggregateMixedRgbState(offline).status).toBe('unavailable');
 });

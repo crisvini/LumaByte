@@ -12,7 +12,7 @@
 
 ## What it does
 
-LumaByte provides one responsive interface for discovering, organizing, monitoring, and controlling registered lamps over the local network. The React workspace uses layered glass surfaces, local Geist fonts, and accessible controls. A Fastify server supplies the API, reads device state, and sends explicit lighting commands through the existing Tuya LAN client.
+LumaByte provides one responsive interface for discovering, organizing, monitoring, and controlling registered lamps over the local network and compatible RGB keyboards over USB HID. The React workspace uses layered glass surfaces, local Geist fonts, and accessible controls. A Fastify server supplies the API and dispatches explicit commands through the separate existing Tuya and keyboard execution paths.
 
 The application is designed for one Windows user profile and one authorized Ethernet network. Its HTTP server binds only to `127.0.0.1`; browsers and local tools connect on the same computer while device discovery and communication stay on the LAN.
 
@@ -21,10 +21,12 @@ The application is designed for one Windows user profile and one authorized Ethe
 - Discover compatible devices on the authorized Ethernet interface and register them with a user-chosen alias.
 - View online status, known lighting state, and mixed values across a group or temporary selection.
 - Control power, RGB color, brightness, lighting mode, and relative color temperature.
-- Create groups, lighting presets, and lighting favorites. Device bookmarks remain separate from lighting presets.
+- Create ordered groups containing Tuya lamps, compatible RGB keyboards, or both. Device bookmarks remain separate from lighting presets.
 - Issue individual or collective commands to a device, saved group, temporary selection, or all registered devices.
 - Keep per-device command order, coalesce unsent slider updates, reconcile uncertain writes through state reads, and report each member's result independently.
 - Import existing PoC registrations into production without copying credential material.
+
+Mixed groups share color while keeping keyboard effects independent. The Ghoul MK2 profile currently accepts only the qualified `#FE0000` temporary, whole-board frame; its protocol acknowledgement is reported separately from lamp state observations. Group RGB presets store color only. Continuous keyboard RGB remains gated on Stage 2 physical validation; see the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md).
 
 Commands are reported as requested, pending, confirmed, failed, unavailable, unsupported, or superseded. HTTP acceptance and a device acknowledgement alone do not count as physical confirmation; LumaByte waits for a matching read or device event where available.
 
@@ -35,16 +37,16 @@ Browser UI (React, Vite, Ant Design)
              │  loopback HTTP
              ▼
 Fastify API and normalized contracts
-             │
              ├── Local state store and rotating logs
-             ├── DeviceRuntime: one LAN client and ordered queue per device
-             └── Tuya discovery and Data Point adapter
-                         │
-                         ▼
-              Registered devices on the LAN
+             └── Mixed Command Coordinator
+                    ├── DeviceRuntime: existing Tuya clients and ordered lamp queues
+                    └── PeripheralManager: dedicated USB HID keyboard path
+                           │                              │
+                           ▼                              ▼
+                    Registered LAN lamps           Compatible keyboards
 ```
 
-The browser and backend share public contracts from `src/shared`. Public state uses normalized device IDs and RGB color. Private device identities, network addresses, Local Keys, raw protocol payloads, and driver errors stay inside the local backend and protected user data. The Data Point adapter contains protocol-specific mappings; startup and reconnect read state only and never replay lighting commands.
+The Fastify API dispatches mixed group operations through the Mixed Command Coordinator. It uses the existing `DeviceRuntime` clients and ordered Tuya queues for lamps, and the dedicated `PeripheralManager` transport and queue for keyboards. The two execution systems keep separate command results. The browser and backend share public contracts from `src/shared`. Public state uses normalized device IDs and RGB color. Private device identities, network addresses, Local Keys, raw protocol payloads, and driver errors stay inside the local backend and protected user data. The Data Point adapter contains protocol-specific mappings; startup and reconnect read state only and never replay lighting commands.
 
 The development frontend and backend run separately. Production serves the compiled frontend and API from one Fastify process. Both modes bind to loopback and use separate data directories.
 
@@ -104,8 +106,10 @@ The API is rooted at `/api/v1` and is available only through loopback.
 | `POST /discover` | Start a bounded LAN discovery scan |
 | `POST /commands` | Submit an individual or collective lighting command |
 | `POST /devices`, `PATCH /devices/:id`, `DELETE /devices/:id` | Register, edit, or remove a device registration |
+| `POST /peripherals`, `PATCH /peripherals/:id`, `DELETE /peripherals/:id` | Register, edit, or remove a keyboard registration |
 | `POST /groups`, `PATCH /groups/:id`, `DELETE /groups/:id` | Manage groups and membership |
 | `POST /presets`, `PATCH /presets/:id`, `DELETE /presets/:id` | Manage saved lighting states |
+| `POST /rgb-presets`, `PATCH /rgb-presets/:id`, `DELETE /rgb-presets/:id` | Manage color-only RGB presets |
 | `PATCH /preferences` | Update user preferences |
 
 Collective commands resolve each unique registered device once and return independent member outcomes under one command ID. A full individual queue returns HTTP `503`; collective outcomes remain independent when one member is unavailable or cannot accept a command. Command history is bounded without evicting active work. The UI treats HTTP `202` as an acknowledgement that a request was accepted, not proof that a lamp changed.

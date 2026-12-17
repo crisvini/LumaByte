@@ -1,9 +1,12 @@
 import type { Page, Route } from '@playwright/test';
-import type { CommandResult, CommandTarget, Device, Group, LightingState, Preset } from '../../src/shared/contracts.js';
+import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest, LightingState, MixedCommandAction, MixedCommandResult, PeripheralRegistration, Preset, RgbColor, RgbPreset } from '../../src/shared/contracts.js';
 import type { DiscoveryCandidate, HealthResponse, StateResponse } from '../../src/web/api.js';
 
 const SIMULATED_DEVICE_IDS = ['simulated-device-studio', 'simulated-device-window'] as const;
 const SIMULATED_GROUP_ID = 'simulated-group-reading';
+const SIMULATED_MIXED_GROUP_ID = 'simulated-group-mixed';
+const SIMULATED_KEYBOARD_ID = 'simulated-keyboard-ghoul';
+const SIMULATED_QUALIFIED_COLOR: RgbColor = { red: 254, green: 0, blue: 0 };
 
 const SIMULATED_COLOR_STATE: LightingState = {
   power: true, mode: 'colour', color: { red: 91, green: 157, blue: 225 }, brightness: 680,
@@ -40,24 +43,41 @@ function simulatedDevice(index: number, offline = false): Device {
   };
 }
 
-export function simulatedSnapshot(options: { readonly secondOffline?: boolean } = {}): StateResponse {
+export function simulatedSnapshot(options: { readonly secondOffline?: boolean; readonly mixedGroup?: boolean } = {}): StateResponse {
   const devices = [simulatedDevice(0), simulatedDevice(1, options.secondOffline)];
+  const mixedGroup: Group = {
+    id: SIMULATED_MIXED_GROUP_ID,
+    name: 'SIMULATED Studio mixed group',
+    members: [{ type: 'lamp', id: SIMULATED_DEVICE_IDS[0] }, { type: 'keyboard', id: SIMULATED_KEYBOARD_ID }],
+    deviceIds: [SIMULATED_DEVICE_IDS[0]],
+  };
   const groups: readonly Group[] = [{
     id: SIMULATED_GROUP_ID,
     name: 'Reading corner',
     members: SIMULATED_DEVICE_IDS.map(id => ({ type: 'lamp' as const, id })),
     deviceIds: [...SIMULATED_DEVICE_IDS],
-  }];
+  }, ...(options.mixedGroup ? [mixedGroup] : [])];
   const presets: readonly Preset[] = [{
     id: 'simulated-preset-evening',
     name: 'Evening light',
     category: 'preset',
     state: { power: true, mode: 'white', brightness: 360, temperature: 260 },
   }];
+  const peripherals: readonly PeripheralRegistration[] = options.mixedGroup ? [{
+    id: SIMULATED_KEYBOARD_ID,
+    name: 'SIMULATED Studio keyboard',
+    model: 'Mancer Ghoul MK2',
+    availability: 'online',
+    connectionState: 'connected',
+    capabilities: { rgb: { supportedColors: [SIMULATED_QUALIFIED_COLOR], temporary: true }, effects: false, brightness: false, speed: false },
+  }] : [];
+  const rgbPresets: readonly RgbPreset[] = options.mixedGroup ? [{
+    id: 'simulated-rgb-preset-red', name: 'SIMULATED qualified red', color: SIMULATED_QUALIFIED_COLOR,
+  }] : [];
   return {
     bootId: 'simulated-boot', revision: 1, devices, groups, presets,
     favorites: [], preferences: { favoriteDeviceIds: [] }, commands: [],
-    peripherals: [], peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
+    peripherals, peripheralCandidates: [], rgbPresets, peripheralCommands: [],
   };
 }
 
@@ -68,6 +88,7 @@ export const SIMULATED_DISCOVERY_CANDIDATE: DiscoveryCandidate = {
 export interface SimulatedApiState {
   snapshot: StateResponse;
   readonly commands: CommandTarget[];
+  readonly actions: LightingCommandRequest[];
   readonly registrations: Array<{ readonly candidateId: string; readonly name: string }>;
   discoveries: number;
 }
@@ -85,10 +106,11 @@ function targetDevices(target: CommandTarget, snapshot: StateResponse): readonly
   return snapshot.devices.filter(device => ids.includes(device.id));
 }
 
-export async function installSimulatedApi(page: Page, options: { readonly secondOffline?: boolean } = {}): Promise<SimulatedApiState> {
+export async function installSimulatedApi(page: Page, options: { readonly secondOffline?: boolean; readonly mixedGroup?: boolean } = {}): Promise<SimulatedApiState> {
   const state: SimulatedApiState = {
     snapshot: simulatedSnapshot(options),
     commands: [],
+    actions: [],
     registrations: [],
     discoveries: 0,
   };
@@ -128,12 +150,13 @@ export async function installSimulatedApi(page: Page, options: { readonly second
       return jsonResponse(route, 200, state.snapshot.preferences);
     }
     if (method === 'POST' && path === '/api/v1/groups') {
-      const body = request.postDataJSON() as { readonly name: string; readonly deviceIds: readonly string[] };
+      const body = request.postDataJSON() as { readonly name: string; readonly deviceIds?: readonly string[]; readonly members?: Group['members'] };
+      const members = body.members ?? body.deviceIds?.map(id => ({ type: 'lamp' as const, id })) ?? [];
       const group: Group = {
         id: `simulated-group-new-${++nextGroupId}`,
         name: body.name,
-        members: body.deviceIds.map(id => ({ type: 'lamp' as const, id })),
-        deviceIds: body.deviceIds,
+        members,
+        deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id),
       };
       state.snapshot = { ...state.snapshot, revision: state.snapshot.revision + 1, groups: [...state.snapshot.groups, group] };
       return jsonResponse(route, 201, group);
@@ -157,8 +180,43 @@ export async function installSimulatedApi(page: Page, options: { readonly second
       return jsonResponse(route, 201, preset);
     }
     if (method === 'POST' && path === '/api/v1/commands') {
-      const body = request.postDataJSON() as { readonly target: CommandTarget };
+      const body = request.postDataJSON() as { readonly target: CommandTarget; readonly action: LightingCommandRequest };
       state.commands.push(body.target);
+      state.actions.push(body.action);
+      if (body.target.type === 'group') {
+        const groupTarget = body.target;
+        const group = state.snapshot.groups.find(item => item.id === groupTarget.groupId);
+        if (group?.members.some(member => member.type === 'keyboard')) {
+          const action = body.action;
+          if (action.type !== 'color' && action.type !== 'rgb-preset') {
+          return jsonResponse(route, 400, { error: { code: 'invalid_action', message: 'The simulated mixed group accepts color actions only.' } });
+          }
+          const requestedColor = action.type === 'color'
+            ? action.color
+            : state.snapshot.rgbPresets.find(preset => preset.id === action.presetId)?.color;
+          if (!requestedColor) return jsonResponse(route, 400, { error: { code: 'not_found', message: 'The simulated RGB preset was not found.' } });
+          const result: MixedCommandResult = {
+            operationId: `simulated-command-${++nextCommandId}`,
+            target: groupTarget,
+            action: action as MixedCommandAction,
+            status: requestedColor.red === SIMULATED_QUALIFIED_COLOR.red && requestedColor.green === SIMULATED_QUALIFIED_COLOR.green && requestedColor.blue === SIMULATED_QUALIFIED_COLOR.blue ? 'acknowledged' : 'partial',
+            members: group.members.map(member => {
+              const isLamp = member.type === 'lamp';
+              const supported = requestedColor.red === SIMULATED_QUALIFIED_COLOR.red && requestedColor.green === SIMULATED_QUALIFIED_COLOR.green && requestedColor.blue === SIMULATED_QUALIFIED_COLOR.blue;
+              return {
+                member,
+                status: isLamp ? 'confirmed' : supported ? 'acknowledged' : 'unsupported',
+                requestedColor,
+                ...(!isLamp && !supported ? { message: 'The keyboard does not support the requested RGB value.' } : {}),
+                observation: { status: 'unknown' },
+              };
+            }),
+            acceptedAt: new Date().toISOString(),
+          };
+          state.snapshot = { ...state.snapshot, revision: state.snapshot.revision + 1, peripheralCommands: [result, ...state.snapshot.peripheralCommands] };
+          return jsonResponse(route, 202, { commandId: result.operationId, result });
+        }
+      }
       const members = targetDevices(body.target, state.snapshot);
       const hasOffline = members.some(device => device.availability !== 'online');
       const result: CommandResult = {

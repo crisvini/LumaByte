@@ -12,7 +12,7 @@ import {
 import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Select, Skeleton, Tag, Typography } from 'antd';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
-import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
+import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type MixedGroupCommandAction, type PresetCreateRequest } from './api.js';
 import { keyboardConnected } from './keyboard.js';
 import { resolveTargetDevices } from './lighting.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
@@ -25,6 +25,7 @@ import { useLumabyte } from './use-lumabyte.js';
 const ManagementDialogs = lazy(() => import('./components/ManagementDialogs.js').then(module => ({ default: module.ManagementDialogs })));
 const DiscoveryDrawer = lazy(() => import('./components/DiscoveryDrawer.js').then(module => ({ default: module.DiscoveryDrawer })));
 const ControlPanel = lazy(() => import('./components/ControlPanel.js').then(module => ({ default: module.ControlPanel })));
+const MixedGroupControls = lazy(() => import('./components/MixedGroupControls.js').then(module => ({ default: module.MixedGroupControls })));
 const ControlDrawer = lazy(() => import('./components/ControlDrawer.js').then(module => ({ default: module.ControlDrawer })));
 const PeripheralGrid = lazy(() => import('./components/PeripheralGrid.js').then(module => ({ default: module.PeripheralGrid })));
 const KeyboardControls = lazy(() => import('./components/KeyboardControls.js').then(module => ({ default: module.KeyboardControls })));
@@ -187,7 +188,13 @@ export function App({ api }: AppProps) {
     ? selectedIds.length > 0 ? { type: 'selection', deviceIds: selectedIds } : null
     : manualTarget;
   const selectedDevice = target?.type === 'device' ? devices.find(device => device.id === target.deviceId) : undefined;
-  const targetHasOnlineMember = resolveTargetDevices(target, devices, groups).some(device => device.availability === 'online');
+  const selectedGroup = target?.type === 'group' ? groups.find(group => group.id === target.groupId) : undefined;
+  const isMixedGroupTarget = Boolean(selectedGroup?.members.some(member => member.type === 'keyboard'));
+  const targetHasOnlineMember = selectedGroup
+    ? selectedGroup.members.some(member => member.type === 'lamp'
+      ? devices.some(device => device.id === member.id && device.availability === 'online')
+      : keyboards.some(keyboard => keyboard.id === member.id && keyboard.availability === 'online'))
+    : resolveTargetDevices(target, devices, groups).some(device => device.availability === 'online');
   const pending = useMemo(() => pendingDeviceIds(snapshot?.commands ?? []), [snapshot?.commands]);
   const serverLabel = health?.storage.status === 'degraded'
     ? 'Storage degraded'
@@ -230,6 +237,8 @@ export function App({ api }: AppProps) {
 
   const sendCommand = useCallback((commandTarget: CommandTarget, action: LightingCommandRequest) =>
     mutate(client => client.sendCommand({ target: commandTarget, action })), [mutate]);
+  const sendMixedGroupCommand = useCallback((commandTarget: Extract<CommandTarget, { readonly type: 'group' }>, action: MixedGroupCommandAction) =>
+    mutate(client => client.sendMixedGroupCommand({ target: commandTarget, action })), [mutate]);
 
   const updatePreview = useCallback((previewTarget: CommandTarget, active: boolean) => {
     const ids = resolveTargetDevices(previewTarget, devices, groups)
@@ -328,6 +337,22 @@ export function App({ api }: AppProps) {
   };
   const renderControlContent = (idPrefix: string) => target === null
     ? <InitialTargetPicker idPrefix={idPrefix} devices={devices} groups={groups} selectedIds={selectedIds} onTargetChange={onTargetChange} />
+    : isMixedGroupTarget && selectedGroup ? (
+      <LazyLoadBoundary>
+        <Suspense fallback={<Card className="control-panel control-panel-loading"><span role="status">Loading mixed group controls…</span></Card>}>
+          <MixedGroupControls
+            key={`${snapshot?.bootId}:${selectedGroup.id}`}
+            group={selectedGroup}
+            devices={devices}
+            keyboards={keyboards}
+            presets={snapshot?.rgbPresets ?? []}
+            operations={snapshot?.peripheralCommands ?? []}
+            stale={keyboardStateStale}
+            onCommand={sendMixedGroupCommand}
+          />
+        </Suspense>
+      </LazyLoadBoundary>
+    )
     : (
       <LazyLoadBoundary>
         <Suspense fallback={<Card className="control-panel control-panel-loading"><span role="status">Loading lighting controls…</span></Card>}>
@@ -492,7 +517,7 @@ export function App({ api }: AppProps) {
               ) : !snapshot ? (
                 <Card className="empty-card"><Empty description="Waiting for the local LumaByte server" /></Card>
               ) : section === 'groups' ? (
-                groups.length > 0 ? <GroupGrid groups={groups} onOpenControls={openGroupControls} /> : (
+                groups.length > 0 ? <GroupGrid groups={groups} devices={devices} keyboards={keyboards} onOpenControls={openGroupControls} /> : (
                   <Card className="empty-card">
                     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No groups yet" />
                     <Button type="primary" onClick={() => openManagement('groups')}>Create a group</Button>
@@ -547,7 +572,7 @@ export function App({ api }: AppProps) {
           {(peripheralSection ? compact : controlsOpen) && (
             <LazyLoadBoundary>
               <Suspense fallback={null}>
-                <ControlDrawer open={controlsOpen} title={peripheralSection ? 'Keyboard controls' : undefined} onClose={() => setControlsOpen(false)}>
+                <ControlDrawer open={controlsOpen} title={peripheralSection ? 'Keyboard controls' : isMixedGroupTarget ? 'Mixed group controls' : undefined} onClose={() => setControlsOpen(false)}>
                   {peripheralSection ? keyboardControlContent : renderControlContent('drawer-control')}
                 </ControlDrawer>
               </Suspense>
@@ -567,6 +592,7 @@ export function App({ api }: AppProps) {
             onClose={() => setManagementOpen(false)}
             initialTab={managementTab}
             devices={devices}
+            keyboards={keyboards}
             groups={groups}
             presets={snapshot?.presets ?? []}
             favoriteDeviceIds={favorites}

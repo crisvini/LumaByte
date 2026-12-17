@@ -93,8 +93,10 @@ test('manages simulated devices, groups, favorites, and saved lighting without l
   await page.getByRole('tab', { name: /Groups/ }).click();
   await page.getByRole('button', { name: 'Create group' }).click();
   await page.getByRole('textbox', { name: 'Group name' }).fill('Simulated pair');
-  await page.getByRole('checkbox', { name: /Studio lamp/ }).check();
-  await page.getByRole('checkbox', { name: /Window light/ }).check();
+  await page.getByRole('combobox', { name: 'Add group member' }).click();
+  await page.getByRole('option', { name: /Studio lamp.*Lamp.*online/ }).click();
+  await page.getByRole('combobox', { name: 'Add group member' }).click();
+  await page.getByRole('option', { name: /Window light.*Lamp.*online/ }).click();
   await page.getByRole('button', { name: 'Save group' }).click();
   await expect.poll(() => simulated.snapshot.groups.some(group => group.name === 'Simulated pair')).toBe(true);
 

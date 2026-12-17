@@ -321,6 +321,13 @@ test('supports typed mixed groups, RGB preset CRUD, independent command outcomes
     });
     assert.equal(renamedGroup.statusCode, 200);
     assert.deepEqual(renamedGroup.json().members, groupResponse.json().members);
+    const reorderedGroup = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders,
+      payload: { members: [{ type: 'keyboard', id: keyboardId }, { type: 'lamp', id: lampId }] },
+    });
+    assert.equal(reorderedGroup.statusCode, 200);
+    assert.deepEqual(reorderedGroup.json().members, [{ type: 'keyboard', id: keyboardId }, { type: 'lamp', id: lampId }]);
+    assert.deepEqual(reorderedGroup.json().deviceIds, [lampId]);
     const unsafeLegacyEdit = await context.server.inject({
       method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders, payload: { deviceIds: [lampId] },
     });
@@ -347,27 +354,45 @@ test('supports typed mixed groups, RGB preset CRUD, independent command outcomes
     assert.equal(accepted.statusCode, 202);
     const operationId = accepted.json().commandId as string;
     assert.equal(accepted.json().result.operationId, operationId);
+    assert.equal(accepted.json().result.members.length, 2);
+    assert.deepEqual(accepted.json().result.members.map((item: { member: { type: string; id: string } }) => item.member), [
+      { type: 'keyboard', id: keyboardId }, { type: 'lamp', id: lampId },
+    ]);
     assert.equal(context.collectiveCalls.length, 1);
     assert.deepEqual(context.collectiveCalls[0]?.action, { type: 'color', color: { red: 254, green: 0, blue: 0 } });
+    assert.equal(context.collectiveCalls[0]?.commandId, operationId);
     assert.deepEqual(context.keyboardCalls, [{ id: keyboardId, color: { red: 254, green: 0, blue: 0 } }]);
     assert.equal(accepted.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').status, 'pending');
     assert.equal(accepted.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').observation.status, 'unknown');
+    assert.deepEqual(accepted.json().result.members.map((item: { requestedColor: unknown }) => item.requestedColor), [
+      { red: 254, green: 0, blue: 0 }, { red: 254, green: 0, blue: 0 },
+    ]);
 
     context.devices.setCommandStatus(operationId, 'confirmed');
     const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.equal(state.statusCode, 200);
-    assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId).status, 'partial');
+    assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId).status, 'acknowledged');
     assert.equal(state.json().commands.some((item: { commandId: string }) => item.commandId === operationId), false);
     assert.equal(state.json().peripherals[0].id, keyboardId);
     assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint|native driver/i);
 
+    const lampWritesBeforeUnsupportedColor = context.collectiveCalls.length;
+    const keyboardFramesBeforeUnsupportedColor = context.keyboardCalls.length;
     const unsupported = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
-      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'color', color: { red: 255, green: 0, blue: 0 } } },
+      payload: { target: { type: 'group', groupId }, action: { type: 'color', color: { red: 255, green: 0, blue: 0 } } },
     });
     assert.equal(unsupported.statusCode, 202);
-    assert.equal(unsupported.json().result.members[0].status, 'unsupported');
-    assert.equal(context.keyboardCalls.length, 1);
+    assert.equal(unsupported.json().result.status, 'pending');
+    assert.equal(unsupported.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').status, 'unsupported');
+    assert.match(unsupported.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').message, /does not support/i);
+    assert.equal(context.collectiveCalls.length, lampWritesBeforeUnsupportedColor + 1);
+    assert.deepEqual(context.collectiveCalls.at(-1)?.action, { type: 'color', color: { red: 255, green: 0, blue: 0 } });
+    assert.equal(context.keyboardCalls.length, keyboardFramesBeforeUnsupportedColor);
+    const unsupportedOperationId = unsupported.json().commandId as string;
+    context.devices.setCommandStatus(unsupportedOperationId, 'confirmed');
+    const unsupportedTerminalState = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(unsupportedTerminalState.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === unsupportedOperationId).status, 'partial');
     const unsupportedPower = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
       payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'power', value: true } },

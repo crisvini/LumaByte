@@ -1,4 +1,4 @@
-import type { GroupMember, MixedRgbAggregation, RgbColor } from './contracts.js';
+import type { Device, GroupMember, MixedRgbAggregation, PeripheralRegistration, RgbColor } from './contracts.js';
 
 export interface RgbMemberState {
   readonly member: GroupMember;
@@ -6,6 +6,32 @@ export interface RgbMemberState {
   readonly availability: 'online' | 'offline' | 'unknown';
   /** Must come from a physical observation. An acknowledgement is not an observation. */
   readonly observedColor: RgbColor | null;
+}
+
+export function mixedRgbMemberStates(
+  members: readonly GroupMember[],
+  devices: readonly Device[],
+  peripherals: readonly PeripheralRegistration[],
+): readonly RgbMemberState[] {
+  return members.map(member => {
+    if (member.type === 'lamp') {
+      const device = devices.find(item => item.id === member.id);
+      return {
+        member,
+        supportsRgb: device?.capabilities.modes.includes('colour') ?? false,
+        availability: device?.availability ?? 'unknown',
+        observedColor: device?.state?.mode === 'colour' ? device.state.color : null,
+      };
+    }
+    const peripheral = peripherals.find(item => item.id === member.id);
+    return {
+      member,
+      supportsRgb: (peripheral?.capabilities.rgb.supportedColors.length ?? 0) > 0,
+      availability: peripheral?.availability ?? 'unknown',
+      // Peripheral contracts deliberately expose no current color readback.
+      observedColor: null,
+    };
+  });
 }
 
 function sameColor(left: RgbColor, right: RgbColor): boolean {

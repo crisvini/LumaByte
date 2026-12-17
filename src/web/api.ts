@@ -4,6 +4,7 @@ import type {
   Device,
   DeviceCommand,
   Group,
+  GroupMember,
   LightingCommandRequest,
   MixedCommandResult,
   PeripheralDiscoveryCandidate,
@@ -59,6 +60,13 @@ export interface CommandAcceptance {
   readonly result: CommandResult;
 }
 
+export interface MixedCommandAcceptance {
+  readonly commandId: string;
+  readonly result: MixedCommandResult;
+}
+
+export type MixedGroupCommandAction = Extract<LightingCommandRequest, { readonly type: 'color' | 'rgb-preset' }>;
+
 export interface KeyboardCommandAcceptance {
   readonly commandId: string;
   readonly result: MixedCommandResult;
@@ -73,7 +81,7 @@ export interface DeviceCreateRequest {
 
 export interface GroupCreateRequest {
   readonly name: string;
-  readonly deviceIds: readonly string[];
+  readonly members: readonly GroupMember[];
 }
 
 export interface PresetCreateRequest {
@@ -205,6 +213,10 @@ export class LumabyteApi {
   }
 
   sendCommand(request: CommandRequest): Promise<CommandAcceptance> {
+    return this.jsonRequest('/api/v1/commands', 'POST', request);
+  }
+
+  sendMixedGroupCommand(request: { readonly target: Extract<CommandTarget, { readonly type: 'group' }>; readonly action: MixedGroupCommandAction }): Promise<MixedCommandAcceptance> {
     return this.jsonRequest('/api/v1/commands', 'POST', request);
   }
 

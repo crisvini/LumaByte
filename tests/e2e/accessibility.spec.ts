@@ -34,8 +34,9 @@ test('drawers and dialogs keep keyboard focus and report form errors', async ({ 
   await expect(editor.getByRole('button', { name: 'Close' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(editor.getByLabel('Group name')).toBeFocused();
+  await editor.getByLabel('Group name').fill('Empty group');
   await submit.click();
-  await expect(editor.getByText('Choose at least one device.')).toBeVisible();
+  await expect(editor.getByText('Choose at least one lamp or keyboard for this group.')).toBeVisible();
   await editor.getByRole('button', { name: 'Cancel' }).click();
   await expect(editor).not.toBeVisible();
 

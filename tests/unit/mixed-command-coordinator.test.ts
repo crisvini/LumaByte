@@ -109,6 +109,23 @@ test('dispatches one mixed color independently and reports partial failures with
   expect(result?.members[1]?.observation).toEqual({ status: 'unknown' });
 });
 
+test('reports acknowledged when lamp confirmation and keyboard protocol acknowledgement both succeed', async () => {
+  const context = harness({
+    submitLamp: (id, commandId) => lampResult(commandId, id, 'confirmed'),
+  });
+  context.coordinator.submit('all-success', target, { type: 'color', color: red }, [
+    { type: 'lamp', id: lampOne },
+    { type: 'keyboard', id: keyboard },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const operation = context.coordinator.operationResults()[0];
+  expect(operation?.status).toBe('acknowledged');
+  expect(operation?.members.map(item => item.status)).toEqual(['confirmed', 'acknowledged']);
+  expect(operation?.members.map(item => item.requestedColor)).toEqual([red, red]);
+  expect(operation?.members[1]?.observation).toEqual({ status: 'unknown' });
+});
+
 test('keeps accepted membership stable when the saved group changes after acceptance', () => {
   const context = harness();
   const membership: GroupMember[] = [{ type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard }];

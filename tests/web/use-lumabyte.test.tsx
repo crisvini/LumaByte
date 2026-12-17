@@ -46,7 +46,7 @@ function MutationProbe({ api }: { readonly api: LumabyteApi }) {
   return (
     <div>
       <output data-testid="revision">{result.snapshot?.revision ?? 'loading'}</output>
-      <button onClick={() => void result.mutate(client => client.createGroup({ name: 'Test group', deviceIds: [] }))}>Create group</button>
+      <button onClick={() => void result.mutate(client => client.createGroup({ name: 'Test group', members: [] }))}>Create group</button>
     </div>
   );
 }

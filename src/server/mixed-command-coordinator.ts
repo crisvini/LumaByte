@@ -66,8 +66,13 @@ function colorEquals(left: RgbColor, right: RgbColor): boolean {
 
 function operationStatus(members: readonly MixedMemberResult[]): MixedCommandResult['status'] {
   const statuses = members.map(member => member.status);
+  if (statuses.some(status => status === 'requested' || status === 'pending' || status === 'transmitting')) {
+    return statuses.every(status => status === 'requested') ? 'requested' : 'pending';
+  }
+  if (statuses.length > 0 && statuses.every(status => status === 'confirmed' || status === 'acknowledged')) {
+    return statuses.includes('acknowledged') ? 'acknowledged' : 'confirmed';
+  }
   if (statuses.every(status => status === statuses[0])) return statuses[0] ?? 'failed';
-  if (statuses.some(status => status === 'requested' || status === 'pending' || status === 'transmitting')) return 'pending';
   return 'partial';
 }
 
@@ -86,6 +91,29 @@ function mapKeyboardStatus(state: KeyboardRgbOperationResult['state']): MixedMem
   if (state === 'requested' || state === 'pending' || state === 'transmitting' || state === 'acknowledged' ||
       state === 'failed' || state === 'superseded') return state;
   return 'failed';
+}
+
+function lampStatusMessage(status: MixedMemberStatus): string | undefined {
+  if (status === 'unavailable') return 'Lamp is offline or unavailable.';
+  if (status === 'unsupported') return 'Lamp does not support this action.';
+  if (status === 'superseded') return 'A newer lamp command replaced this queued value.';
+  if (status === 'failed') return 'Lamp command could not be accepted or completed.';
+  return undefined;
+}
+
+function keyboardStatus(result: KeyboardRgbOperationResult): MixedMemberStatus {
+  if (result.errorCode === 'unsupported-rgb') return 'unsupported';
+  if (result.errorCode === 'disconnected' || result.errorCode === 'busy') return 'unavailable';
+  return mapKeyboardStatus(result.state);
+}
+
+function keyboardStatusMessage(result: KeyboardRgbOperationResult): string | undefined {
+  if (result.errorCode === 'unsupported-rgb') return 'The keyboard does not support the requested RGB value.';
+  if (result.errorCode === 'disconnected') return 'The keyboard disconnected before the frame completed.';
+  if (result.errorCode === 'busy') return 'The keyboard is busy with another lighting operation.';
+  if (result.state === 'superseded') return 'A newer keyboard color request replaced this pending frame.';
+  if (result.state === 'failed') return 'The keyboard did not acknowledge the complete RGB frame.';
+  return undefined;
 }
 
 function memberKey(member: GroupMember): string {
@@ -115,6 +143,7 @@ function normalizeOperation(result: MixedCommandResult): MixedCommandResult {
     members: result.members.map(item => ({
       member: { ...item.member },
       status: item.status,
+      ...(item.requestedColor && { requestedColor: copyColor(item.requestedColor) }),
       ...(item.message && { message: item.message }),
       observation: structuredClone(item.observation),
     })),
@@ -171,9 +200,12 @@ export class MixedCommandCoordinator {
     const operationAction = action.type === 'rgb-preset' && rgbPresetColor
       ? { type: 'color' as const, color: copyColor(rgbPresetColor) }
       : structuredClone(action);
+    const requestedColor = action.type === 'color' ? copyColor(action.color)
+      : action.type === 'rgb-preset' && rgbPresetColor ? copyColor(rgbPresetColor) : undefined;
     const slots: MixedMemberResult[] = members.map(member => ({
       member,
       status: 'requested',
+      ...(requestedColor && { requestedColor: copyColor(requestedColor) }),
       observation: observationUnknown(),
     }));
     const accepted: MixedCommandResult = {
@@ -216,9 +248,10 @@ export class MixedCommandCoordinator {
       const status = byId.get(item.member.id);
       if (!status || terminalMemberStatuses.has(item.status)) return item;
       const nextStatus = mapLampStatus(status);
-      if (item.status === nextStatus) return item;
+      const message = lampStatusMessage(nextStatus);
+      if (item.status === nextStatus && item.message === message) return item;
       changed = true;
-      return { ...item, status: nextStatus };
+      return { ...item, status: nextStatus, message };
     });
     if (changed) this.replaceOperation({ ...current, members, status: operationStatus(members) });
     this.pruneSuppressedRuntimeIds();
@@ -301,7 +334,7 @@ export class MixedCommandCoordinator {
       return;
     }
     if (!color || !colorEquals(color, qualifiedColor)) {
-      this.updateMember(operationId, member, 'unsupported', 'Keyboard RGB value is not qualified');
+      this.updateMember(operationId, member, 'unsupported', 'The keyboard does not support the requested RGB value');
       return;
     }
     if (runtime.getConnectionState(member.id) !== 'connected') {
@@ -310,10 +343,11 @@ export class MixedCommandCoordinator {
     }
     this.updateMember(operationId, member, 'pending');
     void Promise.resolve().then(() => runtime.applyTemporaryRgb(member.id, color, progress => {
-      const status = mapKeyboardStatus(progress.state);
-      if (!terminalMemberStatuses.has(status)) this.updateMember(operationId, member, status);
+      const status = keyboardStatus(progress);
+      const message = keyboardStatusMessage(progress);
+      if (!terminalMemberStatuses.has(status)) this.updateMember(operationId, member, status, message);
     })).then(result => {
-      this.updateMember(operationId, member, mapKeyboardStatus(result.state), result.errorCode ? 'Keyboard RGB request failed' : undefined);
+      this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result));
     }).catch(() => {
       this.updateMember(operationId, member, 'failed', 'Keyboard RGB request failed');
     });

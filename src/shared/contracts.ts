@@ -152,6 +152,7 @@ export type MixedMemberStatus =
 export interface MixedMemberResult {
   readonly member: GroupMember;
   readonly status: MixedMemberStatus;
+  readonly requestedColor?: RgbColor;
   readonly message?: string;
   readonly observation: PhysicalObservation<RgbColor>;
 }
