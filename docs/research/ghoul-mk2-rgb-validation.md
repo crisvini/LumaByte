@@ -56,3 +56,41 @@ Keep these observations separate:
 - **Observed duration and restoration:** owner-timed visible behavior after the temporary frame.
 
 Fixture tests can verify frame bytes, checksums, reply correlation, queue ordering, timeouts, and cancellation handling. They cannot establish visible color, visible duration, effect restoration, Session 0 write access, or continued keyboard usability.
+
+## Recorded physical run — 2026-12-17
+
+The owner explicitly authorized one temporary `#FE0000` frame. The run used the existing `PeripheralManager` in the interactive Windows x64 session (Session 1) against the verified Mancer Ghoul MK2, revision `0103`, interface `MI_01` collection. The owner reported the blue `Corrugated` baseline and normal typing before the run. No competing RGB controller was found in the final preflight.
+
+| Evidence | Result |
+| --- | --- |
+| `PeripheralManager.applyTemporaryRgb` calls | 1, with `{ r: 254, g: 0, b: 0 }` |
+| Requested RGB | `#FE0000` |
+| Encoded RGB | `#FE0000` |
+| HID Output reports | 7 sequential reports, each 64 bytes |
+| Matching acknowledgements | 7 of 7; all passed report ID, command, checksum, payload length, offset, and status `00` validation |
+| Per-report timeout budget | 200 ms for each report |
+| Complete operation duration | 73.17 ms, measured from the API call through helper cleanup |
+| Final operation state | `acknowledged`; no error or timeout |
+| Cleanup | HID handle closed; helper terminated; transport reported released; final manager state `disconnected` |
+| Automatic retry or replay | None |
+| Other RGB commands | None |
+
+The protocol result does not establish visible color. Owner confirmation after the run remains pending for visible red, return of the blue `Corrugated` effect and its observed duration, and normal typing. Do not record those outcomes until the owner reports them.
+
+### Owner-requested visual confirmation run — 2026-12-17
+
+After reporting that the first run had not been observed, the owner requested one additional `#FE0000` frame to view the result. This was one new request, not a retry of a failed or uncertain operation. The immediate preflight again found no competing RGB controller, and the existing manager identified and opened the same verified collection in interactive Session 1.
+
+| Evidence | Result |
+| --- | --- |
+| `PeripheralManager.applyTemporaryRgb` calls | 1, with `{ r: 254, g: 0, b: 0 }` |
+| Requested / encoded RGB | `#FE0000` / `#FE0000` |
+| HID Output reports | 7 sequential reports, each 64 bytes |
+| Matching acknowledgements | 7 of 7; all passed report ID, command, checksum, payload length, offset, and status `00` validation |
+| Per-report timeout budget | 200 ms for each report |
+| Complete operation duration | 55.76 ms, measured from the API call through helper cleanup |
+| Final operation state | `acknowledged`; no error or timeout |
+| Cleanup | HID handle closed; helper terminated; transport reported released; final manager state `disconnected` |
+| Automatic retry or replay | None |
+
+The owner confirmed that red was visible, the blue `Corrugated` effect returned, and typing remained normal after this run. The owner did not measure the time until the original effect returned.
