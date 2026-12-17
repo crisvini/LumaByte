@@ -4,7 +4,7 @@
 
 Add the Mancer Ghoul MK2 as an independent USB peripheral. Keep Tuya lamp execution and history in `DeviceRuntime`. A small API coordinator lets one saved group command reach both runtimes and report each member’s outcome. **Shared color. Independent effects.** Mixed-group RGB and shared presets never dispatch effect commands.
 
-Start with one explicitly requested, temporary RGB frame. Use a monotonic operation deadline, qualify the keyboard’s RGB range before exposing it, and require separate physical evidence for repeated transmission. Roll back keyboard functionality by disabling the peripheral subsystem in a v2-capable build so all newer lamp and group data stays available.
+Start with one explicitly requested, clearly labeled temporary RGB frame. Releasing RGB control as a supported ongoing feature requires physical evidence for sustained visible output, an owner-approved duration, cancellation, and safe restoration. A single-frame pulse remains temporary and does not satisfy that release gate. Use a monotonic operation deadline, qualify the RGB range before exposing it, and require separate physical evidence for repeated transmission. Roll back keyboard functionality by disabling the peripheral subsystem in a v2-capable build so all newer lamp and group data stays available.
 
 ## 2. Current repository architecture
 
@@ -88,7 +88,7 @@ Allow one LumaByte writer per keyboard across interactive and background session
 
 **Abort and recovery.** Stop issuing reports on timeout, disconnect, invalid reply, or cancellation. Cancel pending reads and close the vendor handle. The parent can terminate its own helper if the synchronous Output call stalls. Keep the device unavailable until the old helper and handle are gone. Cancellation can race delivery, so mark an interrupted frame as uncertain, invalidate its connection generation, and require a new explicit request. Never retry or resume a partially delivered frame. [Microsoft `HidD_SetOutputReport`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_setoutputreport), [Microsoft I/O cancellation](https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations)
 
-**Repeated transmission.** The initial strategy is one frame per Apply. Keep repeated transmission disabled unless Stage 2 demonstrates sustained visible RGB and effect restoration, and Stage 7 confirms it in the supported production context. If qualified, choose the cadence and hard time and frame-count bounds from measured results. Allow one frame at a time, schedule from the actual prior start, skip missed opportunities, and stop at the overall deadline. Never accumulate or send catch-up frames. The captured median near 31 ms is a trial reference.
+**Repeated transmission.** The initial strategy is one frame per Apply. Keep repeated transmission disabled unless Stage 2 demonstrates sustained visible RGB for an owner-approved duration, safe cancellation, and effect restoration, and Stage 7 confirms those results in the supported production context. If qualified, choose the cadence and hard time and frame-count bounds from measured results. Allow one frame at a time, schedule from the actual prior start, skip missed opportunities, and stop at the overall deadline. Never accumulate or send catch-up frames. The captured median near 31 ms is a trial reference.
 
 ## 11. Session 0 validation strategy
 
@@ -126,10 +126,10 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 0 — Scope and architecture approval
 
-- **Objective and deliverables.** Approve the scope exception for this integration, the dark-only successor, the narrow runtime observation boundary, the storage rollback policy, and the physical gates. Existing files for future governance alignment are `AGENTS.md`, `docs/lumabyte-plan.md`, and `docs/design-system.md`. The expected new document is this plan.
+- **Objective and deliverables.** After explicit owner approval, update `AGENTS.md`, `docs/lumabyte-plan.md`, and `docs/design-system.md` as mandatory Stage 0 deliverables. Formalize authorization for Ghoul MK2 integration and Dark Mode exclusively, superseding the current MVP closure and Light Mode requirements for this approved scope. Also approve the narrow runtime observation boundary, storage rollback policy, and physical gates. Include the three governance updates and this plan in the Stage 0 commit.
 - **Dependencies and risks.** The current governance closes the MVP and specifies Light Mode. Record the owner’s approval before updating future governance. Use the existing research branch and preserve worktree and task restrictions.
 - **Automated tests.** Run the automated baseline. No physical tests are needed.
-- **Acceptance criteria and Definition of Done.** Record written owner approval of scope, theme, verified-color release policy, and Session 0 test conditions. Review the complete documentation diff before committing.
+- **Acceptance criteria and Definition of Done.** Record written owner approval before editing the three governance documents. Review all three updates and this plan together, confirm they authorize the integration and Dark Mode exclusively, and include them in the Stage 0 commit. Also record approval of the verified-color release policy and Session 0 test conditions.
 - **Proposed commit.** `docs: approve Ghoul MK2 integration architecture`
 
 ### Stage 1 — USB integration foundation
@@ -147,7 +147,7 @@ All stages require the common commit gate in section 23. Each Definition of Done
 - **Dependencies and risks.** Stage 1 and the reviewed capture evidence. Ambiguous replies, uncertain delivery, unqualified byte values, and unknown display duration restrict what can ship.
 - **Automated tests.** Check frame reconstruction, correlation, deadlines under simulated clock changes, late replies, disconnect, supersession, helper watchdog, shutdown, and zero automatic retries.
 - **Physical tests.** Run the separately authorized color and timing matrix in section 19.
-- **Acceptance criteria and Definition of Done.** Require seven matching replies and owner visual evidence for the supported representative colors and effect restoration. Record any endpoint exclusions and approved release scope. Keep repeat mode gated until distinct repeated-mode evidence exists. Record the provisional timeout settings and measured results.
+- **Acceptance criteria and Definition of Done.** Require seven matching replies and owner visual evidence for the supported representative colors. Releasing RGB control as a supported ongoing feature also requires physical evidence of continuous visible RGB for an owner-approved duration, successful duration expiry and cancellation, and safe restoration after normal completion, cancellation, disconnect, and shutdown. Record endpoint exclusions, provisional deadlines, measured results, and the approved release scope. If the continuous-operation gate is unproven, expose only clearly labeled temporary behavior and keep the continuous-control release gate open.
 - **Proposed commit.** `feat(keyboard): implement Ghoul MK2 RGB engine`
 
 ### Stage 3 — Backend API and shared contracts
@@ -173,7 +173,7 @@ All stages require the common commit gate in section 23. Each Definition of Done
 - **Dependencies and risks.** Stages 3 and 4. Preserve old lamp-only editors, ordering, and lamp controls while handling unavailable and unsupported mixed members.
 - **Automated tests.** Cover membership changes during commands, parallel dispatch, partial failure, supersession, observed-state aggregation, and zero effect-selection dispatch.
 - **Physical tests.** With separate authorization, exercise one mixed-group RGB command and one lamp-only CCT action.
-- **Acceptance criteria and Definition of Done.** One command ID covers both lamps and the keyboard, independent results are visible, and keyboard effect settings are preserved. Record lamp read/event confirmation and separate keyboard acknowledgement and owner visual observations.
+- **Acceptance criteria and Definition of Done.** One command ID covers both lamps and the keyboard, independent results are visible, and keyboard effect settings are preserved. Consider shared color control complete only after the Stage 2 continuous-RGB evidence gate passes, including approved duration, cancellation, and safe restoration. Until then, any available group action must be labeled and represented as temporary, not as continuous RGB control. Keep Stage 5 shared-color completion and its commit pending while that gate remains open. Record lamp read/event confirmation and separate keyboard acknowledgement and owner visual observations.
 - **Proposed commit.** `feat(groups): support mixed RGB lighting groups`
 
 ### Stage 6 — Advanced keyboard controls
@@ -190,12 +190,12 @@ All stages require the common commit gate in section 23. Each Definition of Done
 - **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive dark visuals. Existing files include `README.md`, `docs/project-structure.md`, and `docs/testing.md`. Add a sanitized release evidence record under `docs/research`.
 - **Dependencies and risks.** Stage 6, owner-approved production access, and verification of the active checkout. Keep the keyboard subsystem opt-in while qualifying Session 0 and rollback.
 - **Automated tests.** Run the full automated suites, native package smoke tests, security and accessibility review, and v2 disable/re-enable test.
-- **Physical tests.** Perform the authorized read-only production preflight and separate physical tests for keyboard RGB, effect restoration, reconnect, cancellation, and normal typing.
-- **Acceptance criteria and Definition of Done.** Record Session 0 acknowledgement and owner visual evidence, lamp and task regression results, and proof that disabling HID retains newer v2 lamp data. Require release review before any separately approved deployment, merge, or push.
+- **Physical tests.** Perform the authorized read-only production preflight and separate physical tests for keyboard RGB, approved continuous duration, cancellation, safe effect restoration, reconnect, shutdown, and normal typing. Confirm the Stage 2 continuous-RGB gate in the supported production context before describing the color control as an ongoing supported feature.
+- **Acceptance criteria and Definition of Done.** Record Session 0 acknowledgement and owner visual evidence, lamp and task regression results, and proof that disabling HID retains newer v2 lamp data. A supported ongoing RGB release requires the Stage 2 duration, cancellation, and safe-restoration gate to pass in the supported production context. Otherwise describe the available behavior as explicitly temporary. Require release review before any separately approved deployment, merge, or push.
 - **Proposed commit.** `test: stabilize Ghoul MK2 integration`
 ## 16. Stage dependencies
 
-Proceed in order from Stage 0 through Stage 7. Qualify vendor handle access before lighting writes. Qualify RGB and recovery before publishing capabilities. Stabilize individual controls before adding mixed-group UI. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
+Proceed in order from Stage 0 through Stage 7. Qualify vendor handle access before lighting writes. Qualify RGB range, continuous duration, cancellation, and safe restoration before marking ongoing color control complete. Stabilize individual controls before adding mixed-group UI. Stage 5 shared-color completion depends on the Stage 2 continuous-RGB gate. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
 
 ## 17. Acceptance criteria
 
@@ -203,7 +203,7 @@ Proceed in order from Stage 0 through Stage 7. Qualify vendor handle access befo
 - One saved mixed-group operation targets every compatible member independently. The UI shows pending, confirmed, acknowledged, unavailable, unsupported, failed, and superseded outcomes as applicable. A member failure leaves successful members applied.
 - Shared RGB and RGB presets preserve each keyboard’s effect configuration. Any qualified effect selector affects only its target keyboard.
 - Existing lamp execution, discovery, controls, selections, favorites, presets, White Mode, CCT, and background operation pass regression checks.
-- Feature rollback preserves v2 and ongoing lamp operation. The production keyboard release requires Session 0 access, secure packaging, and documented physical qualification.
+- Feature rollback preserves v2 and ongoing lamp operation. Stage 5 shared-color control is complete only after continuous RGB, approved duration, cancellation, and safe restoration are physically validated. Until then, group color behavior remains explicitly temporary and must not be presented as continuous RGB control. The production keyboard release requires Session 0 access, secure packaging, and documented physical qualification.
 
 ## 18. Automated testing strategy
 
@@ -234,7 +234,7 @@ Obtain explicit owner authorization for each physical test and command family. R
 
 Start with the smallest matrix above. If the profile is to claim acceptance of every RGB byte value, qualify `0–255` for each channel using documented device evidence or separately authorized bounded stepped trials with a fixed nonzero companion channel. Record the tested combinations. If `255` fails or changes behavior, advertise only the verified range and do not substitute `254`. No test result proves all possible colors look identical across devices.
 
-Measure frame and reply timing on the supported host and in Session 0. Test repeated transmission only after a visible single frame and reliable restoration are established. Require measured cadence, cancellation and unplug behavior, and restoration after transmission ceases before enabling repeated mode. No physical test was performed during this planning review.
+Measure frame and reply timing on the supported host and in Session 0. Test repeated transmission only after a visible single frame and reliable restoration are established. Before releasing RGB control as an ongoing feature, require a physically validated visible duration, cancellation, disconnect and shutdown handling, and safe restoration after transmission ceases. Require measured cadence and skip missed frames without catch-up. No physical test was performed during this planning review.
 
 ## 20. Security and regression requirements
 
@@ -248,7 +248,7 @@ Keep the in-box HID driver and normal typing path. Leave firewall configuration,
 |---|---|
 | Closed MVP scope and Light Mode governance | Stage 0 explicitly authorizes this integration and the dark-only successor before development. |
 | Full RGB range unqualified | Require verified identity encoding for the advertised range. Obtain owner approval before shipping a restricted range. |
-| Repeated RGB unqualified | Ship the qualified, clearly labeled single-frame action if its visible result and restoration are acceptable. Keep repeated transmission disabled. |
+| Repeated RGB unqualified | A qualified single-frame action may remain available only as explicitly temporary. It does not meet the supported continuous-RGB release gate or complete Stage 5 shared-color control. Keep repeated transmission disabled. |
 | Effects unqualified | Keep the selector unavailable. The proposed release default is verified RGB with independent settings preserved, subject to Stage 0 approval. |
 | Unknown production checkout or HID access | Resolve the documentation discrepancy with a read-only check during authorized release work. Keep production HID disabled until the Session 0 gate passes. |
 | Newer or unrecoverable storage | Preserve all snapshots and stop automatic writes. Use the current-format reader and HID disable switch for feature rollback. |
