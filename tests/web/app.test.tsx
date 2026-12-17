@@ -126,7 +126,7 @@ test('shows an explicit empty state instead of synthetic devices', async () => {
 });
 
 test('filters navigation to groups and device favorites without changing lighting', async () => {
-  const group: Group = { id: 'd4724b24-74c6-4c29-a49d-f343e3bd8bf0', name: 'Reading corner', deviceIds: [deviceId] };
+  const group: Group = { id: 'd4724b24-74c6-4c29-a49d-f343e3bd8bf0', name: 'Reading corner', members: [{ type: 'lamp', id: deviceId }], deviceIds: [deviceId] };
   render(<App api={api(state([device], [group], [deviceId]))} />);
 
   await screen.findByRole('article', { name: 'Desk lamp' });

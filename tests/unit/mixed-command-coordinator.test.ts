@@ -1,0 +1,192 @@
+import { expect, test } from 'vitest';
+import type { CommandResult, CommandTarget, DeviceCommand, GroupMember, RgbColor } from '../../src/shared/contracts.js';
+import { MixedCommandCoordinator, type PeripheralExecutionPort } from '../../src/server/mixed-command-coordinator.js';
+import type { KeyboardRgbOperationResult } from '../../src/server/peripherals/peripheral-manager.js';
+
+const lampOne = '00000000-0000-4000-8000-000000000001';
+const lampTwo = '00000000-0000-4000-8000-000000000002';
+const keyboard = '00000000-0000-4000-8000-000000000003';
+const target: CommandTarget = { type: 'group', groupId: '00000000-0000-4000-8000-000000000004' };
+const red: RgbColor = { red: 254, green: 0, blue: 0 };
+
+function keyboardResult(state: KeyboardRgbOperationResult['state'], color: RgbColor = red): KeyboardRgbOperationResult {
+  return {
+    id: 'private-manager-operation',
+    generation: 1,
+    state,
+    requestedRgb: { r: color.red, g: color.green, b: color.blue },
+    encodedRgb: { r: color.red, g: color.green, b: color.blue },
+    acknowledgedReports: state === 'acknowledged' ? 7 : 0,
+    acknowledgement: state === 'acknowledged' ? 'complete' : 'none',
+    observedRgb: null,
+    errorCode: null,
+  };
+}
+
+function lampResult(commandId: string, deviceId: string, status: CommandResult['results'][number]['status']): CommandResult {
+  return {
+    commandId,
+    target,
+    status,
+    results: [{ deviceId, status }],
+  };
+}
+
+function harness(options: {
+  readonly enabled?: boolean;
+  readonly connection?: 'connected' | 'disconnected' | 'unavailable';
+  readonly historyLimit?: number;
+  readonly submitLamp?: (id: string, commandId: string, action: DeviceCommand) => CommandResult | undefined;
+  readonly applyKeyboard?: PeripheralExecutionPort['applyTemporaryRgb'];
+} = {}) {
+  const retained = new Map<string, CommandResult>();
+  const lampCalls: Array<{ id: string; commandId: string; action: DeviceCommand }> = [];
+  const keyboardCalls: Array<{ id: string; color: RgbColor }> = [];
+  let currentGeneration = 4;
+  const devices = {
+    commandResults: () => [...retained.values()],
+    submitCollectiveCommand(commandId: string, commandTarget: CommandTarget, id: string, action: DeviceCommand) {
+      expect(commandTarget).toEqual(target);
+      lampCalls.push({ id, commandId, action });
+      const result = options.submitLamp ? options.submitLamp(id, commandId, action) : lampResult(commandId, id, 'requested');
+      if (result) retained.set(commandId, result);
+      return result;
+    },
+  };
+  const peripherals: PeripheralExecutionPort = {
+    enabled: options.enabled ?? true,
+    currentGeneration: () => currentGeneration,
+    listCandidates: () => [{
+      id: '00000000-0000-4000-8000-000000000005',
+      generation: 4,
+      identityFingerprint: `hmac-sha256:${'c'.repeat(64)}`,
+      model: 'Mancer Ghoul MK2',
+      supportedColors: [red],
+    }],
+    getConnectionState: () => options.connection ?? 'connected',
+    applyTemporaryRgb: async (id, color, onProgress) => {
+      keyboardCalls.push({ id, color });
+      onProgress?.(keyboardResult('transmitting', color));
+      return options.applyKeyboard
+        ? options.applyKeyboard(id, color, onProgress)
+        : keyboardResult('acknowledged', color);
+    },
+  };
+  const coordinator = new MixedCommandCoordinator({ devices, peripherals, historyLimit: options.historyLimit, idFactory: () => 'operation-id' });
+  return {
+    coordinator,
+    devices,
+    peripherals,
+    retained,
+    lampCalls,
+    keyboardCalls,
+    setGeneration(value: number) { currentGeneration = value; },
+  };
+}
+
+test('dispatches one mixed color independently and reports partial failures with unknown physical observation', async () => {
+  const context = harness({
+    submitLamp: (id, commandId) => id === lampTwo ? undefined : lampResult(commandId, id, 'confirmed'),
+  });
+  const operation = context.coordinator.submit('mixed-one', target, { type: 'color', color: red }, [
+    { type: 'lamp', id: lampOne },
+    { type: 'keyboard', id: keyboard },
+    { type: 'lamp', id: lampTwo },
+    { type: 'lamp', id: lampOne },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  const result = context.coordinator.operationResults()[0];
+
+  expect(operation?.operationId).toBe('mixed-one');
+  expect(context.lampCalls.map(call => call.id)).toEqual([lampOne, lampTwo]);
+  expect(context.keyboardCalls).toEqual([{ id: keyboard, color: red }]);
+  expect(result?.members.map(item => [item.member.type, item.member.id, item.status])).toEqual([
+    ['lamp', lampOne, 'confirmed'],
+    ['keyboard', keyboard, 'acknowledged'],
+    ['lamp', lampTwo, 'failed'],
+  ]);
+  expect(result?.status).toBe('partial');
+  expect(result?.members[1]?.observation).toEqual({ status: 'unknown' });
+});
+
+test('keeps accepted membership stable when the saved group changes after acceptance', () => {
+  const context = harness();
+  const membership: GroupMember[] = [{ type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard }];
+  context.coordinator.submit('accepted-before-edit', target, { type: 'color', color: red }, membership);
+  membership.splice(0, membership.length, { type: 'lamp', id: lampTwo });
+  expect(context.coordinator.operationResults()[0]?.members.map(item => item.member)).toEqual([
+    { type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard },
+  ]);
+});
+
+test('reports offline, unavailable, unqualified, and unsupported keyboard requests without writing', async () => {
+  const offline = harness({ connection: 'disconnected' });
+  offline.coordinator.submit('offline', { type: 'keyboard', keyboardId: keyboard }, { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  expect(offline.coordinator.operationResults()[0]?.members[0]?.status).toBe('unavailable');
+  expect(offline.keyboardCalls).toEqual([]);
+
+  const disabled = harness({ enabled: false });
+  disabled.coordinator.submit('disabled', { type: 'keyboard', keyboardId: keyboard }, { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  expect(disabled.coordinator.operationResults()[0]?.members[0]?.status).toBe('unavailable');
+  expect(disabled.keyboardCalls).toEqual([]);
+
+  const unsupportedColor = harness();
+  unsupportedColor.coordinator.submit('unsupported-color', { type: 'keyboard', keyboardId: keyboard }, {
+    type: 'color', color: { red: 255, green: 0, blue: 0 },
+  }, [{ type: 'keyboard', id: keyboard }]);
+  expect(unsupportedColor.coordinator.operationResults()[0]?.members[0]?.status).toBe('unsupported');
+  expect(unsupportedColor.keyboardCalls).toEqual([]);
+
+  const unsupportedAction = harness();
+  unsupportedAction.coordinator.submit('unsupported-power', { type: 'keyboard', keyboardId: keyboard }, {
+    type: 'power', value: true,
+  }, [{ type: 'keyboard', id: keyboard }]);
+  expect(unsupportedAction.coordinator.operationResults()[0]?.members[0]?.status).toBe('unsupported');
+  expect(unsupportedAction.keyboardCalls).toEqual([]);
+});
+
+test('captures terminal lamp outcomes before runtime history eviction and suppresses only retained bookkeeping rows', () => {
+  const context = harness();
+  context.coordinator.submit('mixed-lamp-id', target, { type: 'color', color: red }, [{ type: 'lamp', id: lampOne }]);
+  expect(context.coordinator.suppressedCommandIds.has('mixed-lamp-id')).toBe(true);
+  context.coordinator.observeLampResult(lampResult('mixed-lamp-id', lampOne, 'confirmed'));
+  context.retained.clear();
+  expect(context.coordinator.operationResults()[0]?.members[0]?.status).toBe('confirmed');
+  expect(context.coordinator.suppressedCommandIds.has('mixed-lamp-id')).toBe(false);
+});
+
+test('propagates superseded lamp members and protects active history from eviction', async () => {
+  let finishKeyboard: ((result: KeyboardRgbOperationResult) => void) | undefined;
+  const context = harness({
+    historyLimit: 1,
+    applyKeyboard: (_id, color) => new Promise<KeyboardRgbOperationResult>(resolve => {
+      finishKeyboard = result => resolve(result);
+      void color;
+    }),
+  });
+  context.coordinator.submit('active', target, { type: 'color', color: red }, [{ type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard }]);
+  expect(context.coordinator.submit('blocked', target, { type: 'color', color: red }, [{ type: 'lamp', id: lampTwo }])).toBeUndefined();
+  context.coordinator.observeLampResult(lampResult('active', lampOne, 'superseded'));
+  expect(context.coordinator.operationResults()[0]?.members[0]?.status).toBe('superseded');
+  for (let attempt = 0; attempt < 10 && !finishKeyboard; attempt += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  finishKeyboard?.(keyboardResult('acknowledged'));
+  await new Promise(resolve => setImmediate(resolve));
+  expect(context.coordinator.submit('after-terminal', target, { type: 'color', color: red }, [{ type: 'lamp', id: lampTwo }])).toBeDefined();
+  expect(context.coordinator.operationResults().map(item => item.operationId)).toEqual(['after-terminal']);
+});
+
+test('rejects stale and duplicate registration candidates and keeps fingerprints private', () => {
+  const context = harness();
+  const candidateId = '00000000-0000-4000-8000-000000000005';
+  const fingerprint = `hmac-sha256:${'c'.repeat(64)}`;
+  const existing = [{ id: keyboard, name: 'Keyboard', model: 'Mancer Ghoul MK2' as const, identityFingerprint: fingerprint.toUpperCase() }];
+  expect(context.coordinator.validateRegistrationCandidate(candidateId, existing)).toEqual({ status: 'duplicate' });
+  expect(context.coordinator.validateRegistrationCandidate(candidateId, [])).toEqual({
+    status: 'ready', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint,
+  });
+  context.setGeneration(5);
+  expect(context.coordinator.validateRegistrationCandidate(candidateId, [])).toEqual({ status: 'stale' });
+  expect(JSON.stringify(context.coordinator.listPublicCandidates())).not.toContain(fingerprint);
+});

@@ -237,7 +237,9 @@ test('continues to allow a collective command with an offline member and shows i
     { deviceId: secondId, status: 'unavailable' },
   ]);
   const onCommand = vi.fn(async () => result);
-  renderControls({ target, devices: [redDevice, offlineDevice], groups: [{ id: groupId, name: 'Both lamps', deviceIds: [firstId, secondId] }], onCommand });
+  renderControls({ target, devices: [redDevice, offlineDevice], groups: [{
+    id: groupId, name: 'Both lamps', members: [{ type: 'lamp', id: firstId }, { type: 'lamp', id: secondId }], deviceIds: [firstId, secondId],
+  }], onCommand });
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Power on' })); });
 

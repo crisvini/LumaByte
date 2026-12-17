@@ -1,5 +1,5 @@
 import { isIPv4 } from 'node:net';
-import type { Group, LightingState, Preferences, Preset, RgbColor } from '../shared/contracts.js';
+import type { Group, GroupMember, LightingState, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
 import type { DeviceAlias } from '../shared/capabilities.js';
 import type { RuntimeMode } from './runtime-config.js';
 import { isPrivateOnSubnet } from './network.js';
@@ -34,11 +34,38 @@ export interface DeviceRegistration {
   readonly identity: DeviceIdentity;
 }
 
+/** Private identity material is a keyed fingerprint only; raw USB identities never enter the snapshot. */
+export interface StoredPeripheralRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly model: 'Mancer Ghoul MK2';
+  readonly identityFingerprint: string;
+}
+
 export interface AppSnapshot {
+  readonly schemaVersion: 2;
+  readonly revision: number;
+  readonly registrations: readonly DeviceRegistration[];
+  readonly peripherals: readonly StoredPeripheralRegistration[];
+  readonly groups: readonly Group[];
+  readonly presets: readonly Preset[];
+  readonly rgbPresets: readonly RgbPreset[];
+  readonly preferences: Preferences;
+  readonly network: AuthorizedNetwork | null;
+  readonly server: ServerSettings;
+}
+
+export interface LegacyGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceIds: readonly string[];
+}
+
+export interface LegacyAppSnapshot {
   readonly schemaVersion: 1;
   readonly revision: number;
   readonly registrations: readonly DeviceRegistration[];
-  readonly groups: readonly Group[];
+  readonly groups: readonly LegacyGroup[];
   readonly presets: readonly Preset[];
   readonly preferences: Preferences;
   readonly network: AuthorizedNetwork | null;
@@ -47,6 +74,7 @@ export interface AppSnapshot {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const protocolVersions = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
+const fingerprintPattern = /^hmac-sha256:[0-9a-f]{64}$/i;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -72,7 +100,7 @@ function validName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 64 && value.trim() === value && !containsControlCharacter(value);
 }
 
-function validColor(value: unknown): boolean {
+function validColor(value: unknown): value is RgbColor {
   const color = object(value);
   return Boolean(color && exactKeys(color, ['red', 'green', 'blue']) &&
     ['red', 'green', 'blue'].every(channel => Number.isInteger(color[channel]) && Number(color[channel]) >= 0 && Number(color[channel]) <= 255));
@@ -96,7 +124,7 @@ function parseStoredLightingState(value: unknown): LightingState | undefined {
   const state = object(value);
   if (!state || !exactKeys(state, ['power', 'mode', 'color']) || typeof state.power !== 'boolean' ||
       state.mode !== 'colour' || !validColor(state.color)) return undefined;
-  const hsv = rgbToHsv(state.color as RgbColor);
+  const hsv = rgbToHsv(state.color);
   return {
     power: state.power,
     mode: 'colour',
@@ -116,6 +144,14 @@ function validNetwork(value: unknown): value is AuthorizedNetwork {
   const prefixLength = binary.indexOf('0') < 0 ? 32 : binary.indexOf('0');
   return prefixLength >= 1 && prefixLength <= 30 && /^0*$/.test(binary.slice(prefixLength)) &&
     isPrivateOnSubnet(localAddress, localAddress, netmask);
+}
+
+function parseServer(value: unknown): ServerSettings | undefined {
+  const server = object(value);
+  if (!server || !exactKeys(server, ['mode', 'host', 'port']) ||
+      (server.mode !== 'development' && server.mode !== 'production') || server.host !== '127.0.0.1' ||
+      !Number.isInteger(server.port) || Number(server.port) < 1 || Number(server.port) > 65535) return undefined;
+  return server as unknown as ServerSettings;
 }
 
 function parseIdentity(value: unknown, network: AuthorizedNetwork | null): DeviceIdentity | undefined {
@@ -146,14 +182,6 @@ function parseRegistration(value: unknown, network: AuthorizedNetwork | null): D
   return identity ? { publicId: registration.publicId, alias: registration.alias, name: registration.name, identity } : undefined;
 }
 
-function parseGroup(value: unknown): Group | undefined {
-  const group = object(value);
-  if (!group || !exactKeys(group, ['id', 'name', 'deviceIds']) || typeof group.id !== 'string' || !uuidPattern.test(group.id) ||
-      !validName(group.name) || !Array.isArray(group.deviceIds) || !group.deviceIds.every(id => typeof id === 'string') ||
-      new Set(group.deviceIds).size !== group.deviceIds.length) return undefined;
-  return { id: group.id, name: group.name, deviceIds: group.deviceIds as string[] };
-}
-
 function parsePreset(value: unknown): Preset | undefined {
   const preset = object(value);
   if (!preset || !exactKeys(preset, ['id', 'name', 'category', 'state']) || typeof preset.id !== 'string' || !uuidPattern.test(preset.id) ||
@@ -162,13 +190,136 @@ function parsePreset(value: unknown): Preset | undefined {
   return state ? { id: preset.id, name: preset.name, category: preset.category, state } : undefined;
 }
 
+function parseV1Group(value: unknown): LegacyGroup | undefined {
+  const group = object(value);
+  if (!group || !exactKeys(group, ['id', 'name', 'deviceIds']) || typeof group.id !== 'string' || !uuidPattern.test(group.id) ||
+      !validName(group.name) || !Array.isArray(group.deviceIds) || !group.deviceIds.every(id => typeof id === 'string') ||
+      new Set(group.deviceIds).size !== group.deviceIds.length) return undefined;
+  return { id: group.id, name: group.name, deviceIds: group.deviceIds as string[] };
+}
+
+function parseGroup(value: unknown): Group | undefined {
+  const group = object(value);
+  if (!group || !exactKeys(group, ['id', 'name', 'members', 'deviceIds']) || typeof group.id !== 'string' || !uuidPattern.test(group.id) ||
+      !validName(group.name) || !Array.isArray(group.members) || !Array.isArray(group.deviceIds)) return undefined;
+  const members: GroupMember[] = [];
+  for (const value of group.members) {
+    const member = object(value);
+    if (!member || !exactKeys(member, ['type', 'id']) || !validId(member.id) || (member.type !== 'lamp' && member.type !== 'keyboard')) return undefined;
+    members.push({ type: member.type, id: member.id });
+  }
+  if (new Set(members.map(member => `${member.type}:${member.id}`)).size !== members.length ||
+      !group.deviceIds.every(validId) || new Set(group.deviceIds).size !== group.deviceIds.length) return undefined;
+  const lampProjection = members.filter((member): member is Extract<GroupMember, { type: 'lamp' }> => member.type === 'lamp').map(member => member.id);
+  if (JSON.stringify(lampProjection) !== JSON.stringify(group.deviceIds)) return undefined;
+  return { id: group.id, name: group.name, members, deviceIds: group.deviceIds as string[] };
+}
+
+function parsePeripheral(value: unknown): StoredPeripheralRegistration | undefined {
+  const peripheral = object(value);
+  if (!peripheral || !exactKeys(peripheral, ['id', 'name', 'model', 'identityFingerprint']) ||
+      typeof peripheral.id !== 'string' || !uuidPattern.test(peripheral.id) || !validName(peripheral.name) ||
+      peripheral.model !== 'Mancer Ghoul MK2' || typeof peripheral.identityFingerprint !== 'string' || !fingerprintPattern.test(peripheral.identityFingerprint)) return undefined;
+  return {
+    id: peripheral.id,
+    name: peripheral.name,
+    model: 'Mancer Ghoul MK2',
+    identityFingerprint: peripheral.identityFingerprint,
+  };
+}
+
+function parseRgbPreset(value: unknown): RgbPreset | undefined {
+  const preset = object(value);
+  if (!preset || !exactKeys(preset, ['id', 'name', 'color']) || typeof preset.id !== 'string' || !uuidPattern.test(preset.id) ||
+      !validName(preset.name) || !validColor(preset.color)) return undefined;
+  return { id: preset.id, name: preset.name, color: preset.color };
+}
+
+function parseCommon(value: Record<string, unknown>): {
+  readonly revision: number;
+  readonly registrations: readonly DeviceRegistration[];
+  readonly presets: readonly Preset[];
+  readonly preferences: Preferences;
+  readonly network: AuthorizedNetwork | null;
+  readonly server: ServerSettings;
+} {
+  if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0 || !Array.isArray(value.registrations) || !Array.isArray(value.presets)) {
+    throw new Error('Stored LumaByte data is invalid');
+  }
+  let network: AuthorizedNetwork | null = null;
+  if (value.network !== null) {
+    if (!validNetwork(value.network)) throw new Error('Stored LumaByte data is invalid');
+    network = value.network;
+  }
+  const server = parseServer(value.server);
+  const registrations = value.registrations.map(item => parseRegistration(item, network));
+  const presets = value.presets.map(parsePreset);
+  if (!server || registrations.some(item => !item) || presets.some(item => !item)) throw new Error('Stored LumaByte data is invalid');
+
+  const devices = registrations as DeviceRegistration[];
+  const deviceIds = new Set(devices.map(item => item.publicId));
+  const physicalIds = new Set(devices.map(item => item.identity.deviceId));
+  const aliases = new Set(devices.map(item => item.alias));
+  const validPresets = presets as Preset[];
+  if (deviceIds.size !== devices.length || physicalIds.size !== devices.length || aliases.size !== devices.length ||
+      new Set(validPresets.map(item => item.id)).size !== validPresets.length) throw new Error('Stored LumaByte data is invalid');
+
+  const preferences = object(value.preferences);
+  if (!preferences || !exactKeys(preferences, ['favoriteDeviceIds']) || !Array.isArray(preferences.favoriteDeviceIds) ||
+      !preferences.favoriteDeviceIds.every(id => typeof id === 'string' && deviceIds.has(id)) ||
+      new Set(preferences.favoriteDeviceIds).size !== preferences.favoriteDeviceIds.length) throw new Error('Stored LumaByte data is invalid');
+
+  return {
+    revision: Number(value.revision), registrations: devices, presets: validPresets,
+    preferences: { favoriteDeviceIds: preferences.favoriteDeviceIds as string[] }, network, server,
+  };
+}
+
+function validId(value: unknown): value is string {
+  return typeof value === 'string' && uuidPattern.test(value);
+}
+
+export function validateV1Snapshot(value: unknown): LegacyAppSnapshot {
+  const snapshot = object(value);
+  if (!snapshot || !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'groups', 'presets', 'preferences', 'network', 'server']) ||
+      snapshot.schemaVersion !== 1 || !Array.isArray(snapshot.groups)) throw new Error('Stored LumaByte data is invalid');
+  const common = parseCommon(snapshot);
+  const groups = snapshot.groups.map(parseV1Group);
+  if (groups.some(item => !item) || (groups as LegacyGroup[]).some(group => group.deviceIds.some(id => !common.registrations.some(registration => registration.publicId === id))) ||
+      new Set((groups as LegacyGroup[]).map(group => group.id)).size !== groups.length) throw new Error('Stored LumaByte data is invalid');
+  return { schemaVersion: 1, ...common, groups: groups as LegacyGroup[] };
+}
+
+export function migrateV1ToV2(value: unknown): AppSnapshot {
+  const legacy = validateV1Snapshot(value);
+  return validateSnapshot({
+    schemaVersion: 2,
+    revision: legacy.revision,
+    registrations: legacy.registrations,
+    peripherals: [],
+    groups: legacy.groups.map(group => ({
+      id: group.id,
+      name: group.name,
+      members: group.deviceIds.map(id => ({ type: 'lamp' as const, id })),
+      deviceIds: group.deviceIds,
+    })),
+    presets: legacy.presets,
+    rgbPresets: [],
+    preferences: legacy.preferences,
+    network: legacy.network,
+    server: legacy.server,
+  });
+}
+
 export function createEmptySnapshot(server: ServerSettings): AppSnapshot {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     revision: 0,
     registrations: [],
+    peripherals: [],
     groups: [],
     presets: [],
+    rgbPresets: [],
     preferences: { favoriteDeviceIds: [] },
     network: null,
     server,
@@ -177,58 +328,32 @@ export function createEmptySnapshot(server: ServerSettings): AppSnapshot {
 
 export function validateSnapshot(value: unknown): AppSnapshot {
   const snapshot = object(value);
-  if (!snapshot || !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'groups', 'presets', 'preferences', 'network', 'server']) ||
-      snapshot.schemaVersion !== 1 || !Number.isSafeInteger(snapshot.revision) || Number(snapshot.revision) < 0 ||
-      !Array.isArray(snapshot.registrations) || !Array.isArray(snapshot.groups) || !Array.isArray(snapshot.presets)) {
+  if (!snapshot || !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'peripherals', 'groups', 'presets', 'rgbPresets', 'preferences', 'network', 'server']) ||
+      snapshot.schemaVersion !== 2 || !Array.isArray(snapshot.peripherals) || !Array.isArray(snapshot.groups) || !Array.isArray(snapshot.rgbPresets)) {
     throw new Error('Stored LumaByte data is invalid');
   }
-
-  let network: AuthorizedNetwork | null = null;
-  if (snapshot.network !== null) {
-    if (!validNetwork(snapshot.network)) throw new Error('Stored LumaByte data is invalid');
-    network = snapshot.network;
-  }
-  const server = object(snapshot.server);
-  if (!server || !exactKeys(server, ['mode', 'host', 'port']) ||
-      (server.mode !== 'development' && server.mode !== 'production') || server.host !== '127.0.0.1' ||
-      !Number.isInteger(server.port) || Number(server.port) < 1 || Number(server.port) > 65535) {
-    throw new Error('Stored LumaByte data is invalid');
-  }
-
-  const registrations = snapshot.registrations.map(item => parseRegistration(item, network));
+  const common = parseCommon(snapshot);
+  const peripherals = snapshot.peripherals.map(parsePeripheral);
   const groups = snapshot.groups.map(parseGroup);
-  const presets = snapshot.presets.map(parsePreset);
-  if (registrations.some(item => !item) || groups.some(item => !item) || presets.some(item => !item)) {
-    throw new Error('Stored LumaByte data is invalid');
-  }
-  const devices = registrations as DeviceRegistration[];
-  const deviceIds = new Set(devices.map(item => item.publicId));
-  const physicalIds = new Set(devices.map(item => item.identity.deviceId));
-  const aliases = new Set(devices.map(item => item.alias));
+  const rgbPresets = snapshot.rgbPresets.map(parseRgbPreset);
+  if (peripherals.some(item => !item) || groups.some(item => !item) || rgbPresets.some(item => !item)) throw new Error('Stored LumaByte data is invalid');
+  const validPeripherals = peripherals as StoredPeripheralRegistration[];
   const validGroups = groups as Group[];
-  const validPresets = presets as Preset[];
-  if (deviceIds.size !== devices.length || physicalIds.size !== devices.length || aliases.size !== devices.length ||
-      validGroups.some(item => item.deviceIds.some(id => !deviceIds.has(id))) ||
+  const validRgbPresets = rgbPresets as RgbPreset[];
+  const lampIds = new Set(common.registrations.map(item => item.publicId));
+  const keyboardIds = new Set(validPeripherals.map(item => item.id));
+  if (new Set(validPeripherals.map(item => item.id)).size !== validPeripherals.length ||
+      new Set(validPeripherals.map(item => item.identityFingerprint.toLowerCase())).size !== validPeripherals.length ||
       new Set(validGroups.map(item => item.id)).size !== validGroups.length ||
-      new Set(validPresets.map(item => item.id)).size !== validPresets.length) {
+      new Set(validRgbPresets.map(item => item.id)).size !== validRgbPresets.length ||
+      validGroups.some(group => group.members.some(member => member.type === 'lamp' ? !lampIds.has(member.id) : !keyboardIds.has(member.id)))) {
     throw new Error('Stored LumaByte data is invalid');
   }
-
-  const preferences = object(snapshot.preferences);
-  if (!preferences || !exactKeys(preferences, ['favoriteDeviceIds']) || !Array.isArray(preferences.favoriteDeviceIds) ||
-      !preferences.favoriteDeviceIds.every(id => typeof id === 'string' && deviceIds.has(id)) ||
-      new Set(preferences.favoriteDeviceIds).size !== preferences.favoriteDeviceIds.length) {
-    throw new Error('Stored LumaByte data is invalid');
-  }
-
   return {
-    schemaVersion: 1,
-    revision: Number(snapshot.revision),
-    registrations: devices,
+    schemaVersion: 2,
+    ...common,
+    peripherals: validPeripherals,
     groups: validGroups,
-    presets: validPresets,
-    preferences: { favoriteDeviceIds: preferences.favoriteDeviceIds as string[] },
-    network,
-    server: server as unknown as ServerSettings,
+    rgbPresets: validRgbPresets,
   };
 }

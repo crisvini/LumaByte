@@ -9,11 +9,13 @@ import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
 import type { CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, LightingCommand } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
 import type { AppSnapshot, DeviceRegistration } from '../src/server/state-schema.js';
+import { MixedCommandCoordinator, type PeripheralExecutionPort, type PrivatePeripheralCandidate } from '../src/server/mixed-command-coordinator.js';
+import type { KeyboardRgbOperationResult } from '../src/server/peripherals/peripheral-manager.js';
 
 const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
 const mutationHeaders = { host: 'localhost:4781', origin: 'http://localhost:4781', 'content-type': 'application/json' };
 
-async function createApiContext() {
+async function createApiContext(options: { readonly peripheralEnabled?: boolean; readonly keyboardConnected?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-api-'));
   const store = await StateStore.open({ directory, server: serverSettings });
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
@@ -22,6 +24,16 @@ async function createApiContext() {
   let commandCapacityAvailable = true;
   const commandResults = new Map<string, CommandResult>();
   const collectiveCalls: Array<{ commandId: string; target: CommandTarget; deviceId: string; action: DeviceCommand }> = [];
+  const keyboardCalls: Array<{ id: string; color: { readonly red: number; readonly green: number; readonly blue: number } }> = [];
+  let peripheralGeneration = 4;
+  let peripheralEnabled = options.peripheralEnabled ?? false;
+  const candidate: PrivatePeripheralCandidate = {
+    id: '00000000-0000-4000-8000-000000000099',
+    generation: 4,
+    identityFingerprint: `hmac-sha256:${'d'.repeat(64)}`,
+    model: 'Mancer Ghoul MK2',
+    supportedColors: [{ red: 254, green: 0, blue: 0 }],
+  };
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
     advanceStateRevision() { runtimeRevision += 1; },
@@ -36,6 +48,7 @@ async function createApiContext() {
         results: current.results.map(result => ({ ...result, status })),
       });
       runtimeRevision += 1;
+      coordinator?.observeLampResult(commandResults.get(commandId)!);
     },
     commandResults() { return [...commandResults.values()]; },
     submitCommand(commandId: string, deviceId: string, action: LightingCommand) {
@@ -86,17 +99,41 @@ async function createApiContext() {
     },
     sync() {},
   };
-  const options = {
+  const peripheralService: PeripheralExecutionPort = {
+    get enabled() { return peripheralEnabled; },
+    currentGeneration: () => peripheralGeneration,
+    listCandidates: () => [candidate],
+    getConnectionState: () => options.keyboardConnected ? 'connected' : 'disconnected',
+    applyTemporaryRgb: async (id, color, onProgress) => {
+      keyboardCalls.push({ id, color });
+      const progress: KeyboardRgbOperationResult = {
+        id: 'manager-private-id', generation: peripheralGeneration, state: 'transmitting', requestedRgb: { r: color.red, g: color.green, b: color.blue },
+        encodedRgb: { r: color.red, g: color.green, b: color.blue }, acknowledgedReports: 0, acknowledgement: 'none', observedRgb: null, errorCode: null,
+      };
+      onProgress?.(progress);
+      return {
+        ...progress,
+        state: 'acknowledged',
+        acknowledgedReports: 7,
+        acknowledgement: 'complete',
+      };
+    },
+  };
+  const coordinator = new MixedCommandCoordinator({ devices: deviceService, peripherals: peripheralService });
+  const serverOptions = {
     mode: 'development',
     port: 4781,
-    apiServices: { store, devices: deviceService, bootId: 'synthetic-boot-id' },
+    apiServices: { store, devices: deviceService, mixedCommands: coordinator, peripherals: peripheralService, bootId: 'synthetic-boot-id' },
   };
-  const server = Reflect.apply(buildServer, undefined, [options]) as ReturnType<typeof buildServer>;
+  const server = Reflect.apply(buildServer, undefined, [serverOptions]) as ReturnType<typeof buildServer>;
   return {
     server,
     store,
     devices: deviceService,
     collectiveCalls,
+    keyboardCalls,
+    advancePeripheralGeneration() { peripheralGeneration += 1; },
+    setPeripheralEnabled(value: boolean) { peripheralEnabled = value; },
     async close() {
       await server.close();
       await store.close();
@@ -123,6 +160,10 @@ test('returns normalized state and safe discovery candidates without private ide
       devices: [],
       groups: [],
       presets: [],
+      peripherals: [],
+      peripheralCandidates: [],
+      rgbPresets: [],
+      peripheralCommands: [],
       favorites: [],
       preferences: { favoriteDeviceIds: [] },
       commands: [],
@@ -134,6 +175,236 @@ test('returns normalized state and safe discovery candidates without private ide
       candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
     });
     assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('registers, renames, and removes peripherals using fresh opaque candidates', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true });
+  try {
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.deepEqual(state.json().peripheralCandidates[0], {
+      id: '00000000-0000-4000-8000-000000000099',
+      model: 'Mancer Ghoul MK2',
+      capabilities: {
+        rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+        effects: false,
+        brightness: false,
+        speed: false,
+      },
+    });
+    assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint/i);
+
+    const created = await context.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Studio keyboard' },
+    });
+    assert.equal(created.statusCode, 201);
+    assert.deepEqual(created.json(), {
+      id: created.json().id,
+      name: 'Studio keyboard',
+      model: 'Mancer Ghoul MK2',
+      availability: 'online',
+      connectionState: 'connected',
+      capabilities: {
+        rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+        effects: false,
+        brightness: false,
+        speed: false,
+      },
+    });
+    assert.doesNotMatch(created.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint/i);
+
+    const duplicate = await context.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Duplicate' },
+    });
+    assert.equal(duplicate.statusCode, 409);
+    assert.equal(duplicate.json().error.code, 'peripheral_already_registered');
+
+    const renamed = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/peripherals/${created.json().id}`, headers: mutationHeaders,
+      payload: { name: 'Renamed keyboard' },
+    });
+    assert.equal(renamed.statusCode, 200);
+    assert.equal(renamed.json().name, 'Renamed keyboard');
+    const removed = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/peripherals/${created.json().id}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(removed.statusCode, 204);
+    assert.deepEqual(context.keyboardCalls, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('rejects expired and disabled peripheral candidates without changing storage', async () => {
+  const stale = await createApiContext({ peripheralEnabled: true });
+  try {
+    stale.advancePeripheralGeneration();
+    const response = await stale.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Keyboard' },
+    });
+    assert.equal(response.statusCode, 409);
+    assert.equal(response.json().error.code, 'candidate_stale');
+    assert.equal(stale.store.snapshot.peripherals.length, 0);
+  } finally {
+    await stale.close();
+  }
+
+  const disabled = await createApiContext();
+  try {
+    const response = await disabled.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Keyboard' },
+    });
+    assert.equal(response.statusCode, 503);
+    assert.equal(disabled.store.snapshot.peripherals.length, 0);
+  } finally {
+    await disabled.close();
+  }
+});
+
+test('disables keyboard dispatch without removing v2 data and re-enables without replay', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true });
+  try {
+    const created = await context.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Studio keyboard' },
+    });
+    const keyboardId = created.json().id as string;
+    const registration = context.store.snapshot.peripherals[0];
+    context.setPeripheralEnabled(false);
+    const requestedWhileDisabled = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'color', color: { red: 254, green: 0, blue: 0 } } },
+    });
+    assert.equal(requestedWhileDisabled.statusCode, 202);
+    assert.equal(requestedWhileDisabled.json().result.members[0].status, 'unavailable');
+    assert.deepEqual(context.keyboardCalls, []);
+    context.setPeripheralEnabled(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(context.keyboardCalls, []);
+    assert.deepEqual(context.store.snapshot.peripherals[0], registration);
+  } finally {
+    await context.close();
+  }
+});
+
+test('supports typed mixed groups, RGB preset CRUD, independent command outcomes, and keyboard capability rejection', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true });
+  try {
+    const lampResponse = await context.server.inject({
+      method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' },
+    });
+    const lampId = lampResponse.json().id as string;
+    const keyboardResponse = await context.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: '00000000-0000-4000-8000-000000000099', name: 'Studio keyboard' },
+    });
+    const keyboardId = keyboardResponse.json().id as string;
+    const groupResponse = await context.server.inject({
+      method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Studio', members: [{ type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId }] },
+    });
+    assert.equal(groupResponse.statusCode, 201);
+    const groupId = groupResponse.json().id as string;
+    assert.deepEqual(groupResponse.json().members, [{ type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId }]);
+    assert.deepEqual(groupResponse.json().deviceIds, [lampId]);
+
+    const renamedGroup = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders, payload: { name: 'Studio setup' },
+    });
+    assert.equal(renamedGroup.statusCode, 200);
+    assert.deepEqual(renamedGroup.json().members, groupResponse.json().members);
+    const unsafeLegacyEdit = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers: mutationHeaders, payload: { deviceIds: [lampId] },
+    });
+    assert.equal(unsafeLegacyEdit.statusCode, 400);
+
+    const preset = await context.server.inject({
+      method: 'POST', url: '/api/v1/rgb-presets', headers: mutationHeaders,
+      payload: { name: 'Qualified red', color: { red: 254, green: 0, blue: 0 } },
+    });
+    assert.equal(preset.statusCode, 201);
+    assert.deepEqual(preset.json(), { id: preset.json().id, name: 'Qualified red', color: { red: 254, green: 0, blue: 0 } });
+    assert.equal('state' in preset.json(), false);
+    const patchedPreset = await context.server.inject({
+      method: 'PATCH', url: `/api/v1/rgb-presets/${preset.json().id}`, headers: mutationHeaders,
+      payload: { name: 'Temporary red' },
+    });
+    assert.equal(patchedPreset.statusCode, 200);
+    assert.equal(patchedPreset.json().name, 'Temporary red');
+
+    const accepted = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'group', groupId }, action: { type: 'rgb-preset', presetId: preset.json().id } },
+    });
+    assert.equal(accepted.statusCode, 202);
+    const operationId = accepted.json().commandId as string;
+    assert.equal(accepted.json().result.operationId, operationId);
+    assert.equal(context.collectiveCalls.length, 1);
+    assert.deepEqual(context.collectiveCalls[0]?.action, { type: 'color', color: { red: 254, green: 0, blue: 0 } });
+    assert.deepEqual(context.keyboardCalls, [{ id: keyboardId, color: { red: 254, green: 0, blue: 0 } }]);
+    assert.equal(accepted.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').status, 'pending');
+    assert.equal(accepted.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').observation.status, 'unknown');
+
+    context.devices.setCommandStatus(operationId, 'confirmed');
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(state.statusCode, 200);
+    assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId).status, 'partial');
+    assert.equal(state.json().commands.some((item: { commandId: string }) => item.commandId === operationId), false);
+    assert.equal(state.json().peripherals[0].id, keyboardId);
+    assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint|native driver/i);
+
+    const unsupported = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'color', color: { red: 255, green: 0, blue: 0 } } },
+    });
+    assert.equal(unsupported.statusCode, 202);
+    assert.equal(unsupported.json().result.members[0].status, 'unsupported');
+    assert.equal(context.keyboardCalls.length, 1);
+    const unsupportedPower = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'power', value: true } },
+    });
+    assert.equal(unsupportedPower.statusCode, 202);
+    assert.equal(unsupportedPower.json().result.members[0].status, 'unsupported');
+
+    const fullStatePreset = await context.server.inject({
+      method: 'POST', url: '/api/v1/presets', headers: mutationHeaders,
+      payload: { name: 'White mode', category: 'preset', state: { power: true, mode: 'white', brightness: 450, temperature: 250 } },
+    });
+    const fullStateApply = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'group', groupId }, action: { type: 'preset', presetId: fullStatePreset.json().id } },
+    });
+    assert.equal(fullStateApply.statusCode, 202);
+    assert.equal(context.collectiveCalls.at(-1)?.action.type, 'apply-state');
+    assert.equal(fullStateApply.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').status, 'unsupported');
+    const unsupportedCct = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'temperature', value: 500 } },
+    });
+    assert.equal(unsupportedCct.statusCode, 202);
+    assert.equal(unsupportedCct.json().result.members[0].status, 'unsupported');
+
+    const deletedPreset = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/rgb-presets/${preset.json().id}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(deletedPreset.statusCode, 204);
+    const keyboardWritesBeforeRemoval = context.keyboardCalls.length;
+    const removedKeyboard = await context.server.inject({
+      method: 'DELETE', url: `/api/v1/peripherals/${keyboardId}`, headers: mutationHeaders, payload: {},
+    });
+    assert.equal(removedKeyboard.statusCode, 204);
+    assert.equal(context.keyboardCalls.length, keyboardWritesBeforeRemoval);
+    const remainingGroup = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(remainingGroup.json().groups[0].members, [{ type: 'lamp', id: lampId }]);
   } finally {
     await context.close();
   }
@@ -456,11 +727,13 @@ test('returns not-found errors for unknown group and device targets', async () =
 
 test('rejects empty or dangling group membership during target resolution', () => {
   const snapshot = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     revision: 0,
     registrations: [],
-    groups: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Empty', deviceIds: [] }],
+    peripherals: [],
+    groups: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Empty', members: [], deviceIds: [] }],
     presets: [],
+    rgbPresets: [],
     preferences: { favoriteDeviceIds: [] },
     network: null,
     server: { mode: 'development', host: '127.0.0.1', port: 4781 },
@@ -470,10 +743,13 @@ test('rejects empty or dangling group membership during target resolution', () =
   }));
   const danglingSnapshot = {
     ...snapshot,
-    groups: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Dangling', deviceIds: [
-      '00000000-0000-4000-8000-000000000002',
-    ] }],
-  } as AppSnapshot;
+    groups: [{
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'Dangling',
+      members: [{ type: 'lamp', id: '00000000-0000-4000-8000-000000000002' }],
+      deviceIds: ['00000000-0000-4000-8000-000000000002'],
+    }],
+  } as unknown as AppSnapshot;
   assert.throws(() => resolveCommandTarget(danglingSnapshot, {
     type: 'group', groupId: '00000000-0000-4000-8000-000000000001',
   }));

@@ -61,6 +61,8 @@ export interface DeviceRuntimeOptions {
   readonly commandConfirmationTimeoutMs?: number;
   readonly maximumOutstandingCommands?: number;
   readonly candidateLifetimeMs?: number;
+  /** Synchronous, read-only notification after an internal result is recorded. */
+  readonly onCommandResult?: (result: Readonly<CommandResult>) => void;
   readonly onStatusChange?: (event: { readonly alias: DeviceAlias; readonly availability: Device['availability']; readonly diagnostic?: DeviceRuntimeDiagnostic }) => void | Promise<void>;
   readonly onDiscoveryCompleted?: (count: number) => void | Promise<void>;
 }
@@ -587,6 +589,18 @@ export class DeviceRuntime {
     if (!this.commandResultsById.has(result.commandId)) this.commandResultOrder.push(result.commandId);
     this.commandResultsById.set(result.commandId, structuredClone(result));
     if (JSON.stringify(previous) !== JSON.stringify(result)) this.revision += 1;
+    if (this.options.onCommandResult) {
+      const detached = structuredClone(result);
+      Object.freeze(detached.target);
+      for (const member of detached.results) Object.freeze(member);
+      Object.freeze(detached.results);
+      Object.freeze(detached);
+      try {
+        this.options.onCommandResult(detached);
+      } catch {
+        // A result observer cannot change runtime records or queue execution.
+      }
+    }
     return result;
   }
 

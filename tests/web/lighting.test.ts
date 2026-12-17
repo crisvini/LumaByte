@@ -46,7 +46,7 @@ const device = (id: string, name: string): Device => ({
 test('resolves temporary selection targets once and ignores unknown IDs', () => {
   const first = device('device-a', 'Desk');
   const second = device('device-b', 'Corner');
-  const group: Group = { id: 'group-a', name: 'Reading', deviceIds: ['device-b'] };
+  const group: Group = { id: 'group-a', name: 'Reading', members: [{ type: 'lamp', id: 'device-b' }], deviceIds: ['device-b'] };
 
   expect(resolveTargetDevices({ type: 'selection', deviceIds: ['device-a', 'device-a', 'unknown'] }, [first, second], [group]))
     .toEqual([first]);

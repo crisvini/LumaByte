@@ -1,5 +1,5 @@
 import type { DeviceAlias } from '../shared/capabilities.js';
-import type { CommandTarget, LightingCommandRequest, RgbColor } from '../shared/contracts.js';
+import type { GroupMember, LightingCommandRequest, OperationTarget, RgbColor } from '../shared/contracts.js';
 import type { DeviceIdentity, TuyaProtocolVersion } from './state-schema.js';
 import { isValidLightingState } from './state-schema.js';
 
@@ -14,12 +14,33 @@ export interface DevicePatchBody {
 
 export interface GroupCreateBody {
   readonly name: string;
-  readonly deviceIds: readonly string[];
+  readonly members: readonly GroupMember[];
+  readonly legacyDeviceIds?: readonly string[];
 }
 
 export interface GroupPatchBody {
   readonly name?: string;
-  readonly deviceIds?: readonly string[];
+  readonly members?: readonly GroupMember[];
+  readonly legacyDeviceIds?: readonly string[];
+}
+
+export interface PeripheralCreateBody {
+  readonly candidateId: string;
+  readonly name: string;
+}
+
+export interface PeripheralPatchBody {
+  readonly name: string;
+}
+
+export interface RgbPresetCreateBody {
+  readonly name: string;
+  readonly color: RgbColor;
+}
+
+export interface RgbPresetPatchBody {
+  readonly name?: string;
+  readonly color?: RgbColor;
 }
 
 export interface PresetCreateBody {
@@ -39,7 +60,7 @@ export interface PreferencesPatchBody {
 }
 
 export interface LightingCommandRequestBody {
-  readonly target: CommandTarget;
+  readonly target: OperationTarget;
   readonly action: LightingCommandRequest;
 }
 
@@ -99,6 +120,11 @@ export function parseLightingCommand(value: unknown): LightingCommandRequest | u
       ? { type: 'preset', presetId: command.presetId }
       : undefined;
   }
+  if (command.type === 'rgb-preset') {
+    return exactKeys(command, ['type', 'presetId']) && validId(command.presetId)
+      ? { type: 'rgb-preset', presetId: command.presetId }
+      : undefined;
+  }
   if (command.type === 'power') {
     return exactKeys(command, ['type', 'value']) && typeof command.value === 'boolean'
       ? { type: 'power', value: command.value }
@@ -133,9 +159,11 @@ export function parseLightingCommandRequest(value: unknown): LightingCommandRequ
   const target = record(body.target);
   if (!target || typeof target.type !== 'string') return undefined;
 
-  let parsedTarget: CommandTarget | undefined;
+  let parsedTarget: OperationTarget | undefined;
   if (target.type === 'device' && exactKeys(target, ['type', 'deviceId']) && validId(target.deviceId)) {
     parsedTarget = { type: 'device', deviceId: target.deviceId };
+  } else if (target.type === 'keyboard' && exactKeys(target, ['type', 'keyboardId']) && validId(target.keyboardId)) {
+    parsedTarget = { type: 'keyboard', keyboardId: target.keyboardId };
   } else if (target.type === 'group' && exactKeys(target, ['type', 'groupId']) && validId(target.groupId)) {
     parsedTarget = { type: 'group', groupId: target.groupId };
   } else if (target.type === 'selection' && exactKeys(target, ['type', 'deviceIds']) &&
@@ -171,20 +199,69 @@ export function parseDevicePatch(value: unknown): DevicePatchBody | undefined {
   return { name: body.name };
 }
 
+function parseGroupMembers(value: unknown): readonly GroupMember[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const members: GroupMember[] = [];
+  for (const item of value) {
+    const member = record(item);
+    if (!member || !exactKeys(member, ['type', 'id']) || !validId(member.id) || (member.type !== 'lamp' && member.type !== 'keyboard')) return undefined;
+    members.push({ type: member.type, id: member.id });
+  }
+  return new Set(members.map(member => `${member.type}:${member.id}`)).size === members.length ? members : undefined;
+}
+
 export function parseGroupCreate(value: unknown): GroupCreateBody | undefined {
   const body = record(value);
-  if (!body || !exactKeys(body, ['name', 'deviceIds']) || !validName(body.name) || !validIdList(body.deviceIds) || body.deviceIds.length === 0) return undefined;
-  return { name: body.name, deviceIds: body.deviceIds };
+  if (!body || !exactKeys(body, ['name', 'deviceIds', 'members']) || !validName(body.name) ||
+      (body.deviceIds !== undefined && body.members !== undefined)) return undefined;
+  if (body.members !== undefined) {
+    const members = parseGroupMembers(body.members);
+    return members ? { name: body.name, members } : undefined;
+  }
+  if (!validIdList(body.deviceIds) || body.deviceIds.length === 0) return undefined;
+  return { name: body.name, legacyDeviceIds: body.deviceIds, members: body.deviceIds.map(id => ({ type: 'lamp', id })) };
 }
 
 export function parseGroupPatch(value: unknown): GroupPatchBody | undefined {
   const body = record(value);
-  if (!body || !exactKeys(body, ['name', 'deviceIds']) || Object.keys(body).length === 0) return undefined;
+  if (!body || !exactKeys(body, ['name', 'deviceIds', 'members']) || Object.keys(body).length === 0 ||
+      (body.deviceIds !== undefined && body.members !== undefined)) return undefined;
   if (body.name !== undefined && !validName(body.name)) return undefined;
+  if (body.members !== undefined) {
+    const members = parseGroupMembers(body.members);
+    return members ? { ...(body.name !== undefined && { name: body.name as string }), members } : undefined;
+  }
   if (body.deviceIds !== undefined && (!validIdList(body.deviceIds) || body.deviceIds.length === 0)) return undefined;
   return {
     ...(body.name !== undefined && { name: body.name as string }),
-    ...(body.deviceIds !== undefined && { deviceIds: body.deviceIds as string[] }),
+    ...(body.deviceIds !== undefined && { legacyDeviceIds: body.deviceIds as string[] }),
+  };
+}
+
+export function parsePeripheralCreate(value: unknown): PeripheralCreateBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['candidateId', 'name']) || !validCandidateId(body.candidateId) || !validName(body.name)) return undefined;
+  return { candidateId: body.candidateId, name: body.name };
+}
+
+export function parsePeripheralPatch(value: unknown): PeripheralPatchBody | undefined {
+  const body = record(value);
+  return body && exactKeys(body, ['name']) && validName(body.name) ? { name: body.name } : undefined;
+}
+
+export function parseRgbPresetCreate(value: unknown): RgbPresetCreateBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['name', 'color']) || !validName(body.name) || !validRgbColor(body.color)) return undefined;
+  return { name: body.name, color: body.color };
+}
+
+export function parseRgbPresetPatch(value: unknown): RgbPresetPatchBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['name', 'color']) || Object.keys(body).length === 0 ||
+      (body.name !== undefined && !validName(body.name)) || (body.color !== undefined && !validRgbColor(body.color))) return undefined;
+  return {
+    ...(body.name !== undefined && { name: body.name as string }),
+    ...(body.color !== undefined && { color: body.color as RgbColor }),
   };
 }
 

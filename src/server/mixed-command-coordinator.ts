@@ -1,0 +1,364 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  CommandResult,
+  CommandTarget,
+  GroupMember,
+  MixedCommandAction,
+  MixedCommandResult,
+  MixedMemberResult,
+  MixedMemberStatus,
+  OperationTarget,
+  PhysicalObservation,
+  PeripheralCapabilities,
+  PeripheralDiscoveryCandidate,
+  RgbColor,
+} from '../shared/contracts.js';
+import type { KeyboardRgbOperationResult } from './peripherals/peripheral-manager.js';
+import type { StoredPeripheralRegistration } from './state-schema.js';
+
+export interface PrivatePeripheralCandidate {
+  readonly id: string;
+  readonly generation: number;
+  readonly identityFingerprint: string;
+  readonly model: 'Mancer Ghoul MK2';
+  readonly supportedColors: readonly RgbColor[];
+}
+
+export interface PeripheralExecutionPort {
+  readonly enabled: boolean;
+  readonly stateRevision?: number;
+  currentGeneration(): number;
+  listCandidates(): readonly PrivatePeripheralCandidate[];
+  getConnectionState(peripheralId: string): 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
+  applyTemporaryRgb(
+    peripheralId: string,
+    color: RgbColor,
+    onProgress?: (result: KeyboardRgbOperationResult) => void,
+  ): Promise<KeyboardRgbOperationResult>;
+}
+
+interface LampRuntimePort {
+  submitCollectiveCommand?(commandId: string, target: CommandTarget, deviceId: string, action: import('../shared/contracts.js').DeviceCommand): CommandResult | undefined;
+  commandResults?(): readonly CommandResult[];
+}
+
+export interface MixedCommandCoordinatorOptions {
+  readonly devices: LampRuntimePort;
+  readonly peripherals?: PeripheralExecutionPort;
+  readonly historyLimit?: number;
+  readonly idFactory?: () => string;
+  readonly now?: () => Date;
+}
+
+const defaultHistoryLimit = 100;
+const terminalMemberStatuses = new Set<MixedMemberStatus>([
+  'confirmed', 'acknowledged', 'failed', 'superseded', 'unavailable', 'unsupported',
+]);
+const qualifiedColor: RgbColor = Object.freeze({ red: 254, green: 0, blue: 0 });
+
+function copyColor(color: RgbColor): RgbColor {
+  return { red: color.red, green: color.green, blue: color.blue };
+}
+
+function colorEquals(left: RgbColor, right: RgbColor): boolean {
+  return left.red === right.red && left.green === right.green && left.blue === right.blue;
+}
+
+function operationStatus(members: readonly MixedMemberResult[]): MixedCommandResult['status'] {
+  const statuses = members.map(member => member.status);
+  if (statuses.every(status => status === statuses[0])) return statuses[0] ?? 'failed';
+  if (statuses.some(status => status === 'requested' || status === 'pending' || status === 'transmitting')) return 'pending';
+  return 'partial';
+}
+
+function observationUnknown(): PhysicalObservation<RgbColor> {
+  return { status: 'unknown' };
+}
+
+function mapLampStatus(status: CommandResult['results'][number]['status']): MixedMemberStatus {
+  return status === 'requested' || status === 'pending' || status === 'confirmed' || status === 'failed' ||
+    status === 'superseded' || status === 'unavailable' || status === 'unsupported'
+    ? status
+    : 'failed';
+}
+
+function mapKeyboardStatus(state: KeyboardRgbOperationResult['state']): MixedMemberStatus {
+  if (state === 'requested' || state === 'pending' || state === 'transmitting' || state === 'acknowledged' ||
+      state === 'failed' || state === 'superseded') return state;
+  return 'failed';
+}
+
+function memberKey(member: GroupMember): string {
+  return `${member.type}:${member.id}`;
+}
+
+function isRgbAction(action: MixedCommandAction): action is Extract<MixedCommandAction, { readonly type: 'color' }> {
+  return action.type === 'color';
+}
+
+function requestedRgb(action: MixedCommandAction): RgbColor | undefined {
+  return isRgbAction(action) ? action.color : undefined;
+}
+
+function runtimeLampAction(action: MixedCommandAction): Parameters<NonNullable<LampRuntimePort['submitCollectiveCommand']>>[3] | undefined {
+  if (action.type === 'rgb-preset') return undefined;
+  if (action.type === 'preset') return undefined;
+  return action;
+}
+
+function normalizeOperation(result: MixedCommandResult): MixedCommandResult {
+  return {
+    operationId: result.operationId,
+    target: structuredClone(result.target),
+    action: structuredClone(result.action),
+    status: operationStatus(result.members),
+    members: result.members.map(item => ({
+      member: { ...item.member },
+      status: item.status,
+      ...(item.message && { message: item.message }),
+      observation: structuredClone(item.observation),
+    })),
+    acceptedAt: result.acceptedAt,
+  };
+}
+
+export class MixedCommandCoordinator {
+  private readonly historyLimit: number;
+  private readonly idFactory: () => string;
+  private readonly now: () => Date;
+  private readonly operations = new Map<string, MixedCommandResult>();
+  private readonly operationOrder: string[] = [];
+  private readonly suppressedRuntimeIds = new Set<string>();
+  private revision = 0;
+
+  constructor(private readonly options: MixedCommandCoordinatorOptions) {
+    this.historyLimit = Math.max(1, options.historyLimit ?? defaultHistoryLimit);
+    this.idFactory = options.idFactory ?? randomUUID;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  get stateRevision(): number {
+    return this.revision + (this.options.peripherals?.stateRevision ?? 0);
+  }
+
+  get suppressedCommandIds(): ReadonlySet<string> {
+    this.pruneSuppressedRuntimeIds();
+    return new Set(this.suppressedRuntimeIds);
+  }
+
+  operationResults(): readonly MixedCommandResult[] {
+    this.pruneSuppressedRuntimeIds();
+    return this.operationOrder.flatMap(id => {
+      const item = this.operations.get(id);
+      return item ? [normalizeOperation(item)] : [];
+    });
+  }
+
+  createOperationId(): string {
+    return this.idFactory();
+  }
+
+  submit(
+    operationId: string,
+    target: OperationTarget,
+    action: MixedCommandAction,
+    membership: readonly GroupMember[],
+    rgbPresetColor?: RgbColor,
+    lampActionOverride?: Parameters<NonNullable<LampRuntimePort['submitCollectiveCommand']>>[3],
+  ): MixedCommandResult | undefined {
+    const members = [...new Map(membership.map(member => [memberKey(member), { ...member }])).values()];
+    if (members.length === 0 || this.operations.has(operationId) || !this.makeRoom()) return undefined;
+    const operationAction = action.type === 'rgb-preset' && rgbPresetColor
+      ? { type: 'color' as const, color: copyColor(rgbPresetColor) }
+      : structuredClone(action);
+    const slots: MixedMemberResult[] = members.map(member => ({
+      member,
+      status: 'requested',
+      observation: observationUnknown(),
+    }));
+    const accepted: MixedCommandResult = {
+      operationId,
+      target: structuredClone(target),
+      action: structuredClone(action),
+      status: 'requested',
+      members: slots,
+      acceptedAt: this.now().toISOString(),
+    };
+    this.operations.set(operationId, accepted);
+    this.operationOrder.push(operationId);
+    this.revision += 1;
+    if (members.some(member => member.type === 'lamp')) this.suppressedRuntimeIds.add(operationId);
+
+    const effectiveAction = action.type === 'rgb-preset' && rgbPresetColor
+      ? { type: 'color' as const, color: copyColor(rgbPresetColor) }
+      : operationAction;
+    const lampAction = lampActionOverride ?? runtimeLampAction(effectiveAction);
+    if (lampAction) this.dispatchLamps(operationId, target, lampAction, members);
+
+    const color = requestedRgb(effectiveAction);
+    const resolvedColor = color ?? (action.type === 'rgb-preset' ? rgbPresetColor : undefined);
+    for (const member of members) {
+      if (member.type === 'keyboard') this.dispatchKeyboard(operationId, member, effectiveAction, resolvedColor);
+    }
+    return this.getOperation(operationId);
+  }
+
+  observeLampResult(result: Readonly<CommandResult>): void {
+    const current = this.operations.get(result.commandId);
+    if (!current) {
+      this.pruneSuppressedRuntimeIds();
+      return;
+    }
+    let changed = false;
+    const byId = new Map(result.results.map(item => [item.deviceId, item.status]));
+    const members = current.members.map(item => {
+      if (item.member.type !== 'lamp') return item;
+      const status = byId.get(item.member.id);
+      if (!status || terminalMemberStatuses.has(item.status)) return item;
+      const nextStatus = mapLampStatus(status);
+      if (item.status === nextStatus) return item;
+      changed = true;
+      return { ...item, status: nextStatus };
+    });
+    if (changed) this.replaceOperation({ ...current, members, status: operationStatus(members) });
+    this.pruneSuppressedRuntimeIds();
+  }
+
+  validateRegistrationCandidate(
+    candidateId: string,
+    registrations: readonly StoredPeripheralRegistration[],
+  ): { readonly status: 'ready'; readonly model: 'Mancer Ghoul MK2'; readonly identityFingerprint: string }
+    | { readonly status: 'disabled' }
+    | { readonly status: 'not-found' }
+    | { readonly status: 'stale' }
+    | { readonly status: 'duplicate' } {
+    const runtime = this.options.peripherals;
+    if (!runtime?.enabled) return { status: 'disabled' };
+    const candidate = runtime.listCandidates().find(item => item.id === candidateId);
+    if (!candidate) return { status: 'not-found' };
+    if (candidate.generation !== runtime.currentGeneration() || !/^hmac-sha256:[0-9a-f]{64}$/i.test(candidate.identityFingerprint)) return { status: 'stale' };
+    if (registrations.some(item => item.identityFingerprint.toLowerCase() === candidate.identityFingerprint.toLowerCase())) return { status: 'duplicate' };
+    return { status: 'ready', model: candidate.model, identityFingerprint: candidate.identityFingerprint.toLowerCase() };
+  }
+
+  listPublicCandidates(): readonly PeripheralDiscoveryCandidate[] {
+    const runtime = this.options.peripherals;
+    if (!runtime?.enabled) return [];
+    return runtime.listCandidates()
+      .filter(candidate => candidate.generation === runtime.currentGeneration() &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate.id) &&
+        /^hmac-sha256:[0-9a-f]{64}$/i.test(candidate.identityFingerprint) &&
+        candidate.supportedColors.some(color => colorEquals(color, qualifiedColor)))
+      .map(candidate => ({
+        id: candidate.id,
+        model: candidate.model,
+        capabilities: {
+          rgb: { supportedColors: [copyColor(qualifiedColor)], temporary: true as const },
+          effects: false as const,
+          brightness: false as const,
+          speed: false as const,
+        } satisfies PeripheralCapabilities,
+      }));
+  }
+
+  peripheralConnectionState(peripheralId: string): 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported' {
+    const runtime = this.options.peripherals;
+    return runtime?.enabled ? runtime.getConnectionState(peripheralId) : 'unavailable';
+  }
+
+  private dispatchLamps(
+    operationId: string,
+    target: OperationTarget,
+    action: NonNullable<ReturnType<typeof runtimeLampAction>>,
+    members: readonly GroupMember[],
+  ): void {
+    for (const member of members) {
+      if (member.type !== 'lamp') continue;
+      let result: CommandResult | undefined;
+      try {
+        if (target.type !== 'keyboard') {
+          result = this.options.devices.submitCollectiveCommand?.(operationId, target, member.id, action);
+        }
+      } catch {
+        result = undefined;
+      }
+      if (!result) {
+        this.updateMember(operationId, member, 'failed', 'Lamp command could not be accepted');
+      } else {
+        this.observeLampResult(result);
+      }
+    }
+  }
+
+  private dispatchKeyboard(operationId: string, member: GroupMember, action: MixedCommandAction, color?: RgbColor): void {
+    const runtime = this.options.peripherals;
+    if (!runtime?.enabled) {
+      this.updateMember(operationId, member, 'unavailable', 'Keyboard control is unavailable');
+      return;
+    }
+    if (action.type !== 'color' && action.type !== 'rgb-preset') {
+      this.updateMember(operationId, member, 'unsupported', 'Keyboard action is not supported');
+      return;
+    }
+    if (!color || !colorEquals(color, qualifiedColor)) {
+      this.updateMember(operationId, member, 'unsupported', 'Keyboard RGB value is not qualified');
+      return;
+    }
+    if (runtime.getConnectionState(member.id) !== 'connected') {
+      this.updateMember(operationId, member, 'unavailable', 'Keyboard is unavailable');
+      return;
+    }
+    this.updateMember(operationId, member, 'pending');
+    void Promise.resolve().then(() => runtime.applyTemporaryRgb(member.id, color, progress => {
+      const status = mapKeyboardStatus(progress.state);
+      if (!terminalMemberStatuses.has(status)) this.updateMember(operationId, member, status);
+    })).then(result => {
+      this.updateMember(operationId, member, mapKeyboardStatus(result.state), result.errorCode ? 'Keyboard RGB request failed' : undefined);
+    }).catch(() => {
+      this.updateMember(operationId, member, 'failed', 'Keyboard RGB request failed');
+    });
+  }
+
+  private updateMember(operationId: string, member: GroupMember, status: MixedMemberStatus, message?: string): void {
+    const current = this.operations.get(operationId);
+    if (!current) return;
+    const members = current.members.map(item => {
+      if (memberKey(item.member) !== memberKey(member) || terminalMemberStatuses.has(item.status)) return item;
+      return { ...item, status, ...(message && { message }) };
+    });
+    if (members.every((item, index) => item === current.members[index])) return;
+    this.replaceOperation({ ...current, members, status: operationStatus(members) });
+  }
+
+  private replaceOperation(operation: MixedCommandResult): void {
+    this.operations.set(operation.operationId, normalizeOperation(operation));
+    this.revision += 1;
+  }
+
+  private getOperation(id: string): MixedCommandResult {
+    const operation = this.operations.get(id);
+    if (!operation) throw new Error('Mixed operation was not recorded');
+    return normalizeOperation(operation);
+  }
+
+  private makeRoom(): boolean {
+    while (this.operationOrder.length >= this.historyLimit) {
+      const removableIndex = this.operationOrder.findIndex(id => {
+        const operation = this.operations.get(id);
+        return operation !== undefined && operation.members.every(member => terminalMemberStatuses.has(member.status));
+      });
+      if (removableIndex < 0) return false;
+      const [removedId] = this.operationOrder.splice(removableIndex, 1);
+      if (removedId) this.operations.delete(removedId);
+      this.revision += 1;
+    }
+    return true;
+  }
+
+  private pruneSuppressedRuntimeIds(): void {
+    const activeRuntimeIds = new Set((this.options.devices.commandResults?.() ?? []).map(result => result.commandId));
+    for (const id of this.suppressedRuntimeIds) {
+      if (!activeRuntimeIds.has(id)) this.suppressedRuntimeIds.delete(id);
+    }
+  }
+}

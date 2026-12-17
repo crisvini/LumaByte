@@ -489,7 +489,7 @@ try {
     $global:managementTestCommandState = @{ commands = @(
         @{ status = 'confirmed'; results = @(@{ status = 'confirmed' }) },
         @{ status = 'partial'; results = @(@{ status = 'confirmed' }, @{ status = 'failed' }) }
-    ) }
+    ); peripheralCommands = @(@{ status = 'acknowledged'; members = @(@{ status = 'acknowledged' }) }) }
     $migrated = Invoke-LumaByteReconfigure
     Assert-Management ($migrated -eq 'ReconfiguredBackground; devicesAccessible=2') 'An idle old worktree task must migrate successfully through mocked Task Scheduler operations.'
     Assert-Management ($global:managementTestStopCalls -eq 1 -and $global:managementTestPipeCalls -eq 0) 'Cross-checkout migration must stop the old task through Task Scheduler without attempting its pipe.'
@@ -504,6 +504,9 @@ try {
         @{ commands = @(@{ status = 'confirmed'; results = @(@{ status = 'unknown' }) }) },
         @{ commands = @(@{ status = 'confirmed' }) },
         @{ commands = @(@{ status = 'confirmed'; results = @() }) },
+        @{ commands = @(); peripheralCommands = @(@{ status = 'pending'; members = @(@{ status = 'pending' }) }) },
+        @{ commands = @(); peripheralCommands = @(@{ status = 'partial'; members = @(@{ status = 'acknowledged' }, @{ status = 'transmitting' }) }) },
+        @{ commands = @(); peripheralCommands = $null },
         @{ commands = $null },
         @{}
     )) {

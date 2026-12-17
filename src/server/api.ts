@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
-import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, LightingCommand, LightingState, Preferences, Preset } from '../shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, GroupMember, LightingCommand, LightingState, MixedCommandResult, OperationTarget, PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import {
@@ -11,15 +11,21 @@ import {
   parseGroupCreate,
   parseGroupPatch,
   parseLightingCommandRequest,
+  parsePeripheralCreate,
+  parsePeripheralPatch,
   parsePreferencesPatch,
   parsePresetCreate,
   parsePresetPatch,
+  parseRgbPresetCreate,
+  parseRgbPresetPatch,
   validResourceId,
   type PublicDiscoveryCandidate,
 } from './api-validation.js';
 import type { AppSnapshot, DeviceIdentity, DeviceRegistration, TuyaProtocolVersion } from './state-schema.js';
 import { isValidLightingState } from './state-schema.js';
 import { StateStore } from './state-store.js';
+import { MixedCommandCoordinator, type PeripheralExecutionPort } from './mixed-command-coordinator.js';
+import type { StoredPeripheralRegistration } from './state-schema.js';
 import { isPrivateOnSubnet } from './network.js';
 import type { RuntimeDiagnostic } from './device-runtime.js';
 
@@ -46,6 +52,8 @@ export interface ApiServices {
   readonly store: StateStore;
   readonly devices: DeviceApiService;
   readonly bootId: string;
+  readonly mixedCommands?: MixedCommandCoordinator;
+  readonly peripherals?: PeripheralExecutionPort;
 }
 
 interface RouteIdParams {
@@ -58,6 +66,10 @@ interface NormalizedStateResponse {
   readonly devices: readonly Device[];
   readonly groups: readonly Group[];
   readonly presets: readonly Preset[];
+  readonly peripherals: readonly PeripheralRegistration[];
+  readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
+  readonly rgbPresets: readonly RgbPreset[];
+  readonly peripheralCommands: readonly MixedCommandResult[];
   readonly favorites: readonly string[];
   readonly preferences: Preferences;
   readonly commands: readonly CommandResult[];
@@ -151,6 +163,11 @@ function normalizedCommandResults(services: ApiServices): readonly CommandResult
   });
 }
 
+function normalizedLegacyCommandResults(services: ApiServices, coordinator: MixedCommandCoordinator): readonly CommandResult[] {
+  const suppressed = coordinator.suppressedCommandIds;
+  return normalizedCommandResults(services).filter(result => !suppressed.has(result.commandId));
+}
+
 function isSafeText(value: unknown, maximumLength: number): value is string {
   if (typeof value !== 'string' || value.length < 1 || value.length > maximumLength) return false;
   for (const character of value) {
@@ -232,6 +249,32 @@ function normalizedDevices(services: ApiServices, snapshot: AppSnapshot): readon
   return snapshot.registrations.map(registration => normalizeDevice(registration, byId.get(registration.publicId)));
 }
 
+function publicPeripheralCapabilities(): PeripheralCapabilities {
+  return {
+    rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+    effects: false,
+    brightness: false,
+    speed: false,
+  };
+}
+
+function normalizedPeripherals(
+  snapshot: AppSnapshot,
+  coordinator: MixedCommandCoordinator,
+): readonly PeripheralRegistration[] {
+  return snapshot.peripherals.map(peripheral => {
+    const connectionState = coordinator.peripheralConnectionState(peripheral.id);
+    return {
+      id: peripheral.id,
+      name: peripheral.name,
+      model: peripheral.model,
+      availability: connectionState === 'connected' ? 'online' : connectionState === 'discovering' ? 'unknown' : 'offline',
+      connectionState,
+      capabilities: publicPeripheralCapabilities(),
+    };
+  });
+}
+
 function resourceId(request: FastifyRequest<{ Params: RouteIdParams }>): string {
   if (!validResourceId(request.params.id)) failValidation();
   return request.params.id;
@@ -273,11 +316,42 @@ export function resolveCommandTarget(snapshot: AppSnapshot, target: CommandTarge
   return snapshot.registrations;
 }
 
+function resolveTypedMembers(snapshot: AppSnapshot, target: OperationTarget): readonly GroupMember[] {
+  if (target.type === 'keyboard') {
+    if (!snapshot.peripherals.some(peripheral => peripheral.id === target.keyboardId)) throw new ApiError(404, 'not_found', 'Keyboard not found');
+    return [{ type: 'keyboard', id: target.keyboardId }];
+  }
+  if (target.type === 'device') {
+    requireDevice(snapshot, target.deviceId);
+    return [{ type: 'lamp', id: target.deviceId }];
+  }
+  if (target.type === 'group') {
+    const group = requireGroup(snapshot, target.groupId);
+    if (group.members.length === 0) failValidation();
+    assertTypedMemberReferences(snapshot, group.members);
+    return group.members;
+  }
+  if (target.type === 'selection') {
+    const ids = [...new Set(target.deviceIds)];
+    if (ids.length === 0) failValidation();
+    assertDeviceReferences(snapshot, ids);
+    return ids.map(id => ({ type: 'lamp' as const, id }));
+  }
+  if (snapshot.registrations.length === 0) failValidation();
+  return snapshot.registrations.map(registration => ({ type: 'lamp', id: registration.publicId }));
+}
+
 function assertDeviceReferences(snapshot: AppSnapshot, deviceIds: readonly string[]): void {
   const registeredIds = new Set(snapshot.registrations.map(item => item.publicId));
   if (deviceIds.some(id => !registeredIds.has(id))) {
     throw new ApiError(400, 'invalid_request', 'Request validation failed');
   }
+}
+
+function assertTypedMemberReferences(snapshot: AppSnapshot, members: readonly GroupMember[]): void {
+  const lamps = new Set(snapshot.registrations.map(item => item.publicId));
+  const keyboards = new Set(snapshot.peripherals.map(item => item.id));
+  if (members.some(member => member.type === 'lamp' ? !lamps.has(member.id) : !keyboards.has(member.id))) failValidation();
 }
 
 function registrationIdentity(seed: DeviceRegistrationSeed): DeviceIdentity {
@@ -304,13 +378,17 @@ function registrationIdentity(seed: DeviceRegistrationSeed): DeviceIdentity {
 }
 
 export function registerApi(server: FastifyInstance, services: ApiServices): void {
+  const mixedCommands = services.mixedCommands ?? new MixedCommandCoordinator({
+    devices: services.devices,
+    peripherals: services.peripherals,
+  });
   server.get('/api/v1/state', async (): Promise<NormalizedStateResponse> => {
     const snapshot = services.store.snapshot;
     let devices: readonly Device[];
     let commands: readonly CommandResult[];
     try {
       devices = normalizedDevices(services, snapshot);
-      commands = normalizedCommandResults(services);
+      commands = normalizedLegacyCommandResults(services, mixedCommands);
     } catch {
       throw serviceUnavailable('device_runtime_unavailable', 'Device state is temporarily unavailable');
     }
@@ -318,10 +396,14 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       bootId: services.bootId,
       revision: snapshot.revision + (Number.isSafeInteger(services.devices.stateRevision) && Number(services.devices.stateRevision) >= 0
         ? Number(services.devices.stateRevision)
-        : 0),
+        : 0) + mixedCommands.stateRevision,
       devices,
       groups: snapshot.groups,
       presets: snapshot.presets,
+      peripherals: normalizedPeripherals(snapshot, mixedCommands),
+      peripheralCandidates: mixedCommands.listPublicCandidates(),
+      rgbPresets: snapshot.rgbPresets,
+      peripheralCommands: mixedCommands.operationResults(),
       favorites: snapshot.preferences.favoriteDeviceIds,
       preferences: snapshot.preferences,
       commands,
@@ -343,16 +425,39 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     const body = parseLightingCommandRequest(request.body);
     if (!body) failValidation();
     const snapshot = services.store.snapshot;
-    const registrations = resolveCommandTarget(snapshot, body.target);
-    let action: DeviceCommand;
+    const members = resolveTypedMembers(snapshot, body.target);
+    let lampAction: DeviceCommand | undefined;
+    let rgbPresetColor: RgbColor | undefined;
     if (body.action.type === 'preset') {
       const presetId = body.action.presetId;
       const preset = snapshot.presets.find(item => item.id === presetId);
       if (!preset) throw new ApiError(404, 'not_found', 'Lighting preset not found');
-      action = { type: 'apply-state', state: preset.state };
+      lampAction = { type: 'apply-state', state: preset.state };
+    } else if (body.action.type === 'rgb-preset') {
+      const presetId = body.action.presetId;
+      const preset = snapshot.rgbPresets.find(item => item.id === presetId);
+      if (!preset) throw new ApiError(404, 'not_found', 'RGB preset not found');
+      rgbPresetColor = preset.color;
     } else {
-      action = body.action;
+      lampAction = body.action;
     }
+
+    const hasKeyboard = members.some(member => member.type === 'keyboard');
+    if (hasKeyboard || body.target.type === 'keyboard' || body.action.type === 'rgb-preset') {
+      const operationId = mixedCommands.createOperationId();
+      const operation = mixedCommands.submit(
+        operationId,
+        body.target,
+        body.action,
+        members,
+        rgbPresetColor,
+        body.action.type === 'preset' ? lampAction : undefined,
+      );
+      if (!operation) throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
+      return reply.code(202).send({ commandId: operationId, result: operation });
+    }
+
+    const registrations = resolveCommandTarget(snapshot, body.target);
     const commandId = randomUUID();
     try {
       let rawResult: CommandResult | undefined;
@@ -369,7 +474,8 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
           throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
         }
         for (const registration of registrations) {
-          rawResult = services.devices.submitCollectiveCommand(commandId, body.target, registration.publicId, action);
+          if (!lampAction) throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
+          rawResult = services.devices.submitCollectiveCommand(commandId, body.target, registration.publicId, lampAction);
           if (rawResult === undefined) {
             if (!services.devices.commandResults?.().some(result => result.commandId === commandId)) {
               throw serviceUnavailable('command_capacity', 'Local command processing is at capacity');
@@ -455,8 +561,11 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     const updated = await updateSnapshot(services.store, snapshot => {
       requireDevice(snapshot, id);
       const groups = snapshot.groups
-        .map(group => ({ ...group, deviceIds: group.deviceIds.filter(deviceId => deviceId !== id) }))
-        .filter(group => group.deviceIds.length > 0);
+        .map(group => {
+          const members = group.members.filter(member => !(member.type === 'lamp' && member.id === id));
+          return { ...group, members, deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id) };
+        })
+        .filter(group => group.members.length > 0);
       return {
         ...snapshot,
         registrations: snapshot.registrations.filter(item => item.publicId !== id),
@@ -468,14 +577,68 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     return reply.code(204).send();
   });
 
+  server.post('/api/v1/peripherals', async (request, reply) => {
+    const body = parsePeripheralCreate(request.body);
+    if (!body) failValidation();
+    const id = randomUUID();
+    const created = await updateSnapshot(services.store, snapshot => {
+      const candidate = mixedCommands.validateRegistrationCandidate(body.candidateId, snapshot.peripherals);
+      if (candidate.status === 'disabled') throw serviceUnavailable('peripheral_unavailable', 'Peripheral discovery is unavailable');
+      if (candidate.status === 'not-found') throw new ApiError(404, 'candidate_not_found', 'Peripheral candidate not found');
+      if (candidate.status === 'stale') throw new ApiError(409, 'candidate_stale', 'Peripheral candidate is stale');
+      if (candidate.status === 'duplicate') throw new ApiError(409, 'peripheral_already_registered', 'Peripheral is already registered');
+      const registration: StoredPeripheralRegistration = {
+        id,
+        name: body.name,
+        model: candidate.model,
+        identityFingerprint: candidate.identityFingerprint,
+      };
+      return { ...snapshot, peripherals: [...snapshot.peripherals, registration] };
+    });
+    return reply.code(201).send(normalizedPeripherals(created, mixedCommands).find(item => item.id === id));
+  });
+
+  server.patch<{ Params: RouteIdParams }>('/api/v1/peripherals/:id', async request => {
+    const id = resourceId(request);
+    const body = parsePeripheralPatch(request.body);
+    if (!body) failValidation();
+    const updated = await updateSnapshot(services.store, snapshot => {
+      if (!snapshot.peripherals.some(peripheral => peripheral.id === id)) throw new ApiError(404, 'not_found', 'Peripheral not found');
+      return { ...snapshot, peripherals: snapshot.peripherals.map(peripheral => peripheral.id === id ? { ...peripheral, name: body.name } : peripheral) };
+    });
+    return normalizedPeripherals(updated, mixedCommands).find(item => item.id === id);
+  });
+
+  server.delete<{ Params: RouteIdParams }>('/api/v1/peripherals/:id', async (request, reply) => {
+    const id = resourceId(request);
+    ensureEmptyBody(request.body);
+    await updateSnapshot(services.store, snapshot => {
+      if (!snapshot.peripherals.some(peripheral => peripheral.id === id)) throw new ApiError(404, 'not_found', 'Peripheral not found');
+      const groups = snapshot.groups
+        .map(group => {
+          const members = group.members.filter(member => !(member.type === 'keyboard' && member.id === id));
+          return { ...group, members, deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id) };
+        })
+        .filter(group => group.members.length > 0);
+      return { ...snapshot, peripherals: snapshot.peripherals.filter(item => item.id !== id), groups };
+    });
+    return reply.code(204).send();
+  });
+
   server.post('/api/v1/groups', async (request, reply) => {
     const body = parseGroupCreate(request.body);
     if (!body) failValidation();
     const group = await updateSnapshot(services.store, snapshot => {
-      assertDeviceReferences(snapshot, body.deviceIds);
+      assertTypedMemberReferences(snapshot, body.members);
+      const members = body.members;
       return {
         ...snapshot,
-        groups: [...snapshot.groups, { id: randomUUID(), name: body.name, deviceIds: [...body.deviceIds] }],
+        groups: [...snapshot.groups, {
+          id: randomUUID(),
+          name: body.name,
+          members: [...members],
+          deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id),
+        }],
       };
     });
     return reply.code(201).send(group.groups.at(-1));
@@ -487,10 +650,19 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     if (!body) failValidation();
     const updated = await updateSnapshot(services.store, snapshot => {
       const existing = requireGroup(snapshot, id);
-      if (body.deviceIds) assertDeviceReferences(snapshot, body.deviceIds);
+      if (body.legacyDeviceIds && existing.members.some(member => member.type === 'keyboard')) {
+        throw new ApiError(400, 'invalid_request', 'Typed membership is required for groups containing keyboards');
+      }
+      const members = body.members ?? (body.legacyDeviceIds ? body.legacyDeviceIds.map(deviceId => ({ type: 'lamp' as const, id: deviceId })) : existing.members);
+      assertTypedMemberReferences(snapshot, members);
       return {
         ...snapshot,
-        groups: snapshot.groups.map(group => group.id === id ? { ...existing, ...body } : group),
+        groups: snapshot.groups.map(group => group.id === id ? {
+          ...existing,
+          ...(body.name !== undefined && { name: body.name }),
+          members: [...members],
+          deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id),
+        } : group),
       };
     });
     return requireGroup(updated, id);
@@ -535,6 +707,38 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     await updateSnapshot(services.store, snapshot => {
       requirePreset(snapshot, id);
       return { ...snapshot, presets: snapshot.presets.filter(preset => preset.id !== id) };
+    });
+    return reply.code(204).send();
+  });
+
+  server.post('/api/v1/rgb-presets', async (request, reply) => {
+    const body = parseRgbPresetCreate(request.body);
+    if (!body) failValidation();
+    const updated = await updateSnapshot(services.store, snapshot => ({
+      ...snapshot,
+      rgbPresets: [...snapshot.rgbPresets, { id: randomUUID(), ...body }],
+    }));
+    return reply.code(201).send(updated.rgbPresets.at(-1));
+  });
+
+  server.patch<{ Params: RouteIdParams }>('/api/v1/rgb-presets/:id', async request => {
+    const id = resourceId(request);
+    const body = parseRgbPresetPatch(request.body);
+    if (!body) failValidation();
+    const updated = await updateSnapshot(services.store, snapshot => {
+      const existing = snapshot.rgbPresets.find(preset => preset.id === id);
+      if (!existing) throw new ApiError(404, 'not_found', 'RGB preset not found');
+      return { ...snapshot, rgbPresets: snapshot.rgbPresets.map(preset => preset.id === id ? { ...preset, ...body } : preset) };
+    });
+    return updated.rgbPresets.find(preset => preset.id === id);
+  });
+
+  server.delete<{ Params: RouteIdParams }>('/api/v1/rgb-presets/:id', async (request, reply) => {
+    const id = resourceId(request);
+    ensureEmptyBody(request.body);
+    await updateSnapshot(services.store, snapshot => {
+      if (!snapshot.rgbPresets.some(preset => preset.id === id)) throw new ApiError(404, 'not_found', 'RGB preset not found');
+      return { ...snapshot, rgbPresets: snapshot.rgbPresets.filter(preset => preset.id !== id) };
     });
     return reply.code(204).send();
   });

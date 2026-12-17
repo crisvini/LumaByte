@@ -1,59 +1,103 @@
 import { expect, test } from 'vitest';
-import { validateSnapshot } from '../../src/server/state-schema.js';
+import { migrateV1ToV2, validateSnapshot, validateV1Snapshot } from '../../src/server/state-schema.js';
 
-test('migrates saved color presets that embedded brightness in RGB channels', () => {
-  const snapshot = validateSnapshot({
+const server = { mode: 'development', host: '127.0.0.1', port: 4781 } as const;
+const lampId = '00000000-0000-4000-8000-000000000001';
+const secondLampId = '00000000-0000-4000-8000-000000000002';
+
+test('converts v1 snapshots while preserving the legacy data and revision', () => {
+  const source = {
     schemaVersion: 1,
     revision: 4,
+    registrations: [{ publicId: lampId, alias: 'bulb-1', name: 'Desk', identity: { deviceId: 'synthetic-one' } }],
+    groups: [{ id: secondLampId, name: 'Workspace', deviceIds: [lampId] }],
+    presets: [{
+      id: '00000000-0000-4000-8000-000000000003',
+      name: 'Amber',
+      category: 'preset',
+      state: { power: true, mode: 'colour', color: { red: 255, green: 128, blue: 0 }, brightness: 502 },
+    }],
+    preferences: { favoriteDeviceIds: [lampId] },
+    network: null,
+    server,
+  };
+
+  const legacy = validateV1Snapshot(source);
+  const migrated = migrateV1ToV2(source);
+  expect(migrated.revision).toBe(4);
+  expect(migrated.registrations).toEqual(legacy.registrations);
+  expect(migrated.groups).toEqual([{
+    id: secondLampId,
+    name: 'Workspace',
+    members: [{ type: 'lamp', id: lampId }],
+    deviceIds: [lampId],
+  }]);
+  expect(migrated.presets).toEqual(legacy.presets);
+  expect(migrated.preferences).toEqual(legacy.preferences);
+  expect(migrated.peripherals).toEqual([]);
+  expect(migrated.rgbPresets).toEqual([]);
+});
+
+test('keeps legacy RGB preset normalization and rejects dangling legacy members', () => {
+  const source = {
+    schemaVersion: 1,
+    revision: 2,
     registrations: [],
     groups: [],
     presets: [{
-      id: '00000000-0000-4000-8000-000000000001',
+      id: '00000000-0000-4000-8000-000000000004',
       name: 'Amber',
       category: 'preset',
       state: { power: true, mode: 'colour', color: { red: 128, green: 64, blue: 0 } },
     }],
     preferences: { favoriteDeviceIds: [] },
     network: null,
-    server: { mode: 'development', host: '127.0.0.1', port: 4781 },
-  });
-
-  expect(snapshot.presets[0]?.state).toEqual({
+    server,
+  };
+  expect(validateV1Snapshot(source).presets[0]?.state).toEqual({
     power: true,
     mode: 'colour',
     color: { red: 255, green: 128, blue: 0 },
     brightness: 502,
   });
+  expect(() => validateV1Snapshot({
+    ...source,
+    groups: [{ id: secondLampId, name: 'Dangling', deviceIds: [lampId] }],
+  })).toThrow('Stored LumaByte data is invalid');
 });
 
-test('persists overlapping groups while requiring every member to be a registered device', () => {
-  const snapshot = validateSnapshot({
-    schemaVersion: 1,
-    revision: 2,
-    registrations: [
-      { publicId: '00000000-0000-4000-8000-000000000001', alias: 'bulb-1', name: 'Desk', identity: { deviceId: 'synthetic-one' } },
-      { publicId: '00000000-0000-4000-8000-000000000002', alias: 'bulb-2', name: 'Floor', identity: { deviceId: 'synthetic-two' } },
-    ],
-    groups: [
-      { id: '00000000-0000-4000-8000-000000000003', name: 'Room', deviceIds: [
-        '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
-      ] },
-      { id: '00000000-0000-4000-8000-000000000004', name: 'Workspace', deviceIds: [
-        '00000000-0000-4000-8000-000000000002',
-      ] },
-    ],
+test('validates typed membership projections and private keyed fingerprints', () => {
+  const snapshot = {
+    schemaVersion: 2,
+    revision: 7,
+    registrations: [{ publicId: lampId, alias: 'bulb-1', name: 'Desk', identity: { deviceId: 'synthetic-one' } }],
+    peripherals: [{ id: secondLampId, name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: `hmac-sha256:${'a'.repeat(64)}` }],
+    groups: [{
+      id: '00000000-0000-4000-8000-000000000003',
+      name: 'Mixed',
+      members: [{ type: 'lamp', id: lampId }, { type: 'keyboard', id: secondLampId }],
+      deviceIds: [lampId],
+    }],
     presets: [],
-    preferences: { favoriteDeviceIds: [] },
+    rgbPresets: [{ id: '00000000-0000-4000-8000-000000000004', name: 'Red', color: { red: 254, green: 0, blue: 0 } }],
+    preferences: { favoriteDeviceIds: [lampId] },
     network: null,
-    server: { mode: 'development', host: '127.0.0.1', port: 4781 },
-  });
-
-  expect(snapshot.groups.map(group => group.deviceIds)).toEqual([
-    ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'],
-    ['00000000-0000-4000-8000-000000000002'],
-  ]);
+    server,
+  };
+  expect(validateSnapshot(snapshot)).toEqual(snapshot);
   expect(() => validateSnapshot({
     ...snapshot,
-    groups: [{ ...snapshot.groups[0]!, deviceIds: ['00000000-0000-4000-8000-000000000099'] }],
+    peripherals: [{ ...snapshot.peripherals[0], identityFingerprint: 'USB path must not be stored' }],
+  })).toThrow('Stored LumaByte data is invalid');
+  expect(() => validateSnapshot({
+    ...snapshot,
+    peripherals: [
+      ...snapshot.peripherals,
+      { ...snapshot.peripherals[0], id: '00000000-0000-4000-8000-000000000006', identityFingerprint: snapshot.peripherals[0]!.identityFingerprint.toUpperCase() },
+    ],
+  })).toThrow('Stored LumaByte data is invalid');
+  expect(() => validateSnapshot({
+    ...snapshot,
+    groups: [{ ...snapshot.groups[0], deviceIds: [] }],
   })).toThrow('Stored LumaByte data is invalid');
 });

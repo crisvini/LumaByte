@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { StateStore } from '../src/server/state-store.js';
 import { DeviceRuntime, type RuntimeClient, type RuntimeDataPoints } from '../src/server/device-runtime.js';
+import { MixedCommandCoordinator } from '../src/server/mixed-command-coordinator.js';
 import type { DeviceRegistration } from '../src/server/state-schema.js';
 import type { DeviceAlias } from '../src/shared/capabilities.js';
 import type { CommandResult, CommandTarget, DeviceCommand, LightingCommand, LightingState } from '../src/shared/contracts.js';
@@ -75,6 +76,7 @@ async function createContext(options: {
   readonly commandIntervalMs?: number;
   readonly commandConfirmationTimeoutMs?: number;
   readonly maximumOutstandingCommands?: number;
+  readonly onCommandResult?: ConstructorParameters<typeof DeviceRuntime>[0]['onCommandResult'];
 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-runtime-'));
   const store = await StateStore.open({
@@ -100,6 +102,7 @@ async function createContext(options: {
     ...(options.commandIntervalMs !== undefined && { commandIntervalMs: options.commandIntervalMs }),
     ...(options.commandConfirmationTimeoutMs !== undefined && { commandConfirmationTimeoutMs: options.commandConfirmationTimeoutMs }),
     ...(options.maximumOutstandingCommands !== undefined && { maximumOutstandingCommands: options.maximumOutstandingCommands }),
+    ...(options.onCommandResult !== undefined && { onCommandResult: options.onCommandResult }),
   } as ConstructorParameters<typeof DeviceRuntime>[0];
   const runtime = new DeviceRuntime(runtimeOptions);
   return {
@@ -514,6 +517,134 @@ test('coalesces unsent color and brightness updates and sends at least 150 ms ap
     assert.equal(client.writes.length, 3);
     assert.deepEqual(client.writes[2], { '24': encodeColor({ hue: 30, saturation: 1000, value: 770 }) });
     assert.ok(client.writeStartedAt.slice(1).every((time, index) => time - client.writeStartedAt[index]! >= 148));
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps mixed and lamp-only color coalescing in the existing ordered runtime queue', async () => {
+  let coordinator: MixedCommandCoordinator | undefined;
+  const context = await createContext({
+    commandIntervalMs: 1,
+    onCommandResult: result => coordinator?.observeLampResult(result),
+  });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'colour', '24': encodeColor({ hue: 0, saturation: 1000, value: 500 }) });
+    coordinator = new MixedCommandCoordinator({ devices: context.runtime });
+    const api = commandApi(context.runtime);
+    let releaseFirst!: () => void;
+    const firstWrite = new Promise<void>(resolve => { releaseFirst = resolve; });
+    client.writeBehavior = async points => { await firstWrite; client.emit(points); };
+
+    api.submitCommand('legacy-first', registration.publicId, { type: 'color', color: { red: 0, green: 255, blue: 0 } });
+    assert.equal(client.writes.length, 1);
+    api.submitCommand('legacy-pending', registration.publicId, { type: 'color', color: { red: 0, green: 0, blue: 255 } });
+    const mixed = coordinator.submit('mixed-second', { type: 'group', groupId: '00000000-0000-4000-8000-000000000002' }, {
+      type: 'color', color: { red: 254, green: 0, blue: 0 },
+    }, [{ type: 'lamp', id: registration.publicId }, { type: 'keyboard', id: '00000000-0000-4000-8000-000000000003' }]);
+    assert.equal(api.commandResults().find(item => item.commandId === 'legacy-pending')?.status, 'superseded');
+    assert.equal(mixed?.members[0]?.status, 'requested');
+    releaseFirst();
+    await waitForCommand(context.runtime, 'mixed-second', 'confirmed');
+    assert.equal(context.clients[0]?.writes.length, 2);
+    assert.equal(coordinator.operationResults()[0]?.members[0]?.status, 'confirmed');
+    assert.equal(coordinator.operationResults()[0]?.members[1]?.status, 'unavailable');
+  } finally {
+    await context.close();
+  }
+
+  coordinator = undefined;
+  const secondContext = await createContext({
+    commandIntervalMs: 1,
+    onCommandResult: result => coordinator?.observeLampResult(result),
+  });
+  try {
+    await secondContext.runtime.start();
+    const client = secondContext.clients[0]!;
+    client.emit({ '20': true, '21': 'colour', '24': encodeColor({ hue: 0, saturation: 1000, value: 500 }) });
+    coordinator = new MixedCommandCoordinator({ devices: secondContext.runtime });
+    const api = commandApi(secondContext.runtime);
+    let releaseFirst!: () => void;
+    const firstWrite = new Promise<void>(resolve => { releaseFirst = resolve; });
+    client.writeBehavior = async points => { await firstWrite; client.emit(points); };
+    api.submitCommand('legacy-active-two', registration.publicId, { type: 'color', color: { red: 0, green: 255, blue: 0 } });
+    assert.equal(client.writes.length, 1);
+    coordinator.submit('mixed-first', { type: 'group', groupId: '00000000-0000-4000-8000-000000000002' }, {
+      type: 'color', color: { red: 254, green: 0, blue: 0 },
+    }, [{ type: 'lamp', id: registration.publicId }, { type: 'keyboard', id: '00000000-0000-4000-8000-000000000003' }]);
+    api.submitCommand('legacy-second-two', registration.publicId, { type: 'color', color: { red: 0, green: 0, blue: 255 } });
+    assert.equal(coordinator.operationResults()[0]?.members[0]?.status, 'superseded');
+    releaseFirst();
+    await waitForCommand(secondContext.runtime, 'legacy-second-two', 'confirmed');
+    assert.equal(client.writes.length, 2);
+    assert.equal(coordinator.operationResults()[0]?.members[0]?.status, 'superseded');
+  } finally {
+    await secondContext.close();
+  }
+});
+
+test('isolates observer mutation and exceptions while publishing detached results', async () => {
+  const observed: Readonly<CommandResult>[] = [];
+  const context = await createContext({
+    onCommandResult: result => {
+      observed.push(result);
+      if (result.status === 'confirmed') {
+        try {
+          (result.results[0] as { status: string }).status = 'failed';
+        } catch {
+          // The detached notification is frozen as an extra guard.
+        }
+        throw new Error('observer exception');
+      }
+    },
+  });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    const api = commandApi(context.runtime);
+    api.submitCommand('observer-isolated', registration.publicId, { type: 'power', value: false });
+    const confirmed = await waitForCommand(context.runtime, 'observer-isolated', 'confirmed');
+    assert.equal(confirmed.results[0]?.status, 'confirmed');
+    const notifications = observed.filter(result => result.commandId === 'observer-isolated');
+    assert.ok(notifications.length >= 2);
+    assert.notEqual(notifications.at(-1), confirmed);
+    assert.equal(Object.isFrozen(notifications.at(-1)), true);
+    assert.equal(Object.isFrozen(notifications.at(-1)?.results), true);
+  } finally {
+    await context.close();
+  }
+});
+
+test('publishes terminal results before the bounded runtime history evicts them', async () => {
+  let coordinator: MixedCommandCoordinator | undefined;
+  const terminalNotifications: Readonly<CommandResult>[] = [];
+  const context = await createContext({
+    commandIntervalMs: 0,
+    onCommandResult: result => {
+      if (result.status === 'confirmed' || result.status === 'partial') terminalNotifications.push(result);
+      coordinator?.observeLampResult(result);
+    },
+  });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    client.emit({ '20': true, '21': 'colour', '24': encodeColor({ hue: 0, saturation: 1000, value: 500 }) });
+    coordinator = new MixedCommandCoordinator({ devices: context.runtime });
+    coordinator.submit('evicted-mixed-operation', { type: 'group', groupId: '00000000-0000-4000-8000-000000000002' }, {
+      type: 'color', color: { red: 254, green: 0, blue: 0 },
+    }, [{ type: 'lamp', id: registration.publicId }, { type: 'keyboard', id: '00000000-0000-4000-8000-000000000003' }]);
+    await waitForCommand(context.runtime, 'evicted-mixed-operation', 'confirmed');
+    for (let index = 0; index < 100; index += 1) {
+      const commandId = `evicting-command-${index}`;
+      commandApi(context.runtime).submitCommand(commandId, registration.publicId, { type: 'power', value: index % 2 === 0 });
+      await waitForCommand(context.runtime, commandId, 'confirmed');
+    }
+    assert.equal(commandApi(context.runtime).commandResults().some(item => item.commandId === 'evicted-mixed-operation'), false);
+    assert.ok(terminalNotifications.some(item => item.commandId === 'evicted-mixed-operation'));
+    assert.equal(coordinator.operationResults()[0]?.members[0]?.status, 'confirmed');
   } finally {
     await context.close();
   }

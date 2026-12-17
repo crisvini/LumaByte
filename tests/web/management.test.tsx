@@ -21,7 +21,7 @@ const lamp: Device = {
     color: { brightness: { minimum: 0, maximum: 1000, step: 1 }, red: { minimum: 0, maximum: 255, step: 1 }, green: { minimum: 0, maximum: 255, step: 1 }, blue: { minimum: 0, maximum: 255, step: 1 } },
   },
 };
-const group: Group = { id: groupId, name: 'Reading corner', deviceIds: [deviceId] };
+const group: Group = { id: groupId, name: 'Reading corner', members: [{ type: 'lamp', id: deviceId }], deviceIds: [deviceId] };
 const preset: Preset = { id: presetId, name: 'Warm evening', category: 'preset', state: { power: true, mode: 'white', brightness: 360, temperature: 220 } };
 const candidate: DiscoveryCandidate = { id: candidateId, alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.4' };
 

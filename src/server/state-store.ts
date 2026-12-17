@@ -1,77 +1,149 @@
-import { copyFile, mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { AppSnapshot, ServerSettings } from './state-schema.js';
-import { createEmptySnapshot, validateSnapshot } from './state-schema.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { AppSnapshot, LegacyAppSnapshot, ServerSettings } from './state-schema.js';
+import { createEmptySnapshot, migrateV1ToV2, validateSnapshot, validateV1Snapshot } from './state-schema.js';
 
 export interface StateStoreOptions {
   readonly directory: string;
   readonly server: ServerSettings;
+  /** Deterministic interruption seam for migration tests. */
+  readonly onMigrationStep?: (step: MigrationStep) => void | Promise<void>;
 }
+
+export type MigrationStep = 'before-checkpoint' | 'after-checkpoint' | 'before-backup' | 'after-backup' | 'before-primary' | 'after-primary';
 
 export interface StorageHealth {
   readonly status: 'ok' | 'recovered' | 'degraded';
 }
 
-interface SnapshotRead {
-  readonly exists: boolean;
-  readonly snapshot?: AppSnapshot;
-}
+type SnapshotClassification =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'corrupt' }
+  | { readonly kind: 'newer'; readonly version: number }
+  | { readonly kind: 'v1'; readonly snapshot: LegacyAppSnapshot }
+  | { readonly kind: 'v2'; readonly snapshot: AppSnapshot };
 
 const maximumSnapshotBytes = 5 * 1024 * 1024;
+const v1CheckpointName = 'state.v1-checkpoint.json';
 
 function errorCode(error: unknown): string | undefined {
   return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 }
 
-async function flushFile(path: string): Promise<void> {
-  const handle = await open(path, 'r+');
+function sameSnapshot(left: unknown, right: unknown): boolean {
+  return isDeepStrictEqual(left, right);
+}
+
+async function classifySnapshot(path: string, expectedMode: ServerSettings['mode']): Promise<SnapshotClassification> {
+  let contents: string;
   try {
-    await handle.sync();
+    const file = await stat(path);
+    if (!file.isFile() || file.size > maximumSnapshotBytes) return { kind: 'corrupt' };
+    contents = await readFile(path, 'utf8');
+  } catch (error) {
+    return errorCode(error) === 'ENOENT' ? { kind: 'missing' } : { kind: 'corrupt' };
+  }
+  try {
+    const value: unknown = JSON.parse(contents);
+    if (typeof value !== 'object' || value === null || Array.isArray(value) || !('schemaVersion' in value)) return { kind: 'corrupt' };
+    const schemaVersion = value.schemaVersion;
+    if (typeof schemaVersion === 'number' && Number.isSafeInteger(schemaVersion) && schemaVersion > 2) {
+      return { kind: 'newer', version: schemaVersion };
+    }
+    if (schemaVersion === 1) {
+      const snapshot = validateV1Snapshot(value);
+      return snapshot.server.mode === expectedMode ? { kind: 'v1', snapshot } : { kind: 'corrupt' };
+    }
+    if (schemaVersion === 2) {
+      const snapshot = validateSnapshot(value);
+      return snapshot.server.mode === expectedMode ? { kind: 'v2', snapshot } : { kind: 'corrupt' };
+    }
+  } catch {
+    return { kind: 'corrupt' };
+  }
+  return { kind: 'corrupt' };
+}
+
+async function writeAtomic(directory: string, path: string, contents: string, mode = 0o600): Promise<void> {
+  const temporary = join(directory, `state-${randomUUID()}.tmp`);
+  try {
+    const handle = await open(temporary, 'wx', mode);
+    try {
+      await handle.writeFile(contents, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, path);
   } finally {
-    await handle.close();
+    await rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 
-async function readSnapshot(path: string, expectedMode: ServerSettings['mode']): Promise<SnapshotRead> {
-  try {
-    const file = await stat(path);
-    if (!file.isFile() || file.size > maximumSnapshotBytes) return { exists: true };
-    const snapshot = validateSnapshot(JSON.parse(await readFile(path, 'utf8')) as unknown);
-    if (snapshot.server.mode !== expectedMode) return { exists: true };
-    return { exists: true, snapshot };
-  } catch (error) {
-    return errorCode(error) === 'ENOENT' ? { exists: false } : { exists: true };
+async function verifyV1Checkpoint(path: string, expected: LegacyAppSnapshot): Promise<void> {
+  const checkpoint = validateV1Snapshot(JSON.parse(await readFile(path, 'utf8')) as unknown);
+  if (!sameSnapshot(checkpoint, expected)) throw new Error('V1 checkpoint does not match the migration source');
+}
+
+async function migrateV1(
+  directory: string,
+  source: LegacyAppSnapshot,
+  backup: SnapshotClassification,
+  options: StateStoreOptions,
+): Promise<AppSnapshot> {
+  const checkpointPath = join(directory, v1CheckpointName);
+  const primaryPath = join(directory, 'state.json');
+  const backupPath = join(directory, 'state.json.bak');
+  const checkpoint = await classifySnapshot(checkpointPath, options.server.mode);
+  if (checkpoint.kind === 'newer') throw new Error('Unsupported newer schema in v1 checkpoint');
+  if (checkpoint.kind === 'v1') {
+    if (!sameSnapshot(checkpoint.snapshot, source)) throw new Error('Existing v1 checkpoint differs from the migration source');
+    await verifyV1Checkpoint(checkpointPath, source);
+  } else if (checkpoint.kind !== 'missing') {
+    throw new Error('Existing v1 checkpoint is corrupt');
+  } else {
+    await options.onMigrationStep?.('before-checkpoint');
+    await writeAtomic(directory, checkpointPath, JSON.stringify(source, null, 2));
+    await verifyV1Checkpoint(checkpointPath, source);
+    await options.onMigrationStep?.('after-checkpoint');
   }
+
+  const migrated = migrateV1ToV2(source);
+  if (backup.kind === 'v2') {
+    if (!sameSnapshot(backup.snapshot, migrated)) throw new Error('Existing v2 backup does not match the migration source');
+  } else {
+    await options.onMigrationStep?.('before-backup');
+    await writeAtomic(directory, backupPath, JSON.stringify(migrated, null, 2));
+    const verifiedBackup = await classifySnapshot(backupPath, options.server.mode);
+    if (verifiedBackup.kind !== 'v2' || !sameSnapshot(verifiedBackup.snapshot, migrated)) throw new Error('Published v2 backup failed verification');
+    await options.onMigrationStep?.('after-backup');
+  }
+
+  await options.onMigrationStep?.('before-primary');
+  await writeAtomic(directory, primaryPath, JSON.stringify(migrated, null, 2));
+  const verifiedPrimary = await classifySnapshot(primaryPath, options.server.mode);
+  if (verifiedPrimary.kind !== 'v2' || !sameSnapshot(verifiedPrimary.snapshot, migrated)) throw new Error('Published v2 primary failed verification');
+  await options.onMigrationStep?.('after-primary');
+  return migrated;
 }
 
 async function writeSnapshotFile(directory: string, snapshot: AppSnapshot, rotateBackup: boolean): Promise<void> {
   const primary = join(directory, 'state.json');
   const backup = join(directory, 'state.json.bak');
-  const temporary = join(directory, `state.${randomUUID()}.tmp`);
-  const backupTemporary = join(directory, `state-backup.${randomUUID()}.tmp`);
-  try {
-    const handle = await open(temporary, 'wx');
-    try {
-      await handle.writeFile(JSON.stringify(snapshot, null, 2), 'utf8');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-
-    if (rotateBackup && (await readSnapshot(primary, snapshot.server.mode)).snapshot) {
-      await copyFile(primary, backupTemporary);
-      await flushFile(backupTemporary);
-      await rename(backupTemporary, backup);
-    }
-    await rename(temporary, primary);
-  } catch {
-    await Promise.all([
-      rm(temporary, { force: true }).catch(() => undefined),
-      rm(backupTemporary, { force: true }).catch(() => undefined),
-    ]);
-    throw new Error('Storage is unavailable');
+  if (rotateBackup) {
+    const backupState = await classifySnapshot(backup, snapshot.server.mode);
+    if (backupState.kind === 'newer') throw new Error('Storage is unavailable');
   }
+  if (rotateBackup) {
+    const current = await classifySnapshot(primary, snapshot.server.mode);
+    if (current.kind === 'newer') throw new Error('Storage is unavailable');
+    if (current.kind === 'v2') await writeAtomic(directory, backup, JSON.stringify(current.snapshot, null, 2));
+  }
+  await writeAtomic(directory, primary, JSON.stringify(snapshot, null, 2));
+  const verified = await classifySnapshot(primary, snapshot.server.mode);
+  if (verified.kind !== 'v2' || !sameSnapshot(verified.snapshot, snapshot)) throw new Error('Storage is unavailable');
 }
 
 export class StateStore {
@@ -88,41 +160,77 @@ export class StateStore {
 
   static async open(options: StateStoreOptions): Promise<StateStore> {
     const directory = options.directory;
-    const primary = join(directory, 'state.json');
-    const backup = join(directory, 'state.json.bak');
+    const primaryPath = join(directory, 'state.json');
+    const backupPath = join(directory, 'state.json.bak');
     await mkdir(directory, { recursive: true });
+    const primary = await classifySnapshot(primaryPath, options.server.mode);
+    const backup = await classifySnapshot(backupPath, options.server.mode);
+    if (primary.kind === 'newer' || backup.kind === 'newer') {
+      return new StateStore(options, primary.kind === 'v2' ? primary.snapshot : createEmptySnapshot(options.server), 'degraded');
+    }
 
-    const primaryResult = await readSnapshot(primary, options.server.mode);
-    if (primaryResult.snapshot) return new StateStore(options, primaryResult.snapshot, 'ok');
+    if (primary.kind === 'v2') {
+      if (backup.kind === 'v2' && (backup.snapshot.revision > primary.snapshot.revision ||
+          (backup.snapshot.revision === primary.snapshot.revision && !sameSnapshot(backup.snapshot, primary.snapshot)))) {
+        return new StateStore(options, primary.snapshot, 'degraded');
+      }
+      return new StateStore(options, primary.snapshot, 'ok');
+    }
 
-    const backupResult = await readSnapshot(backup, options.server.mode);
-    if (backupResult.snapshot) {
+    if (primary.kind === 'v1') {
       try {
-        if (primaryResult.exists) {
-          const corrupt = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-          await rename(primary, corrupt);
-        }
-        const recoveryFile = join(directory, `state-recovery.${randomUUID()}.tmp`);
-        try {
-          await copyFile(backup, recoveryFile);
-          await flushFile(recoveryFile);
-          await rename(recoveryFile, primary);
-        } finally {
-          await rm(recoveryFile, { force: true }).catch(() => undefined);
-        }
-        return new StateStore(options, backupResult.snapshot, 'recovered');
+        const migrated = await migrateV1(directory, primary.snapshot, backup, options);
+        return new StateStore(options, migrated, 'ok');
       } catch {
-        return new StateStore(options, backupResult.snapshot, 'degraded');
+        return new StateStore(options, migrateV1ToV2(primary.snapshot), 'degraded');
       }
     }
 
-    if (!primaryResult.exists && !backupResult.exists) {
-      const empty = createEmptySnapshot(options.server);
-      const store = new StateStore(options, empty, 'ok');
-      await writeSnapshotFile(directory, empty, false);
-      return store;
+    if (primary.kind === 'missing' && backup.kind === 'v1') {
+      try {
+        const migrated = await migrateV1(directory, backup.snapshot, { kind: 'missing' }, options);
+        return new StateStore(options, migrated, 'recovered');
+      } catch {
+        return new StateStore(options, migrateV1ToV2(backup.snapshot), 'degraded');
+      }
     }
 
+    if (primary.kind === 'corrupt' && backup.kind === 'v1') {
+      try {
+        const corruptPath = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+        await rename(primaryPath, corruptPath);
+        const migrated = await migrateV1(directory, backup.snapshot, { kind: 'missing' }, options);
+        return new StateStore(options, migrated, 'recovered');
+      } catch {
+        return new StateStore(options, migrateV1ToV2(backup.snapshot), 'degraded');
+      }
+    }
+
+    if (backup.kind === 'v2') {
+      try {
+        if (primary.kind === 'corrupt') {
+          const corruptPath = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+          await rename(primaryPath, corruptPath);
+        }
+        await writeAtomic(directory, primaryPath, JSON.stringify(backup.snapshot, null, 2));
+        return new StateStore(options, backup.snapshot, 'recovered');
+      } catch {
+        return new StateStore(options, backup.snapshot, 'degraded');
+      }
+    }
+
+    const entries = await readdir(directory).catch(() => [] as string[]);
+    const priorArtifacts = entries.some(name => name === v1CheckpointName || name.startsWith('state-') || name.startsWith('state.corrupt.'));
+    if (primary.kind === 'missing' && backup.kind === 'missing' && !priorArtifacts) {
+      const empty = createEmptySnapshot(options.server);
+      const store = new StateStore(options, empty, 'ok');
+      try {
+        await writeSnapshotFile(directory, empty, false);
+        return store;
+      } catch {
+        return new StateStore(options, empty, 'degraded');
+      }
+    }
     return new StateStore(options, createEmptySnapshot(options.server), 'degraded');
   }
 

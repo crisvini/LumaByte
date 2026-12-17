@@ -111,7 +111,7 @@ test('refreshes again after a metadata mutation if an older poll was already in 
       .mockImplementationOnce(() => oldRead)
       .mockResolvedValueOnce(state('boot-a', 2)),
     getHealth: vi.fn(async () => health),
-    createGroup: vi.fn(async () => ({ id: 'public-group-id', name: 'Test group', deviceIds: [] })),
+    createGroup: vi.fn(async () => ({ id: 'public-group-id', name: 'Test group', members: [], deviceIds: [] })),
   } as unknown as LumabyteApi;
   render(<MutationProbe api={api} />);
 

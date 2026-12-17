@@ -52,6 +52,7 @@ test('rejects malformed groups, dangling and duplicate device references, and em
       { name: 'Missing device', deviceIds: ['00000000-0000-4000-8000-000000000002'] },
       { name: 'Duplicate device', deviceIds: [id, id] },
       { name: 'Unknown field', deviceIds: [id], host: '192.0.2.8' },
+      { name: 'Invalid typed member', members: [{ type: 'monitor', id }] },
     ]) {
       const response = await context.server.inject({ method: 'POST', url: '/api/v1/groups', headers, payload });
       assert.equal(response.statusCode, 400);
@@ -62,6 +63,26 @@ test('rejects malformed groups, dangling and duplicate device references, and em
     const groupId = (created.json() as { id: string }).id;
     const emptyPatch = await context.server.inject({ method: 'PATCH', url: `/api/v1/groups/${groupId}`, headers, payload: {} });
     assert.equal(emptyPatch.statusCode, 400);
+  } finally {
+    await context.close();
+  }
+});
+
+test('keeps peripheral and RGB preset mutations behind the local request guard', async () => {
+  const context = await createApiContext();
+  try {
+    const noOriginHeaders = { host: 'localhost:4781', 'content-type': 'application/json' };
+    const peripheral = await context.server.inject({
+      method: 'POST', url: '/api/v1/peripherals', headers: noOriginHeaders,
+      payload: { candidateId: 'candidate-1', name: 'Keyboard' },
+    });
+    assert.equal(peripheral.statusCode, 403);
+    const preset = await context.server.inject({
+      method: 'POST', url: '/api/v1/rgb-presets', headers: noOriginHeaders,
+      payload: { name: 'Red', color: { red: 254, green: 0, blue: 0 } },
+    });
+    assert.equal(preset.statusCode, 403);
+    assert.equal(context.store.snapshot.revision, 0);
   } finally {
     await context.close();
   }

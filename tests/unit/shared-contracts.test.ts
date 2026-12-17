@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import type { CommandMemberStatus, CommandResult, CommandTarget, Device, Group, Preset } from '../../src/shared/contracts.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, Group, MixedCommandResult, PeripheralDiscoveryCandidate, Preset } from '../../src/shared/contracts.js';
 import { verifiedLampCapabilities } from '../../src/shared/capabilities.js';
 import { isValidLightingState } from '../../src/server/state-schema.js';
 
@@ -46,7 +46,7 @@ test('keeps device, group, preset, and command data strongly typed', () => {
     capabilities: verifiedLampCapabilities['bulb-1'],
     state: { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 }, brightness: 640 },
   } satisfies Device;
-  const group = { id: 'group-1', name: 'Living room', deviceIds: [device.id] } satisfies Group;
+  const group = { id: 'group-1', name: 'Living room', members: [{ type: 'lamp', id: device.id }], deviceIds: [device.id] } satisfies Group;
   const preset = {
     id: 'preset-1',
     name: 'Blue',
@@ -67,5 +67,39 @@ test('keeps device, group, preset, and command data strongly typed', () => {
     { power: true, mode: 'colour', color: { red: 0, green: 64, blue: 102 }, brightness: 640 },
     'confirmed',
     'superseded',
+  ]);
+});
+
+test('models typed peripheral membership, qualified RGB capabilities, acknowledgement, and observation separately', () => {
+  const group: Group = {
+    id: 'group-id',
+    name: 'Studio',
+    members: [{ type: 'lamp', id: 'lamp-id' }, { type: 'keyboard', id: 'keyboard-id' }],
+    deviceIds: ['lamp-id'],
+  };
+  const candidate: PeripheralDiscoveryCandidate = {
+    id: 'candidate-id',
+    model: 'Mancer Ghoul MK2',
+    capabilities: {
+      rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+      effects: false,
+      brightness: false,
+      speed: false,
+    },
+  };
+  const operation: MixedCommandResult = {
+    operationId: 'operation-id',
+    target: { type: 'group', groupId: group.id },
+    action: { type: 'color', color: { red: 254, green: 0, blue: 0 } },
+    status: 'acknowledged',
+    acceptedAt: '2026-12-17T12:00:00.000Z',
+    members: [{
+      member: { type: 'keyboard', id: 'keyboard-id' },
+      status: 'acknowledged',
+      observation: { status: 'unknown' },
+    }],
+  };
+  expect([group.deviceIds, candidate.capabilities.rgb.supportedColors, operation.members[0]?.observation]).toEqual([
+    ['lamp-id'], [{ red: 254, green: 0, blue: 0 }], { status: 'unknown' },
   ]);
 });

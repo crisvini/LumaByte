@@ -42,7 +42,12 @@ function simulatedDevice(index: number, offline = false): Device {
 
 export function simulatedSnapshot(options: { readonly secondOffline?: boolean } = {}): StateResponse {
   const devices = [simulatedDevice(0), simulatedDevice(1, options.secondOffline)];
-  const groups: readonly Group[] = [{ id: SIMULATED_GROUP_ID, name: 'Reading corner', deviceIds: [...SIMULATED_DEVICE_IDS] }];
+  const groups: readonly Group[] = [{
+    id: SIMULATED_GROUP_ID,
+    name: 'Reading corner',
+    members: SIMULATED_DEVICE_IDS.map(id => ({ type: 'lamp' as const, id })),
+    deviceIds: [...SIMULATED_DEVICE_IDS],
+  }];
   const presets: readonly Preset[] = [{
     id: 'simulated-preset-evening',
     name: 'Evening light',
@@ -123,7 +128,12 @@ export async function installSimulatedApi(page: Page, options: { readonly second
     }
     if (method === 'POST' && path === '/api/v1/groups') {
       const body = request.postDataJSON() as { readonly name: string; readonly deviceIds: readonly string[] };
-      const group: Group = { id: `simulated-group-new-${++nextGroupId}`, name: body.name, deviceIds: body.deviceIds };
+      const group: Group = {
+        id: `simulated-group-new-${++nextGroupId}`,
+        name: body.name,
+        members: body.deviceIds.map(id => ({ type: 'lamp' as const, id })),
+        deviceIds: body.deviceIds,
+      };
       state.snapshot = { ...state.snapshot, revision: state.snapshot.revision + 1, groups: [...state.snapshot.groups, group] };
       return jsonResponse(route, 201, group);
     }

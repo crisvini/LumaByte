@@ -250,12 +250,30 @@ function Assert-LumaByteCommandsIdle {
     if (-not $state -or $state.commands -isnot [array]) {
         throw 'Lighting command activity could not be verified; no service stop was requested.'
     }
-    $terminalStatuses = @('confirmed', 'unavailable', 'unsupported', 'superseded', 'failed')
+    $terminalStatuses = @('confirmed', 'acknowledged', 'unavailable', 'unsupported', 'superseded', 'failed')
     foreach ($command in $state.commands) {
         if ($command.status -notin ($terminalStatuses + @('partial')) -or
             $command.results -isnot [array] -or $command.results.Count -eq 0 -or
             @($command.results | Where-Object { $_.status -notin $terminalStatuses }).Count -gt 0) {
             throw 'Lighting commands are active or their completion cannot be verified. Wait for them to finish and rerun Reconfigure; no service stop was requested.'
+        }
+    }
+    $hasPeripheralCommands = if ($state -is [System.Collections.IDictionary]) {
+        $state.Contains('peripheralCommands')
+    }
+    else {
+        $null -ne $state.PSObject.Properties['peripheralCommands']
+    }
+    if ($hasPeripheralCommands) {
+        if ($state.peripheralCommands -isnot [array]) {
+            throw 'Peripheral command activity could not be verified; no service stop was requested.'
+        }
+        foreach ($operation in $state.peripheralCommands) {
+            if ($operation.status -notin ($terminalStatuses + @('partial')) -or
+                $operation.members -isnot [array] -or $operation.members.Count -eq 0 -or
+                @($operation.members | Where-Object { $_.status -notin $terminalStatuses }).Count -gt 0) {
+                throw 'Peripheral commands are active or their completion cannot be verified. Wait for them to finish and rerun Reconfigure; no service stop was requested.'
+            }
         }
     }
 }

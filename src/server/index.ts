@@ -11,10 +11,12 @@ import { createRotatingLogger, type LocalLogger } from './local-logger.js';
 import { importPocRegistration } from './poc-import.js';
 import { loadServerConfiguration } from './runtime-config.js';
 import { StateStore } from './state-store.js';
+import { MixedCommandCoordinator } from './mixed-command-coordinator.js';
 
 async function main(): Promise<void> {
   let store: StateStore | undefined;
   let devices: DeviceRuntime | undefined;
+  let mixedCommands: MixedCommandCoordinator | undefined;
   let server: FastifyInstance | undefined;
   let managementPipe: Awaited<ReturnType<typeof startManagementPipe>>;
   let logger: LocalLogger | undefined;
@@ -67,12 +69,14 @@ async function main(): Promise<void> {
         return logger?.record({ code, mode, alias: event.alias });
       },
       onDiscoveryCompleted: count => logger?.record({ code: 'device_discovery_completed', mode, count }),
+      onCommandResult: result => mixedCommands?.observeLampResult(result),
     });
     await devices.start();
+    mixedCommands = new MixedCommandCoordinator({ devices });
     server = buildServer({
       mode: configuration.mode,
       port: configuration.port,
-      apiServices: { store, devices, bootId: randomUUID() },
+      apiServices: { store, devices, mixedCommands, bootId: randomUUID() },
       onClose: async () => {
         await devices?.close();
         await logger?.record({ code: 'server_stopped', mode });

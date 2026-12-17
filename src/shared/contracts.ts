@@ -57,7 +57,9 @@ export interface ApplyLightingStateCommand {
 
 export type DeviceCommand = LightingCommand | ApplyLightingStateCommand;
 
-export type LightingCommandRequest = LightingCommand | { readonly type: 'preset'; readonly presetId: string };
+export type LightingCommandRequest = LightingCommand
+  | { readonly type: 'preset'; readonly presetId: string }
+  | { readonly type: 'rgb-preset'; readonly presetId: string };
 
 export interface Device {
   readonly id: string;
@@ -88,7 +90,79 @@ export interface AggregateLightingState {
 export interface Group {
   readonly id: string;
   readonly name: string;
+  /** Complete ordered membership. */
+  readonly members: readonly GroupMember[];
+  /** Legacy projection containing only lamp IDs. */
   readonly deviceIds: readonly string[];
+}
+
+export type GroupMember =
+  | { readonly type: 'lamp'; readonly id: string }
+  | { readonly type: 'keyboard'; readonly id: string };
+
+export type PeripheralConnectionState = 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
+
+export interface PeripheralCapabilities {
+  readonly rgb: {
+    readonly supportedColors: readonly RgbColor[];
+    readonly temporary: true;
+  };
+  readonly effects: false;
+  readonly brightness: false;
+  readonly speed: false;
+}
+
+export interface PeripheralRegistration {
+  readonly id: string;
+  readonly name: string;
+  readonly model: string;
+  readonly availability: DeviceAvailability;
+  readonly connectionState: PeripheralConnectionState;
+  readonly capabilities: PeripheralCapabilities;
+}
+
+/** Candidate IDs are opaque and expire when the source generation changes. */
+export interface PeripheralDiscoveryCandidate {
+  readonly id: string;
+  readonly model: string;
+  readonly capabilities: PeripheralCapabilities;
+}
+
+export interface RgbPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly color: RgbColor;
+}
+
+export type PhysicalObservation<T> =
+  | { readonly status: 'observed'; readonly value: T; readonly observedAt: string; readonly source: 'device-read' | 'owner-visual' }
+  | { readonly status: 'unknown' | 'unavailable' };
+
+export type MixedMemberStatus =
+  | 'requested'
+  | 'pending'
+  | 'transmitting'
+  | 'confirmed'
+  | 'acknowledged'
+  | 'failed'
+  | 'superseded'
+  | 'unavailable'
+  | 'unsupported';
+
+export interface MixedMemberResult {
+  readonly member: GroupMember;
+  readonly status: MixedMemberStatus;
+  readonly message?: string;
+  readonly observation: PhysicalObservation<RgbColor>;
+}
+
+export type RgbAggregationStatus = 'uniform' | 'mixed' | 'unknown' | 'unavailable' | 'not-applicable';
+
+export interface MixedRgbAggregation {
+  readonly status: RgbAggregationStatus;
+  readonly color?: RgbColor;
+  readonly unsupportedMembers: readonly GroupMember[];
+  readonly offlineMembers: readonly GroupMember[];
 }
 
 export interface Preferences {
@@ -110,7 +184,9 @@ export type CommandTarget =
   | { readonly type: 'selection'; readonly deviceIds: readonly string[] }
   | { readonly type: 'all' };
 
-export type CommandMemberStatus = 'requested' | 'pending' | 'confirmed' | 'unavailable' | 'unsupported' | 'superseded' | 'failed';
+export type OperationTarget = CommandTarget | { readonly type: 'keyboard'; readonly keyboardId: string };
+
+export type CommandMemberStatus = MixedMemberStatus;
 
 export interface CommandMemberResult {
   readonly deviceId: string;
@@ -123,4 +199,15 @@ export interface CommandResult {
   readonly target: CommandTarget;
   readonly status: CommandMemberStatus | 'partial';
   readonly results: readonly CommandMemberResult[];
+}
+
+export type MixedCommandAction = LightingCommandRequest | { readonly type: 'rgb-preset'; readonly presetId: string };
+
+export interface MixedCommandResult {
+  readonly operationId: string;
+  readonly target: OperationTarget;
+  readonly action: MixedCommandAction;
+  readonly status: MixedMemberStatus | 'partial';
+  readonly members: readonly MixedMemberResult[];
+  readonly acceptedAt: string;
 }
