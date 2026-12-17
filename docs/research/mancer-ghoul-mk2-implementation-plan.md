@@ -36,6 +36,8 @@ The three traces establish RGB byte ordering for the captured primaries. Only re
 
 Persistence, effect selection, brightness, speed, direction, lighting off, per-key mapping, concurrent use with other RGB applications, multi-unit behavior, and production Session 0 access also require qualification. Mancer advertises 18 effects. That supports testing effect selection without establishing the commands, supported settings, or effect names for LumaByte. [Mancer’s product specification](https://mancer.com.br/p/teclado-mecanico-gamer-mancer-ghoul-mk2-rgb-abnt2-switch-huano-marrom-preto-mcr-ghm2-rgb01bw/)
 
+**Physical test update (2026-12-17).** An owner-authorized bounded repeated-transmission battery used only #FE0000. Normal completion and cancellation between frames and during a frame passed. Physical disconnect failed to prevent the next scheduled frame from starting; one report then timed out with uncertain delivery. Application shutdown was not tested. The repeated-transmission gate remains incomplete, and continuous RGB stays disabled. See the [physical validation record](ghoul-mk2-rgb-validation.md).
+
 ## 5. Functional requirements
 
 - Automatically discover verified hardware. Allow explicit registration and naming, report connection state and capabilities, and reconnect only to an unambiguously matched registration.
@@ -156,6 +158,8 @@ All stages require the common commit gate in section 23. Each Definition of Done
 - **Proposed bounded-continuous extension commit.** `feat(keyboard): add bounded continuous RGB transmission`
 - **Proposed commit.** `feat(keyboard): implement Ghoul MK2 RGB engine`
 
+**Stage 2 physical validation status (2026-12-17): incomplete.** This supersedes the earlier pre-run note that no physical HID write had been made for the bounded extension. The owner-authorized profile was 3,000 ms maximum duration, 2 frames, 1,200 ms interval, 7 reports per frame, 64-byte reports, 200 ms per-report timeout, and 1,000 ms per-frame deadline, using only #FE0000. Tests A–C passed; disconnect Test D failed after the first report of the second frame timed out with uncertain delivery; shutdown Test E was not run. The operation ended at the frame cap before the 3,000 ms duration boundary, so that boundary is unmeasured. Keep continuous RGB disabled and Stage 2 incomplete. Full scenario evidence is in the [physical validation record](ghoul-mk2-rgb-validation.md).
+
 ### Stage 3 — Backend API and shared contracts
 
 - **Objective and deliverables.** Add normalized peripheral and RGB contracts, typed groups, independent operation results, and v2 storage. Existing files include `src/server/api.ts`, `api-validation.ts`, `device-runtime.ts` at the optional notification boundary, `state-schema.ts`, `state-store.ts`, shared contracts, and `scripts/lumabyte.ps1` for idleness checks. Proposed new files include `src/server/mixed-command-coordinator.ts` and v1/v2 migration fixtures.
@@ -242,6 +246,8 @@ Obtain explicit owner authorization for each physical test and command family. R
 Start with the smallest matrix above. If the profile is to claim acceptance of every RGB byte value, qualify `0–255` for each channel using documented device evidence or separately authorized bounded stepped trials with a fixed nonzero companion channel. Record the tested combinations. If `255` fails or changes behavior, advertise only the verified range and do not substitute `254`. No test result proves all possible colors look identical across devices.
 
 Measure frame and reply timing on the supported host and in Session 0. Test repeated transmission only after a visible single frame and reliable restoration are established. Before releasing RGB control as an ongoing feature, require a physically validated visible duration, cancellation, disconnect and shutdown handling, and safe restoration after transmission ceases. Require measured cadence and skip missed frames without catch-up. No physical test was performed during this planning review.
+
+The 2026-12-17 bounded-transmission run and its Stage 2 disposition are recorded in the [physical validation log](ghoul-mk2-rgb-validation.md). It used only #FE0000. Normal completion and both cancellation scenarios passed; the physical-disconnect scenario failed after a partial report in the next frame timed out, and application shutdown remains untested. The full profile remains unqualified; keep continuous RGB disabled. The Session 0 requirement remains a separate Stage 7 production gate.
 
 ## 20. Security and regression requirements
 

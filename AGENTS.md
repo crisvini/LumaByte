@@ -23,7 +23,7 @@
 
 - Keep USB HID in a dedicated keyboard subsystem with its own transport, queues, and command results. `DeviceRuntime` continues to handle Tuya lamps. The approved API coordinator dispatches mixed operations to both existing lamp and new keyboard execution paths. Its only approved addition at the Tuya runtime boundary is an optional read-only result notification.
 - **Shared color. Independent effects.** Mixed groups may contain Tuya lamps and RGB keyboards. A group RGB request sends one color to all compatible members, with independent execution and outcomes. A member failure leaves other members eligible to proceed. Group RGB actions and RGB presets never select effects. Each verified effect command targets one keyboard.
-- The only physically validated keyboard lighting behavior is one temporary whole-board RGB frame. Continuous RGB, persistence, effect selection, brightness, speed, direction, and per-key RGB remain unverified. Apply the approved capability and release gates, including production Session 0 vendor HID access, before enabling the subsystem in production.
+- The only fully qualified keyboard lighting action remains the temporary single-frame whole-board RGB behavior. A bounded repeated-transmission test used only #FE0000 (3,000 ms cap, 2-frame cap, 1,200 ms interval); normal completion and cancellation passed, but physical-disconnect handling failed and application shutdown remains untested. Keep continuous RGB disabled and the Stage 2 physical gate incomplete. Other colors, persistence, effect selection, brightness, speed, direction, and per-key RGB remain unverified. Production enablement still requires the separate Session 0 vendor HID gate at Stage 7.
 
 ## Ghoul MK2 roadmap
 
