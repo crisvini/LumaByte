@@ -5,7 +5,12 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./tests/setup.ts'],
     testTimeout: 15000,
-    include: ['tests/unit/**/*.test.ts', 'tests/web/**/*.test.ts', 'tests/web/**/*.test.tsx'],
+    include: [
+      'tests/ghoul-mk2-protocol.test.ts',
+      'tests/unit/**/*.test.ts',
+      'tests/web/**/*.test.ts',
+      'tests/web/**/*.test.tsx',
+    ],
     clearMocks: true,
   },
 });

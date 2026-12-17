@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { performance } from 'node:perf_hooks';
 import { buildGhoulMk2RgbFrame } from '../../src/server/peripherals/ghoul-mk2-protocol.js';
 import {
   WindowsHidTransport,
@@ -11,8 +12,12 @@ class FakeChannel implements HidHelperChannel {
   readonly responses = new Map<string, string>();
   readonly pendingCommands = new Set<string>();
   terminated = 0;
+  forceTerminated = 0;
   delayOpen: Promise<void> | undefined;
   failure: Error | undefined;
+  onExchange: ((command: string) => Promise<string> | string) | undefined;
+  onTerminate: (() => Promise<void> | void) | undefined;
+  onForceTerminate: (() => Promise<void> | void) | undefined;
 
   async exchange(requestLine: string): Promise<string> {
     this.requests.push(requestLine);
@@ -23,13 +28,19 @@ class FakeChannel implements HidHelperChannel {
     const [command, ...arguments_] = body!.split(' ');
     this.pendingCommands.add(command!);
     if (command === 'OPEN' && this.delayOpen) await this.delayOpen;
-    const result = this.responses.get(command!)
+    const result = this.responses.get(command!) ?? await this.onExchange?.(command!)
       ?? (command === 'REPORT' ? `REPORT ${arguments_[1]}` : defaultResponse(command!));
     return `GHID/1 ${id} ${result}`;
   }
 
-  async terminate(): Promise<void> {
+  async terminate(force = false): Promise<void> {
     this.terminated += 1;
+    if (force) {
+      this.forceTerminated += 1;
+      await this.onForceTerminate?.();
+      return;
+    }
+    await this.onTerminate?.();
   }
 }
 
@@ -44,14 +55,23 @@ function defaultResponse(command: string): string {
   }
 }
 
-function createTransport(channel: FakeChannel, options: { watchdogMs?: number; platform?: NodeJS.Platform } = {}) {
+function createTransport(channel: FakeChannel, options: {
+  watchdogMs?: number;
+  platform?: NodeJS.Platform;
+  now?: () => number;
+} = {}) {
   return new WindowsHidTransport({
     helperPath: 'C:\\validation\\ghoul-hid.exe',
     architecture: 'x64',
     platform: options.platform ?? 'win32',
     watchdogMs: options.watchdogMs ?? 100,
+    now: options.now,
     channelFactory: () => channel,
   });
+}
+
+function deadlineAfter(timeoutMs: number, now = performance.now()): number {
+  return now + timeoutMs;
 }
 
 describe('WindowsHidTransport', () => {
@@ -66,7 +86,7 @@ describe('WindowsHidTransport', () => {
     await transport.dispose();
 
     expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual([
-      'DISCOVER', 'OPEN', 'POLL', 'CLOSE', 'CLOSE', 'QUIT',
+      'DISCOVER', 'OPEN', 'POLL', 'CLOSE', 'QUIT',
     ]);
     expect(channel.requests.every(line => line.length <= 256)).toBe(true);
     expect(channel.terminated).toBe(1);
@@ -172,6 +192,192 @@ describe('WindowsHidTransport', () => {
     expect(Number(channel.requests[1]!.split(' ')[3])).toBeLessThanOrEqual(200);
     expect(channel.requests[1]!.length).toBeLessThanOrEqual(256);
     await transport.dispose();
+  });
+
+  it('restarts the helper and revalidates the collection within the operation budget', async () => {
+    let now = 0;
+    let launchCount = 0;
+    const initialChannel = new FakeChannel();
+    const operationChannel = new FakeChannel();
+    const transport = new WindowsHidTransport({
+      helperPath: 'C:\\validation\\ghoul-hid.exe',
+      architecture: 'x64',
+      platform: 'win32',
+      watchdogMs: 100,
+      now: () => now,
+      channelFactory: () => {
+        launchCount += 1;
+        if (launchCount === 1) return initialChannel;
+        now += 300;
+        return operationChannel;
+      },
+    });
+
+    await transport.discover();
+    await transport.open();
+    await transport.prepareRgbOperation(deadlineAfter(500, now));
+
+    expect(now).toBe(300);
+    expect(initialChannel.requests.map(line => line.split(' ').at(-1))).toEqual(['DISCOVER', 'OPEN', 'CLOSE', 'QUIT']);
+    expect(initialChannel.terminated).toBe(1);
+    expect(operationChannel.requests.map(line => line.split(' ').at(-1))).toEqual(['DISCOVER', 'OPEN']);
+    expect(transport.processInfo).toMatchObject({ architecture: 'x64', sessionId: 1 });
+    await transport.abort();
+    expect(operationChannel.terminated).toBe(1);
+  });
+
+  it('closes the HID handle and normally terminates without rediscovery inside the remaining deadline', async () => {
+    let now = 0;
+    const channel = new FakeChannel();
+    channel.onExchange = command => {
+      if (command === 'CLOSE') now += 40;
+      if (command === 'QUIT') now += 30;
+      return defaultResponse(command);
+    };
+    channel.onTerminate = () => { now += 50; };
+    const transport = createTransport(channel, { watchdogMs: 100, now: () => now });
+    await transport.prepareRgbOperation(deadlineAfter(300, now));
+
+    await transport.finishRgbOperation(deadlineAfter(180, now));
+
+    expect(now).toBe(120);
+    expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual(['DISCOVER', 'OPEN', 'CLOSE', 'QUIT']);
+    expect(channel.terminated).toBe(1);
+    expect(transport.processInfo).toBeUndefined();
+  });
+
+  it('terminates the helper and refuses to continue when startup consumes the operation budget', async () => {
+    let now = 0;
+    const channel = new FakeChannel();
+    const transport = new WindowsHidTransport({
+      helperPath: 'C:\\validation\\ghoul-hid.exe',
+      architecture: 'x64',
+      platform: 'win32',
+      watchdogMs: 100,
+      now: () => now,
+      channelFactory: () => {
+        now += 201;
+        return channel;
+      },
+    });
+
+    await expect(transport.prepareRgbOperation(deadlineAfter(200, now))).rejects.toMatchObject({ code: 'helper-timeout' });
+    await transport.abort();
+
+    expect(channel.requests).toHaveLength(0);
+    expect(channel.terminated).toBe(1);
+  });
+
+  it('force terminates a helper when normal cleanup misses its deadline', async () => {
+    let now = 0;
+    const channel = new FakeChannel();
+    channel.onTerminate = () => { now += 201; };
+    const transport = createTransport(channel, { watchdogMs: 100, now: () => now });
+    await transport.prepareRgbOperation(deadlineAfter(500, now));
+
+    await expect(transport.finishRgbOperation(deadlineAfter(200, now))).rejects.toMatchObject({ code: 'helper-timeout' });
+    await transport.abort();
+
+    expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual(['DISCOVER', 'OPEN', 'CLOSE', 'QUIT']);
+    expect(channel.terminated).toBeGreaterThanOrEqual(1);
+  });
+
+  it('escalates a pending graceful process exit to force termination at the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseGracefulExit!: () => void;
+      const now = 0;
+      const channel = new FakeChannel();
+      channel.onTerminate = () => new Promise<void>(resolve => { releaseGracefulExit = resolve; });
+      channel.onForceTerminate = () => releaseGracefulExit();
+      const transport = createTransport(channel, { watchdogMs: 100, now: () => now });
+      await transport.prepareRgbOperation(deadlineAfter(500, now));
+
+      const finishing = transport.finishRgbOperation(deadlineAfter(25, now));
+      const assertion = expect(finishing).rejects.toMatchObject({ code: 'helper-timeout' });
+      await vi.advanceTimersByTimeAsync(25);
+      await assertion;
+
+      expect(channel.forceTerminated).toBe(1);
+      expect(channel.terminated).toBe(2);
+      await transport.abort();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts time waiting for the serialized HID queue and does not discover after expiry', async () => {
+    vi.useFakeTimers();
+    try {
+      let now = 0;
+      let markPollStarted!: () => void;
+      let releasePoll!: () => void;
+      const pollStarted = new Promise<void>(resolve => { markPollStarted = resolve; });
+      const channel = new FakeChannel();
+      channel.onExchange = command => {
+        if (command !== 'POLL') return defaultResponse(command);
+        markPollStarted();
+        return new Promise<string>(resolve => { releasePoll = () => resolve(defaultResponse(command)); });
+      };
+      const transport = createTransport(channel, { now: () => now });
+      await transport.open();
+
+      const polling = transport.isConnected();
+      await pollStarted;
+      const preparing = transport.prepareRgbOperation(deadlineAfter(25, now));
+      const timedOut = expect(preparing).rejects.toMatchObject({ code: 'helper-timeout' });
+      now = 25;
+      await vi.advanceTimersByTimeAsync(25);
+      releasePoll();
+      await expect(polling).resolves.toBe(true);
+      await timedOut;
+      expect(channel.terminated).toBe(1);
+      expect(channel.requests.map(line => line.split(' ').at(-1))).toEqual(['OPEN', 'POLL']);
+      await transport.abort();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not release a timed out operation while prior helper termination is unresolved', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseTermination!: () => void;
+      let now = 0;
+      const firstChannel = new FakeChannel();
+      firstChannel.onForceTerminate = () => new Promise<void>(resolve => {
+        releaseTermination = resolve;
+      });
+      const secondChannel = new FakeChannel();
+      let launches = 0;
+      const transport = new WindowsHidTransport({
+        helperPath: 'C:\\validation\\ghoul-hid.exe',
+        architecture: 'x64',
+        platform: 'win32',
+        watchdogMs: 100,
+        now: () => now,
+        channelFactory: () => [firstChannel, secondChannel][launches++]!,
+      });
+      await transport.open();
+
+      const aborting = transport.abort();
+      let settled = false;
+      const preparing = transport.prepareRgbOperation(deadlineAfter(50, now)).finally(() => { settled = true; });
+      const preparationTimeout = expect(preparing).rejects.toMatchObject({ code: 'helper-timeout' });
+      now = 50;
+      await vi.advanceTimersByTimeAsync(50);
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+
+      expect(settled).toBe(false);
+      expect(launches).toBe(1);
+      releaseTermination();
+      await aborting;
+      await preparationTimeout;
+      expect(launches).toBe(1);
+      expect(firstChannel.forceTerminated).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects malformed Output reports before IPC', async () => {

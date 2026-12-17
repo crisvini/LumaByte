@@ -43,7 +43,9 @@ export interface HidPeripheralTransport {
   discover(): Promise<HidDiscoveryResult>;
   open(): Promise<void>;
   isConnected(): Promise<boolean>;
+  prepareRgbOperation(deadlineAt: number, signal?: AbortSignal): Promise<void>;
   transmitOutputReport(report: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<Uint8Array>;
+  finishRgbOperation(deadlineAt: number, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
   abort(): Promise<void>;
   dispose(): Promise<void>;

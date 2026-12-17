@@ -74,7 +74,9 @@ const DEFAULT_POLL_INTERVAL_MS = 1_500;
 
 interface PendingRgbOperation {
   readonly id: string;
-  readonly generation: number;
+  generation: number;
+  readonly deadlineAt: number;
+  readonly queuedBehindActive: boolean;
   readonly requestedRgb: GhoulMk2Rgb | null;
   readonly frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
   readonly resolve: (result: KeyboardRgbOperationResult) => void;
@@ -86,6 +88,8 @@ interface PendingRgbOperation {
   externalSignal: AbortSignal | undefined;
   externalAbort: (() => void) | undefined;
   settled: boolean;
+  preparationStarted: boolean;
+  phase: 'preparing' | 'reporting' | 'finishing';
 }
 
 export class PeripheralManager {
@@ -149,6 +153,7 @@ export class PeripheralManager {
     value: unknown,
     options: ApplyTemporaryRgbOptions = {},
   ): Promise<KeyboardRgbOperationResult> {
+    const deadlineAt = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
     const id = this.idFactory?.() ?? `ghoul-rgb-${this.nextOperationId++}`;
     const generation = this.generation;
     let resolve!: (result: KeyboardRgbOperationResult) => void;
@@ -180,6 +185,8 @@ export class PeripheralManager {
     const operation: PendingRgbOperation = {
       id,
       generation,
+      deadlineAt,
+      queuedBehindActive: this.activeOperation !== undefined,
       requestedRgb,
       frame,
       resolve,
@@ -191,6 +198,8 @@ export class PeripheralManager {
       externalSignal: options.signal,
       externalAbort: undefined,
       settled: false,
+      preparationStarted: false,
+      phase: 'preparing',
     };
     this.notifyOperation(operation);
 
@@ -198,7 +207,12 @@ export class PeripheralManager {
       this.finishOperation(operation, 'failed', 'shutdown');
       return promise;
     }
-    if (!this.started || this.currentState !== 'connected') {
+    const canQueueBehindActive = this.activeOperation !== undefined
+      && (this.currentState === 'connected' || this.currentState === 'disconnected');
+    const canStartFromDisconnected = this.activeOperation === undefined
+      && this.currentState === 'disconnected' && this.cycle === undefined;
+    if (!this.started || (this.currentState !== 'connected'
+        && !canQueueBehindActive && !canStartFromDisconnected)) {
       this.finishOperation(operation, 'failed', 'disconnected');
       return promise;
     }
@@ -359,19 +373,46 @@ export class PeripheralManager {
   }
 
   private async executeOperation(operation: PendingRgbOperation): Promise<void> {
-    if (operation.generation !== this.generation || this.currentState !== 'connected') {
+    const canPrepareFromState = this.currentState === 'connected' || this.currentState === 'disconnected';
+    if (this.stopped || (!operation.queuedBehindActive
+        && (operation.generation !== this.generation || !canPrepareFromState))
+        || (operation.queuedBehindActive && this.currentState === 'error')) {
       this.finishOperation(operation, 'failed', 'stale-generation');
       return;
     }
 
     const controller = new AbortController();
     operation.controller = controller;
-    operation.state = 'transmitting';
-    this.notifyOperation(operation);
-    const operationDeadline = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
+    const operationDeadline = operation.deadlineAt;
     const replyValidator = new GhoulMk2FrameReplyValidator();
 
     try {
+      if (controller.signal.aborted) throw operationFailure('cancelled');
+      let remainingOperationMs = operationDeadline - this.now();
+      if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
+
+      if (this.currentState === 'connected') this.transition('disconnecting');
+      else this.transition(this.hasConnected ? 'reconnecting' : 'discovering');
+      this.generation += 1;
+      operation.generation = this.generation;
+      this.transition('connecting');
+      operation.preparationStarted = true;
+      operation.phase = 'preparing';
+      operation.state = 'transmitting';
+      this.notifyOperation(operation);
+      remainingOperationMs = operationDeadline - this.now();
+      if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
+      await this.transport.prepareRgbOperation(operationDeadline, controller.signal);
+      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
+      if (controller.signal.aborted) throw operationFailure('cancelled');
+      if (operation.generation !== this.generation || this.stopped) {
+        throw operationFailure('stale-generation');
+      }
+      this.currentError = null;
+      this.hasConnected = true;
+      this.transition('connected');
+
+      operation.phase = 'reporting';
       for (const report of operation.frame.reports) {
         if (controller.signal.aborted) throw operationFailure('cancelled');
         if (operation.generation !== this.generation || this.currentState !== 'connected') {
@@ -379,7 +420,7 @@ export class PeripheralManager {
         }
 
         const startedAt = this.now();
-        const remainingOperationMs = operationDeadline - startedAt;
+        remainingOperationMs = operationDeadline - startedAt;
         const reportBudgetMs = Math.min(GHOUL_MK2_RGB_REPORT_DEADLINE_MS, remainingOperationMs);
         const timeoutMs = Math.floor(reportBudgetMs);
         if (timeoutMs < 1) {
@@ -405,41 +446,40 @@ export class PeripheralManager {
       }
 
       if (!replyValidator.complete) throw operationFailure('protocol-error');
+      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
+
+      this.transition('disconnecting');
+      this.generation += 1;
+      operation.phase = 'finishing';
+      remainingOperationMs = operationDeadline - this.now();
+      if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
+      await this.transport.finishRgbOperation(operationDeadline, controller.signal);
+      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
+
+      this.currentError = null;
+      this.transition('disconnected');
       operation.state = 'acknowledged';
       this.notifyOperation(operation);
-      await this.releaseFrameHandle(operation);
       this.finishOperation(operation, 'acknowledged', null);
     } catch (error) {
-      const errorCode = operationError(error);
+      const mappedError = operationError(error);
+      const errorCode = operation.phase !== 'reporting' && mappedError === 'report-timeout'
+        ? 'overall-timeout' : mappedError;
       const cancelledBeforeDelivery = errorCode === 'cancelled' && operation.reportsSubmitted === 0;
       const definitelyRejected = errorCode === 'device-rejected';
       const terminalState: KeyboardRgbOperationState = cancelledBeforeDelivery
         ? 'cancelled'
         : operation.reportsSubmitted > 0 && !definitelyRejected ? 'uncertain' : 'failed';
 
-      if (operation.reportsSubmitted > 0 || errorCode !== 'cancelled') {
+      operation.state = terminalState;
+      operation.errorCode = errorCode;
+      this.notifyOperation(operation);
+
+      if (operation.preparationStarted || operation.reportsSubmitted > 0 || errorCode !== 'cancelled') {
         await this.invalidateConnection(operation, error);
       }
       this.finishOperation(operation, terminalState, errorCode);
     }
-  }
-
-  private async releaseFrameHandle(operation: PendingRgbOperation): Promise<void> {
-    if (this.stopped || operation.generation !== this.generation
-        || this.currentState !== 'connected' || this.pendingOperation) return;
-
-    this.transition('disconnecting');
-    try {
-      await this.transport.close();
-    } catch (error) {
-      await this.invalidateConnection(operation, error);
-      return;
-    }
-
-    this.generation += 1;
-    this.currentError = null;
-    this.transition('reconnecting');
-    await this.discoverAndOpen(true);
   }
 
   private async invalidateConnection(
@@ -480,6 +520,8 @@ export class PeripheralManager {
     return {
       id,
       generation,
+      deadlineAt: this.now(),
+      queuedBehindActive: false,
       requestedRgb,
       frame: {
         requestedRgb: requestedRgb ?? Object.freeze({ r: 0, g: 0, b: 0 }),
@@ -496,6 +538,8 @@ export class PeripheralManager {
       externalSignal: undefined,
       externalAbort: undefined,
       settled: false,
+      preparationStarted: false,
+      phase: 'preparing',
     };
   }
 

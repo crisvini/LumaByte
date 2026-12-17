@@ -57,7 +57,7 @@ const CAPTURED_ACTIVE_SLOT_MASK = Uint8Array.from([
 ]);
 
 export function parseGhoulMk2HexRgb(value: unknown): GhoulMk2Rgb {
-  if (typeof value !== 'string' || !/^#[da-fA-F]{6}$/.test(value)) {
+  if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value)) {
     throw new GhoulMk2ProtocolError('invalid-rgb');
   }
   return validateGhoulMk2Rgb({
