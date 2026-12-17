@@ -31,7 +31,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 $compilerArguments = @(
     '/nologo', '/std:c++20', '/EHsc', '/W4', '/WX', '/MT', '/O2',
     '/DUNICODE', '/D_UNICODE', "/Fo$objectPath", "/Fe$binaryPath", $sourcePath,
-    '/link', '/SUBSYSTEM:CONSOLE', '/MACHINE:X64', '/INCREMENTAL:NO',
+    '/link', '/SUBSYSTEM:CONSOLE', '/MACHINE:X64', '/INCREMENTAL:NO', '/Brepro',
     '/OPT:REF', '/OPT:ICF', '/DYNAMICBASE', '/NXCOMPAT',
     'setupapi.lib', 'hid.lib', 'cfgmgr32.lib', 'advapi32.lib'
 )
