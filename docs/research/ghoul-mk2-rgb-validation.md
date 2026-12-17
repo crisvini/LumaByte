@@ -191,4 +191,28 @@ Stage 2 physical validation is incomplete. Tests A, B, and C met their protocol 
 - npm run build:server passed before the physical battery to prepare the isolated harness.
 - git diff --check passed after the final documentation diff was added.
 
+## Disconnect-detection corrective change — 2026-12-17
+
+### Confirmed code defect and reproduction
+
+The native helper's `pollConnected()` used `removalObserved_.exchange(false)`. That consumed a removal already pending at the start of polling. More importantly, a callback arriving after that exchange, while descriptor or collection checks were running, left the poll free to return connected. The report path then called `HidD_SetOutputReport` without a synchronized final gate. The same unguarded interval existed between a successful poll and report submission. This explains how a later frame's first report could be submitted after the device removal event had been observed.
+
+A deterministic native regression reproduced the original polling algorithm by delivering the callback during the remaining poll checks; the pre-fix lifecycle returned connected and allowed submission. This confirmed the code defect. The original physical run did not timestamp the callback itself, so it cannot establish which exact instruction interleaving occurred during Test D.
+
+### Corrective implementation
+
+- Each opened HID handle owns a separate atomic removal lifecycle and notification context tied to its exact device-instance ID. The callback verifies that ID before recording removal.
+- Removal remains sticky for that handle. Polling checks it before and after descriptor and collection validation. The state is not reset while the handle or notification registration remains active.
+- An atomic compare-and-exchange gates each `HidD_SetOutputReport` call against removal. If removal wins, the helper returns `REPORT_NOT_SUBMITTED`; the transport invalidates and terminates that helper. If submission crossed the atomic boundary first, that already-in-flight report may remain uncertain, and no following report can begin.
+- Notification registration failure now fails `OPEN` safely. Unregistration and handle-close failures leave the lifecycle closed and prevent handle reuse. A subsequent operation must use a fresh helper, discovery, descriptor validation, and matching path and instance identity.
+- The manager classifies a report explicitly rejected before submission as failed when no report from that frame was acknowledged. In-flight or partially acknowledged frame delivery remains uncertain. Generation invalidation, awaited bounded cleanup, and no automatic retry or replay are preserved.
+
+The atomic boundary orders software submission against the removal callback. It cannot prevent a physical unplug from racing before Windows delivers that notification.
+
+### Automated evidence and physical status
+
+The pre-fix deterministic regression failed as expected. After the correction, all seven portable native lifecycle cases passed. Focused PeripheralManager, Windows transport, and helper integration verification passed: 3 Vitest files and 84 tests. `npm run typecheck` and `npm run lint` passed. The full `npm test` passed: 29 Vitest files and 227 tests; 80 PoC/backend/CLI tests passed and one platform-inapplicable test was skipped; credential-store, management, and native lifecycle checks passed. The management checks made no change to the installed task. `npm run build` passed, including strict typecheck and production web/server builds; Vite emitted a bundle-size advisory. The separate native x64 helper build passed and validated the PE architecture. Neither the helper nor any HID report was run against the keyboard for this fix.
+
+Test D remains **FAILED** until the owner reviews this fix and authorizes a new physical disconnect test. Test E remains **PENDING** and was not run. Do not repeat Test D automatically or mark Stage 2 complete. The previous physical failure evidence above remains unchanged; physical revalidation must separately confirm lighting restoration and normal typing. Continuous RGB remains disabled, the qualified color remains `#FE0000`, and the Session 0 production access check remains a separate Stage 7 requirement.
+
 ---

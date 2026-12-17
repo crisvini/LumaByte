@@ -29,6 +29,18 @@ describe('Ghoul HID helper source', () => {
     expect(source).toContain('CancelIoEx(handle_, &overlapped)');
   });
 
+  it('keeps removal sticky per handle and gates each report submission', () => {
+    const source = readFileSync(resolve(process.cwd(), 'native/ghoul-hid/main.cpp'), 'utf8');
+    expect(source).toContain('#include "removal_lifecycle.h"');
+    expect(source).toContain('lifecycle.tryBeginReportSubmission()');
+    expect(source).toContain('lifecycle.finishReportSubmission()');
+    expect(source).toContain('REPORT_NOT_SUBMITTED');
+    expect(source).toContain('CM_Unregister_Notification(notification_) != CR_SUCCESS');
+    expect(source).toContain('eventData->u.DeviceInstance.InstanceId');
+    expect(source).not.toContain('removalObserved_.exchange(false)');
+    expect(source).not.toContain('removalObserved_.store(false)');
+  });
+
   it('keeps the helper outside the static web root and the RGB engine out of production startup', () => {
     const buildScript = readFileSync(resolve(process.cwd(), 'scripts/build-ghoul-hid.ps1'), 'utf8');
     const serverStartup = readFileSync(resolve(process.cwd(), 'src/server/index.ts'), 'utf8');

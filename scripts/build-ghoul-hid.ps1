@@ -4,6 +4,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $sourcePath = Join-Path $repositoryRoot 'native\ghoul-hid\main.cpp'
+$lifecyclePath = Join-Path $repositoryRoot 'native\ghoul-hid\removal_lifecycle.h'
 $outputDirectory = Join-Path $repositoryRoot 'dist\native\ghoul-hid'
 $binaryPath = Join-Path $outputDirectory 'ghoul-hid.exe'
 $objectPath = Join-Path $outputDirectory 'ghoul-hid.obj'
@@ -23,8 +24,9 @@ if (-not $compiler) {
 if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
     throw 'Open an x64 Native Tools for Visual Studio PowerShell before building the helper.'
 }
-if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
-    throw 'The Ghoul HID helper source is missing.'
+if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $lifecyclePath -PathType Leaf)) {
+    throw 'The Ghoul HID helper source or removal lifecycle gate is missing.'
 }
 
 $source = Get-Content -Raw -Encoding utf8 $sourcePath
@@ -33,6 +35,10 @@ if ($source -notmatch '\bHidD_SetOutputReport\s*\(' -or
     $source -notmatch '\bCancelIoEx\s*\(' -or
     $source -notmatch 'FILE_FLAG_OVERLAPPED') {
     throw 'The Stage 2 helper must use the reviewed Output call and bounded overlapped Input operations.'
+}
+if ($source -notmatch 'lifecycle\.tryBeginReportSubmission\s*\(' -or
+    $source -match 'removalObserved_\.exchange\s*\(\s*false\s*\)') {
+    throw 'The native helper must gate each report on sticky removal state.'
 }
 if ($source -match '\b(?:HidD_GetOutputReport|HidD_GetInputReport|HidD_GetFeature|WriteFile|DeviceIoControl)\s*\(') {
     throw 'The helper contains an unapproved HID operation.'

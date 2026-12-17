@@ -194,6 +194,64 @@ describe('WindowsHidTransport', () => {
     await transport.dispose();
   });
 
+  it('propagates a disconnected poll and refuses reports on the invalidated connection', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    await transport.open();
+    channel.responses.set('POLL', 'DISCONNECTED');
+
+    await expect(transport.isConnected()).resolves.toBe(false);
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+    await expect(transport.transmitOutputReport(request, 200)).rejects.toMatchObject({ code: 'disconnected' });
+
+    expect(channel.requests.filter(line => line.includes(' REPORT '))).toHaveLength(0);
+    await transport.dispose();
+  });
+
+  it('keeps an in-flight disconnect as an error and terminates the helper without replay', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    await transport.open();
+    channel.responses.set('REPORT', 'DISCONNECTED');
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+
+    await expect(transport.transmitOutputReport(request, 200)).rejects.toMatchObject({ code: 'disconnected' });
+    await expect(transport.transmitOutputReport(request, 200)).rejects.toMatchObject({ code: 'disconnected' });
+
+    expect(channel.requests.filter(line => line.includes(' REPORT '))).toHaveLength(1);
+    expect(channel.terminated).toBe(1);
+    await transport.dispose();
+  });
+
+  it('propagates pre-submission disconnect certainty and never reuses or replays on the invalidated helper', async () => {
+    const oldChannel = new FakeChannel();
+    const newChannel = new FakeChannel();
+    oldChannel.responses.set('REPORT', 'REPORT_NOT_SUBMITTED');
+    let launches = 0;
+    const transport = new WindowsHidTransport({
+      helperPath: 'C:\\validation\\ghoul-hid.exe',
+      architecture: 'x64',
+      platform: 'win32',
+      watchdogMs: 100,
+      channelFactory: () => [oldChannel, newChannel][launches++]!,
+    });
+    await transport.prepareRgbOperation(deadlineAfter(900));
+    const request = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports[0]!;
+
+    await expect(transport.transmitOutputReport(request, 200)).rejects.toMatchObject({
+      code: 'disconnected', definitelyNotSubmitted: true,
+    });
+    await expect(transport.transmitOutputReport(request, 200)).rejects.toMatchObject({ code: 'disconnected' });
+    expect(oldChannel.requests.filter(line => line.includes(' REPORT '))).toHaveLength(1);
+    expect(oldChannel.terminated).toBe(1);
+
+    await transport.prepareRgbOperation(deadlineAfter(900));
+    expect(launches).toBe(2);
+    expect(newChannel.requests.map(line => line.split(' ').at(-1))).toEqual(['DISCOVER', 'OPEN']);
+    expect(newChannel.requests.some(line => line.includes(' REPORT '))).toBe(false);
+    await transport.dispose();
+  });
+
   it('restarts the helper and revalidates the collection within the operation budget', async () => {
     let now = 0;
     let launchCount = 0;

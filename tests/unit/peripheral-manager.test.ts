@@ -34,6 +34,8 @@ class FakeHidTransport implements HidPeripheralTransport {
   disposeCount = 0;
   abortCount = 0;
   reportsSent = 0;
+  reportsAccepted = 0;
+  reportNotSubmitted = false;
   activeReports = 0;
   maxConcurrentReports = 0;
   readonly sentOffsets: number[] = [];
@@ -78,6 +80,12 @@ class FakeHidTransport implements HidPeripheralTransport {
     try {
       if (!this.connected) throw Object.assign(new Error('private native detail'), { code: 'disconnected' });
       if (signal?.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+      if (this.reportNotSubmitted) {
+        throw Object.assign(new Error('private native detail'), {
+          code: 'disconnected', definitelyNotSubmitted: true,
+        });
+      }
+      this.reportsAccepted += 1;
       if (this.reportGate) {
         await Promise.race([
           this.reportGate,
@@ -905,6 +913,46 @@ describe('PeripheralManager', () => {
     await manager.stop();
   });
 
+  it('keeps a first report rejected before submission out of the uncertain state', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportNotSubmitted = true;
+    const manager = managerFor(transport);
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+
+    expect(result).toMatchObject({ state: 'failed', errorCode: 'disconnected', acknowledgedReports: 0 });
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.reportsAccepted).toBe(0);
+    expect(transport.abortCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('fails without uncertainty when removal is detected before a report is accepted', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportNotSubmitted = true;
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'failed', errorCode: 'disconnected', disconnectOrShutdownReason: 'disconnect',
+      framesAttempted: 1, framesAcknowledged: 0, reportsAcknowledged: 0,
+    });
+    expect(transport.reportsSent).toBe(1);
+    expect(transport.reportsAccepted).toBe(0);
+    expect(transport.abortCount).toBe(1);
+    expect(manager.snapshot.generation).toBe(3);
+    await manager.stop();
+  });
+
   it('detects disconnect during an inter-frame wait before scheduling another frame', async () => {
     let now = 0;
     const transport = new FakeHidTransport();
@@ -934,6 +982,47 @@ describe('PeripheralManager', () => {
       framesAttempted: 1, framesAcknowledged: 1,
     });
     expect(transport.reportsSent).toBe(7);
+    expect(transport.reportsAccepted).toBe(7);
+    expect(transport.abortCount).toBe(1);
+    expect(manager.snapshot.generation).toBe(3);
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(7);
+    await manager.stop();
+  });
+
+  it('does not resume after reconnection while disconnect cleanup is pending', async () => {
+    const transport = new FakeHidTransport();
+    let markAbortStarted!: () => void;
+    let releaseAbort!: () => void;
+    const abortStarted = new Promise<void>(resolve => { markAbortStarted = resolve; });
+    const abortGate = new Promise<void>(resolve => { releaseAbort = resolve; });
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('private native detail'), { code: 'disconnected' });
+    };
+    transport.abortBehavior = async () => {
+      markAbortStarted();
+      await abortGate;
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const active = manager.applyContinuousRgb(red);
+    await abortStarted;
+    transport.connected = true;
+    await expect(manager.applyContinuousRgb(red)).resolves.toMatchObject({
+      state: 'failed', errorCode: 'busy', framesAttempted: 0,
+    });
+    releaseAbort();
+    await expect(active).resolves.toMatchObject({ state: 'uncertain', errorCode: 'disconnected' });
+    expect(transport.reportsSent).toBe(1);
+    await manager.pollNow();
+    expect(transport.reportsSent).toBe(1);
     await manager.stop();
   });
 

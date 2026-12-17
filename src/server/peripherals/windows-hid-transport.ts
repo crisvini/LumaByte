@@ -43,11 +43,13 @@ export interface WindowsHidTransportOptions {
 
 class HidTransportError extends Error {
   readonly code: PeripheralErrorCode;
+  readonly definitelyNotSubmitted: boolean;
 
-  constructor(code: PeripheralErrorCode) {
+  constructor(code: PeripheralErrorCode, definitelyNotSubmitted = false) {
     super(code);
     this.name = 'HidTransportError';
     this.code = code;
+    this.definitelyNotSubmitted = definitelyNotSubmitted;
   }
 }
 
@@ -666,6 +668,7 @@ export class WindowsHidTransport implements HidPeripheralTransport {
       case 'BUSY': return new HidTransportError('busy');
       case 'ACCESS_DENIED': return new HidTransportError('access-denied');
       case 'DISCONNECTED': return new HidTransportError('disconnected');
+      case 'REPORT_NOT_SUBMITTED': return new HidTransportError('disconnected', true);
       case 'AMBIGUOUS': return new HidTransportError('ambiguous-device');
       case 'UNSUPPORTED': return new HidTransportError('io-error');
       case 'IO_ERROR': return new HidTransportError('io-error');

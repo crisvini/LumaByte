@@ -700,9 +700,10 @@ export class PeripheralManager {
         ? 'overall-timeout' : mappedError;
       const cancelledBeforeDelivery = errorCode === 'cancelled' && operation.reportsSubmitted === 0;
       const definitelyRejected = errorCode === 'device-rejected';
+      const definitelyNotDelivered = isDefinitelyNotSubmitted(error) && operation.acknowledgedReports === 0;
       const terminalState: KeyboardRgbOperationState = cancelledBeforeDelivery
         ? 'cancelled'
-        : operation.reportsSubmitted > 0 && !definitelyRejected ? 'uncertain' : 'failed';
+        : operation.reportsSubmitted > 0 && !definitelyRejected && !definitelyNotDelivered ? 'uncertain' : 'failed';
 
       operation.state = terminalState;
       operation.errorCode = errorCode;
@@ -880,6 +881,9 @@ export class PeripheralManager {
       const interruptedFrame = operation.currentFrameReportsSubmitted > 0;
       const definiteRejection = errorCode === 'device-rejected'
         && operation.reportsAcknowledged === frameReportsAcknowledgedBeforeStart;
+      const definitelyNotSubmitted = isDefinitelyNotSubmitted(error)
+        && operation.reportsAcknowledged === frameReportsAcknowledgedBeforeStart;
+      const uncertainDelivery = interruptedFrame && !definiteRejection && !definitelyNotSubmitted;
       operation.errorCode = errorCode;
       if (errorCode === 'cancelled' || errorCode === 'shutdown') {
         operation.cancellationReason ??= errorCode === 'shutdown' ? 'shutdown' : 'requested';
@@ -892,12 +896,12 @@ export class PeripheralManager {
       } else if (errorCode === 'disconnected') {
         operation.disconnectOrShutdownReason = 'disconnect';
         operation.stopReason = 'disconnect';
-      } else if (interruptedFrame && !definiteRejection) {
+      } else if (uncertainDelivery) {
         operation.stopReason = 'uncertain-delivery';
       } else if (operation.stopReason !== 'insufficient-time') {
         operation.stopReason = 'failure';
       }
-      operation.state = interruptedFrame && !definiteRejection ? 'uncertain'
+      operation.state = uncertainDelivery ? 'uncertain'
         : errorCode === 'cancelled' || errorCode === 'shutdown' ? 'cancelled' : 'failed';
     }
 
@@ -1183,6 +1187,11 @@ function operationError(error: unknown): KeyboardRgbOperationError {
 
 function operationFailure(code: KeyboardRgbOperationError): Error & { code: KeyboardRgbOperationError } {
   return Object.assign(new Error(code), { code });
+}
+
+function isDefinitelyNotSubmitted(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'definitelyNotSubmitted' in error
+    && error.definitelyNotSubmitted === true;
 }
 
 function isValidContinuousRgbConfiguration(value: ContinuousRgbSafetyConfiguration): boolean {

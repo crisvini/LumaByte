@@ -9,15 +9,17 @@
 #include <setupapi.h>
 #include <sddl.h>
 
+#include "removal_lifecycle.h"
+
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cwctype>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -77,6 +79,11 @@ struct Candidate {
 struct Discovery {
   DiscoveryKind kind = DiscoveryKind::kNone;
   Candidate candidate;
+};
+
+struct ConnectionNotificationContext {
+  ghoul_hid::RemovalLifecycle lifecycle;
+  std::wstring instanceId;
 };
 
 std::wstring upper(std::wstring value) {
@@ -361,7 +368,13 @@ enum class OpenResult { kOpened, kBusy, kAccessDenied, kDisconnected, kUnsupport
 
 class Helper final {
  public:
-  ~Helper() { closeOwned(); }
+  ~Helper() {
+    if (!closeOwned()) {
+      // Keep callback storage alive until process exit if Windows could not
+      // unregister the notification. The parent bounds helper lifetime.
+      connectionContext_.release();
+    }
+  }
 
   DiscoveryKind discover() {
     const Discovery result = discoverCollection();
@@ -371,12 +384,19 @@ class Helper final {
   }
 
   OpenResult open() {
-    if (handle_ != INVALID_HANDLE_VALUE) return OpenResult::kOpened;
+    if (cleanupFailed_) return OpenResult::kIoError;
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      if (connectionContext_ && connectionContext_->lifecycle.available()) return OpenResult::kOpened;
+      closeOwned();
+      return OpenResult::kDisconnected;
+    }
+    if (notification_ != nullptr || connectionContext_) return OpenResult::kIoError;
     if (!lastCandidate_) return OpenResult::kDisconnected;
 
     const Discovery fresh = discoverCollection();
     if (fresh.kind == DiscoveryKind::kAmbiguous) return OpenResult::kAmbiguous;
-    if (fresh.kind != DiscoveryKind::kSupported || fresh.candidate.path != lastCandidate_->path) {
+    if (fresh.kind != DiscoveryKind::kSupported || fresh.candidate.path != lastCandidate_->path
+        || fresh.candidate.instanceId != lastCandidate_->instanceId) {
       return fresh.kind == DiscoveryKind::kUnsupported ? OpenResult::kUnsupported
           : fresh.kind == DiscoveryKind::kAccessDenied ? OpenResult::kAccessDenied
           : fresh.kind == DiscoveryKind::kIoError ? OpenResult::kIoError
@@ -406,15 +426,27 @@ class Helper final {
     openPath_ = fresh.candidate.path;
     openInstanceId_ = fresh.candidate.instanceId;
     if (!registerRemovalNotification()) {
-      // Enumeration polling remains available when PnP notification registration is denied.
+      closeOwned();
+      return OpenResult::kIoError;
+    }
+    if (!connectionContext_ || !connectionContext_->lifecycle.available()) {
+      closeOwned();
+      return OpenResult::kDisconnected;
     }
     return OpenResult::kOpened;
   }
 
   bool pollConnected() {
-    if (handle_ == INVALID_HANDLE_VALUE) return false;
-    if (removalObserved_.exchange(false)
-        || validateDescriptor(handle_) != DescriptorResult::kSupported) {
+    if (handle_ == INVALID_HANDLE_VALUE || !connectionContext_
+        || !connectionContext_->lifecycle.available()) {
+      closeOwned();
+      return false;
+    }
+    if (validateDescriptor(handle_) != DescriptorResult::kSupported) {
+      closeOwned();
+      return false;
+    }
+    if (!connectionContext_->lifecycle.available()) {
       closeOwned();
       return false;
     }
@@ -423,10 +455,14 @@ class Helper final {
       closeOwned();
       return false;
     }
+    if (!connectionContext_->lifecycle.available()) {
+      closeOwned();
+      return false;
+    }
     return true;
   }
 
-  enum class ReportResult { kSuccess, kInvalid, kDisconnected, kTimeout, kIoError };
+  enum class ReportResult { kSuccess, kInvalid, kNotSubmittedDisconnected, kDisconnected, kTimeout, kIoError };
 
   ReportResult exchangeRgbReport(const std::array<UCHAR, kReportBytes>& request,
                                  DWORD timeoutMs,
@@ -434,10 +470,19 @@ class Helper final {
     if (timeoutMs == 0 || timeoutMs > 200 || !validateRgbReport(request)) {
       return ReportResult::kInvalid;
     }
-    if (handle_ == INVALID_HANDLE_VALUE || !pollConnected()) return ReportResult::kDisconnected;
-
+    if (handle_ == INVALID_HANDLE_VALUE || !pollConnected()) {
+      return ReportResult::kNotSubmittedDisconnected;
+    }
     const ULONGLONG startedAt = GetTickCount64();
-    if (!HidD_SetOutputReport(handle_, const_cast<PUCHAR>(request.data()), kReportBytes)) {
+    if (!connectionContext_ || !connectionContext_->lifecycle.tryBeginReportSubmission()) {
+      closeOwned();
+      return ReportResult::kNotSubmittedDisconnected;
+    }
+
+    const BOOL outputAccepted = HidD_SetOutputReport(
+        handle_, const_cast<PUCHAR>(request.data()), kReportBytes);
+    connectionContext_->lifecycle.finishReportSubmission();
+    if (!outputAccepted) {
       return classifyIoError(GetLastError());
     }
     const ULONGLONG elapsed = GetTickCount64() - startedAt;
@@ -482,21 +527,29 @@ class Helper final {
   }
 
   bool closeOwned() {
+    if (connectionContext_) connectionContext_->lifecycle.close();
     if (notification_ != nullptr) {
-      CM_Unregister_Notification(notification_);
+      if (CM_Unregister_Notification(notification_) != CR_SUCCESS) {
+        cleanupFailed_ = true;
+        return false;
+      }
       notification_ = nullptr;
     }
     if (handle_ != INVALID_HANDLE_VALUE) {
-      if (!CloseHandle(handle_)) return false;
+      if (!CloseHandle(handle_)) {
+        cleanupFailed_ = true;
+        return false;
+      }
       handle_ = INVALID_HANDLE_VALUE;
     }
+    connectionContext_.reset();
     openPath_.clear();
     openInstanceId_.clear();
     lastCandidate_.reset();
     expectedReportOffset_ = 0;
     previousReportTail_.fill(0);
-    removalObserved_.store(false);
     releaseOwnerMutex();
+    cleanupFailed_ = false;
     return true;
   }
 
@@ -530,10 +583,13 @@ class Helper final {
   }
 
   static DWORD CALLBACK onDeviceNotification(HCMNOTIFICATION, PVOID context,
-                                             CM_NOTIFY_ACTION action, PCM_NOTIFY_EVENT_DATA,
-                                             DWORD) {
-    if (action == CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED) {
-      static_cast<Helper*>(context)->removalObserved_.store(true);
+                                             CM_NOTIFY_ACTION action,
+                                             PCM_NOTIFY_EVENT_DATA eventData, DWORD) {
+    auto* connection = static_cast<ConnectionNotificationContext*>(context);
+    if (connection != nullptr && action == CM_NOTIFY_ACTION_DEVICEINSTANCEREMOVED
+        && eventData != nullptr && eventData->u.DeviceInstance.InstanceId != nullptr
+        && _wcsicmp(eventData->u.DeviceInstance.InstanceId, connection->instanceId.c_str()) == 0) {
+      connection->lifecycle.observeRemoval();
     }
     return ERROR_SUCCESS;
   }
@@ -544,7 +600,16 @@ class Helper final {
     filter.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE;
     if (openInstanceId_.size() >= std::size(filter.u.DeviceInstance.InstanceId)) return false;
     if (wcscpy_s(filter.u.DeviceInstance.InstanceId, openInstanceId_.c_str()) != 0) return false;
-    return CM_Register_Notification(&filter, this, onDeviceNotification, &notification_) == CR_SUCCESS;
+    auto context = std::make_unique<ConnectionNotificationContext>();
+    context->instanceId = openInstanceId_;
+    HCMNOTIFICATION registered = nullptr;
+    if (CM_Register_Notification(&filter, context.get(), onDeviceNotification, &registered) != CR_SUCCESS
+        || registered == nullptr) {
+      return false;
+    }
+    connectionContext_ = std::move(context);
+    notification_ = registered;
+    return true;
   }
 
   bool acquireOwnerMutex() {
@@ -598,12 +663,13 @@ class Helper final {
   HANDLE handle_ = INVALID_HANDLE_VALUE;
   HANDLE ownerMutex_ = nullptr;
   HCMNOTIFICATION notification_ = nullptr;
+  std::unique_ptr<ConnectionNotificationContext> connectionContext_;
   std::optional<Candidate> lastCandidate_;
   std::wstring openPath_;
   std::wstring openInstanceId_;
-  std::atomic<bool> removalObserved_{false};
   bool ownsMutex_ = false;
   bool mutexAccessDenied_ = false;
+  bool cleanupFailed_ = false;
   std::uint16_t expectedReportOffset_ = 0;
   std::array<UCHAR, kFinalPaddingBytes> previousReportTail_{};
 };
@@ -707,6 +773,7 @@ const char* reportCode(Helper::ReportResult result) {
   switch (result) {
     case Helper::ReportResult::kSuccess: return "REPORT";
     case Helper::ReportResult::kInvalid: return "PROTOCOL_ERROR";
+    case Helper::ReportResult::kNotSubmittedDisconnected: return "REPORT_NOT_SUBMITTED";
     case Helper::ReportResult::kDisconnected: return "DISCONNECTED";
     case Helper::ReportResult::kTimeout: return "REPORT_TIMEOUT";
     case Helper::ReportResult::kIoError: return "REPORT_ERROR";
