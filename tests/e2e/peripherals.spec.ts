@@ -228,7 +228,7 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   await expect(results.getByText('Acknowledged', { exact: true })).toHaveCount(2);
   await expect(results.getByText('Current color unknown')).toBeVisible();
   await expect(apply).toBeEnabled();
-  await page.screenshot({ path: testInfo.outputPath('peripherals-dark-desktop.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('peripherals-light-desktop.png'), fullPage: true });
 });
 
 test('blocks stale, disconnected, and unsupported keyboards and recovers on a new boot', async ({ page }) => {
@@ -296,17 +296,47 @@ test('keeps keyboard controls accessible in the compact drawer and zoomed mobile
     expect(await drawer.locator('.control-scroll').evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await expect(drawer.getByRole('button', { name: 'Apply temporary color' })).toHaveCSS('height', '44px');
     if (viewport.width === 390) {
-      await page.screenshot({ path: testInfo.outputPath('peripherals-dark-mobile.png') });
+      await page.screenshot({ path: testInfo.outputPath('peripherals-light-mobile.png') });
       await pickerTrigger.click();
       const saturation = drawer.locator('.ant-color-picker-saturation');
       await expect(saturation).toBeInViewport({ ratio: 1 });
       await saturation.click({ position: { x: 90, y: 80 } });
       await expect(drawer.getByText(/Unsupported color/)).toBeVisible();
-      await page.screenshot({ path: testInfo.outputPath('peripherals-dark-mobile-picker.png') });
+      await page.screenshot({ path: testInfo.outputPath('peripherals-light-mobile-picker.png') });
       await pickerTrigger.press('Escape');
     }
     await drawer.getByRole('button', { name: 'Close' }).click();
     await expect(drawer).not.toBeVisible();
   }
   await expect(page.locator('.peripheral-card').first()).toHaveCSS('transition-duration', '1e-05s');
+});
+
+test('keeps every application section in Light Mode across desktop, tablet, and mobile', async ({ page }, testInfo) => {
+  await fixture(page);
+  const viewports = [
+    { name: 'desktop', width: 1440, height: 900 },
+    { name: 'tablet', width: 1024, height: 768 },
+    { name: 'mobile', width: 390, height: 844 },
+  ] as const;
+  const sections = ['All Lights', 'Devices', 'Groups', 'Favorites', 'Peripherals'] as const;
+
+  for (const viewport of viewports) {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.goto('/');
+    await expect(page.getByRole('article', { name: 'Studio lamp' })).toBeVisible();
+
+    for (const section of sections) {
+      await page.locator('.primary-navigation').getByRole('button', { name: section, exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name: section, exact: true })).toBeVisible();
+      if (section === 'All Lights' || section === 'Devices') await expect(page.getByRole('article', { name: 'Studio lamp' })).toBeVisible();
+      if (section === 'Groups') await expect(page.getByText('Reading corner', { exact: true })).toBeVisible();
+      if (section === 'Favorites') await expect(page.getByText('No favorite lights yet', { exact: true })).toBeVisible();
+      if (section === 'Peripherals') await expect(page.getByRole('article', { name: 'Studio keyboard' })).toBeVisible();
+      await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+      await expect.poll(() => page.locator('body').evaluate(element => getComputedStyle(element).getPropertyValue('--canvas').trim())).toBe('#eaf2fa');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+      const slug = section.toLowerCase().replaceAll(' ', '-');
+      await page.screenshot({ path: testInfo.outputPath(`light-${slug}-${viewport.name}.png`), fullPage: true });
+    }
+  }
 });

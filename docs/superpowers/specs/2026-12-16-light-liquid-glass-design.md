@@ -1,5 +1,7 @@
 # Light Liquid Glass Visual Direction
 
+> This remains the current product appearance: Light Mode only. Dark Mode and theme switching are prohibited across every section and overlay.
+
 ## Intent
 
 Refine the existing Phase 6 LumaByte workspace into a crystal-clear Light Liquid Glass experience with subtle Frutiger Aero light cues. Keep the visual balance near 70% Apple-inspired Liquid Glass, 20% Frutiger Aero, and 10% LumaByte identity while keeping the controls and supplied brand legible.

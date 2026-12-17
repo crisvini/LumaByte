@@ -1,5 +1,7 @@
 # Phase 6 — Reactive Obsidian Aero Interface Implementation Plan
 
+> Historical Phase 6 plan. Its dark appearance requirements were superseded by the owner’s Light Mode only direction. The current product requirement is in [the design system](../../design-system.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 **Goal:** Replace the Foundation ready page with the complete responsive LumaByte lighting interface backed by the existing local API.

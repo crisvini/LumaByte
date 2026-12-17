@@ -1,5 +1,7 @@
 # Phase 6 — Reactive Obsidian Aero Interface Design
 
+> Historical Phase 6 proposal. Its dark appearance requirements were superseded by the owner’s Light Mode only direction. The current product requirement is in [the design system](../../design-system.md).
+
 ## Intent
 
 Replace the Foundation ready placeholder with LumaByte's complete, local lighting interface. Owners should be able to read confirmed lamp state, control one or many targets, and manage devices, groups, lighting presets, and favorites without exposing private device identity or credentials.

@@ -14,7 +14,7 @@ The MVP includes device discovery and manual registration, stable application ID
 The owner has approved the Mancer Ghoul MK2 as a product expansion under the eight-stage roadmap in section 10. The planned USB HID subsystem adds individual keyboard and mixed-group control while preserving the delivered lamp MVP.
 
 - **Personal use:** HTTP is bound to loopback. Phone access, LAN exposure, external hosting, accounts, sessions, pairing, HTTPS, and certificates are out of scope.
-- **Interface.** Dark Mode is the exclusive requirement for the expansion. The existing LumaByte identity, Ant Design components, and confirmed-state lighting visuals carry across the workspace. Desktop is primary, with support for narrow windows and zoom.
+- **Interface.** Light Mode is the exclusive appearance for the product and its expansion. Dark Mode and theme switching are prohibited. The existing LumaByte identity, Ant Design components, and confirmed-state lighting visuals carry across the workspace. Desktop is primary, with support for narrow windows and zoom.
 - **Command safety:** Startup and reconnect read state; they never replay earlier commands. Timed-out writes are reconciled by reading before any retry.
 - **Networking:** The application uses local LAN communication for device discovery and control. Internet disconnection is not a validation condition.
 
@@ -137,15 +137,15 @@ Phase 4 individual control, Phase 5 collective control, Phase 6, and Phase 7 sta
 - The task directly runs the portable Node process with the TypeScript production launcher, which imports the compiled backend. Task Scheduler's running-instance EnginePID must match the only listener on port 4780. The task is idempotent, verifies ownership before removal and reconfiguration, preserves application data, waits for health on start, and waits for task and port release on stop. Background Stop/Restart use a local process-management named pipe so Fastify and device clients close cleanly; the legacy Interactive task uses Task Scheduler's stop operation during migration. Status reports trigger, logon type, background configuration, process ownership/session, port, health, read-only device counts, and log directory.
 - Reconfiguration checks current health and device state through read-only GET requests, keeps the owned legacy task XML in memory, disables and stops it, registers the Password/AtLogon definition, starts it, and verifies task ownership, listener ownership, health, and both registered devices' known online states. If registration or verification fails, it restores the prior task definition and running state when possible. It does not change production data or DPAPI credentials. The password is requested through hidden local console input and is never saved in repository files or external process arguments. Phase 7 evidence and owner-run sign-in validation are documented separately.
 
-## 7. Dark Mode and visual identity
+## 7. Light Mode and visual identity
 
-Dark Mode is mandatory and exclusive across lamps, peripherals, and mixed groups. Preserve LumaByte's existing dark palette and the current application’s typography, spacing, borders, glass treatments, component styling, custom logo, favicon, title, discovery panel, scrollbars, and editable HEX/RGB controls. Use the established visual patterns to extend the workspace for keyboard control. The existing dark token reference and preservation requirements are documented in the [design system](design-system.md).
+Light Mode is mandatory and exclusive across All Lights, Devices, Groups, Favorites, Peripherals, keyboard controls, drawers, and dialogs. Dark Mode and theme switching are prohibited. Preserve LumaByte's pearl-blue canvas, white-glass materials, graphite text, typography, spacing, borders, component styling, custom logo, favicon, title, discovery panel, scrollbars, and editable HEX/RGB controls. Use the established visual patterns to extend the workspace for keyboard control. The shared tokens and preservation requirements are documented in the [design system](design-system.md).
 
-Use Ant Design `ConfigProvider` with `theme.darkAlgorithm`, centralized tokens, public component APIs, Ant Design Icons, local Geist fonts, CSS, and reusable SVG. Respect reduced-motion preferences. Do not add continuous rendering, WebGL, Three.js, or particle libraries.
+Use Ant Design `ConfigProvider` with `theme.defaultAlgorithm`, centralized tokens, public component APIs, Ant Design Icons, local Geist fonts, CSS, and reusable SVG. Respect reduced-motion preferences. Do not add continuous rendering, WebGL, Three.js, or particle libraries.
 
 The delivered interface is responsive: three-column desktop at 1200 px and above, compact navigation and a drawer from 768–1199 px, and a single-column layout below 768 px. Preserve keyboard use, visible focus, screen-reader feedback, focus return, 44 px narrow-window action targets, zoom, and WCAG 2.2 AA contrast. Common text must reach 4.5:1 and applicable functional indicators 3:1 against the composed background; decorative borders are not functional indicators.
 
-Retain the existing device, group, favorite, and discovery workflows, including their contextual control column and responsive drawer. Stage 4 applies the shared dark-only configuration and extends these patterns for peripherals. Stage 5 uses the same presentation for mixed groups.
+Retain the existing device, group, favorite, and discovery workflows, including their contextual control column and responsive drawer. Stage 4 extends these patterns for peripherals using the same Light Mode design system. Stage 5 uses the same presentation for mixed groups.
 
 ## 8. Test matrix and acceptance criteria
 

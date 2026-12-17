@@ -11,15 +11,27 @@ async function hasBackdropBlur(locator: import('@playwright/test').Locator): Pro
   return locator.evaluate(element => /blur\(/.test(getComputedStyle(element).backdropFilter));
 }
 
-test('liquid glass shell uses the LumaByte logo and layered material', async ({ page }) => {
+function contrastRatio(foreground: string, background: string): number {
+  const luminance = (hex: string) => {
+    const channels = hex.replace('#', '').match(/.{2}/g)?.map(value => Number.parseInt(value, 16) / 255);
+    if (!channels || channels.length !== 3) throw new Error(`Invalid color token: ${hex}`);
+    const linear = channels.map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+  };
+  const first = luminance(foreground);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+test('liquid glass shell uses the LumaByte logo and stays light with a dark system preference', async ({ page }) => {
   await installSimulatedApi(page);
-  await page.emulateMedia({ colorScheme: 'light' });
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
 
   await expect(page).toHaveTitle('LumaByte · Local Lighting Control');
   await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', 'Private local lighting control for LumaByte devices.');
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#08090B');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#EAF2FA');
   const logoResponse = await page.request.get('/assets/logo.png');
   expect(logoResponse.status()).toBe(200);
   expect(logoResponse.headers()['content-type']).toMatch(/^image\/png/);
@@ -27,8 +39,8 @@ test('liquid glass shell uses the LumaByte logo and layered material', async ({ 
   await expect(logo).toBeVisible();
   await expect.poll(() => logo.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/assets/logo.png?v=fa80fa62');
-  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
-  await expect.poll(() => page.locator('body').evaluate(element => getComputedStyle(element).getPropertyValue('--canvas').trim())).toBe('#08090b');
+  await expect.poll(() => page.locator('html').evaluate(element => getComputedStyle(element).colorScheme)).toBe('light');
+  await expect.poll(() => page.locator('body').evaluate(element => getComputedStyle(element).getPropertyValue('--canvas').trim())).toBe('#eaf2fa');
   const ambientBackground = await page.locator('body').evaluate(element => getComputedStyle(element).backgroundImage);
   expect(ambientBackground.match(/radial-gradient/g)).toHaveLength(4);
   const ambientStrength = await page.locator('body').evaluate(element => {
@@ -41,7 +53,7 @@ test('liquid glass shell uses the LumaByte logo and layered material', async ({ 
       return Number.parseFloat(color.match(/,\s*([\d.]+)\)$/)?.[1] ?? '1');
     });
   });
-  ambientStrength.forEach((strength, index) => expect(strength).toBeCloseTo([0.035, 0.04, 0.025][index]!, 2));
+  expect(ambientStrength).toEqual([0.12, 0.08, 0.07]);
   expect(await hasBackdropBlur(page.locator('.app-sidebar'))).toBe(true);
 
   const glassAlpha = await page.locator('html').evaluate(() => {
@@ -59,14 +71,33 @@ test('liquid glass shell uses the LumaByte logo and layered material', async ({ 
       interactive: alpha('--glass-interactive'),
     };
   });
-  expect(glassAlpha.primary).toBeCloseTo(0.90);
-  expect(glassAlpha.elevated).toBeCloseTo(0.94);
-  expect(glassAlpha.interactive).toBeCloseTo(0.72);
-  await expect(page.locator('.navigation-button.is-active')).toHaveCSS('color', 'rgb(250, 250, 250)');
-  await expect(page.getByRole('button', { name: 'Discover devices' })).toHaveCSS('background-color', 'rgb(228, 228, 231)');
+  expect(glassAlpha.primary).toBeCloseTo(0.42);
+  expect(glassAlpha.elevated).toBeCloseTo(0.58);
+  expect(glassAlpha.interactive).toBeCloseTo(0.38);
+  await expect(page.locator('.navigation-button.is-active')).toHaveCSS('color', 'rgb(24, 37, 54)');
+  await expect(page.getByRole('button', { name: 'Discover devices' })).toHaveCSS('background-color', 'rgb(71, 106, 150)');
 });
 
-test('discovery drawer uses dark glass while a scan is pending', async ({ page }, testInfo) => {
+test('light text and focus tokens meet WCAG contrast thresholds on the canvas', async ({ page }) => {
+  await installSimulatedApi(page);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+  const tokens = await page.locator('html').evaluate(element => {
+    const styles = getComputedStyle(element);
+    return {
+      canvas: styles.getPropertyValue('--canvas').trim(),
+      primary: styles.getPropertyValue('--text-primary').trim(),
+      secondary: styles.getPropertyValue('--text-secondary').trim(),
+      focus: styles.getPropertyValue('--focus-outline').trim(),
+    };
+  });
+  expect(contrastRatio(tokens.primary, tokens.canvas)).toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(tokens.secondary, tokens.canvas)).toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(tokens.focus, tokens.canvas)).toBeGreaterThanOrEqual(3);
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+});
+
+test('discovery drawer uses light glass while a scan is pending', async ({ page }, testInfo) => {
   await installSimulatedApi(page);
   let releaseDiscovery: (() => void) | undefined;
   await page.route('**/api/v1/discover', async route => {
@@ -81,10 +112,12 @@ test('discovery drawer uses dark glass while a scan is pending', async ({ page }
 
   try {
     await expect(page.getByText('Scanning the local network…')).toBeVisible();
-    await expect(page.locator('.discovery-icon')).toHaveCSS('background-color', 'rgba(41, 43, 48, 0.72)');
-    await expect(page.locator('.discovery-progress')).toHaveCSS('background-color', 'rgba(32, 34, 38, 0.94)');
-    await expect(page.locator('.discovery-progress .ant-typography')).toHaveCSS('color', 'rgb(161, 161, 170)');
-    await page.screenshot({ path: testInfo.outputPath('dark-discovery-mobile.png') });
+    const iconSurface = await page.locator('.discovery-icon').evaluate(element => getComputedStyle(element).backgroundImage);
+    const progressSurface = await page.locator('.discovery-progress').evaluate(element => getComputedStyle(element).backgroundImage);
+    expect(iconSurface).not.toContain('48, 50, 56');
+    expect(progressSurface).not.toContain('41, 43, 48');
+    await expect(page.locator('.discovery-progress .ant-typography')).toHaveCSS('color', 'rgb(52, 70, 92)');
+    await page.screenshot({ path: testInfo.outputPath('light-discovery-mobile-390x844.png') });
   } finally {
     releaseDiscovery?.();
   }
@@ -205,7 +238,7 @@ test('Liquid Glass controls retain color, HEX, RGB, brightness, and temperature 
   const controlPanel = page.locator('.control-panel');
   await expect(controlPanel).toBeVisible();
   expect(await hasBackdropBlur(controlPanel)).toBe(true);
-  await expect(page.locator('.control-section .ant-slider-rail').first()).toHaveCSS('background-color', 'rgb(32, 34, 38)');
+  await expect(page.locator('.control-section .ant-slider-rail').first()).toHaveCSS('background-color', 'rgb(245, 249, 255)');
   await expect(page.getByRole('textbox', { name: 'HEX color' })).toBeVisible();
   await expect(page.locator('.rgb-inputs .ant-input-number')).toHaveCount(3);
   await expect(page.getByRole('slider', { name: 'Brightness slider' })).toBeVisible();
@@ -228,22 +261,22 @@ test('Liquid Glass controls retain color, HEX, RGB, brightness, and temperature 
   await expect(page.getByRole('textbox', { name: 'HEX color' })).toBeVisible();
 });
 
-test('captures the Liquid Glass workspace at desktop, tablet, and mobile sizes', async ({ page }, testInfo) => {
+test('captures the Light Liquid Glass workspace at desktop, tablet, and mobile sizes', async ({ page }, testInfo) => {
   await installSimulatedApi(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Open controls for Studio lamp' }).click();
   await expect(page.getByRole('textbox', { name: 'HEX color' })).toBeEnabled();
-  await page.screenshot({ path: testInfo.outputPath('dark-desktop.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('light-desktop-1440x900.png'), fullPage: true });
 
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto('/');
-  await page.screenshot({ path: testInfo.outputPath('dark-tablet.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('light-tablet-1024x768.png'), fullPage: true });
   expect(await hasHorizontalOverflow(page)).toBe(false);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await expect.poll(() => page.locator('body').evaluate(element => getComputedStyle(element).backgroundAttachment)).not.toContain('fixed');
-  await page.screenshot({ path: testInfo.outputPath('dark-mobile.png'), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('light-mobile-390x844.png'), fullPage: true });
   expect(await hasHorizontalOverflow(page)).toBe(false);
 });

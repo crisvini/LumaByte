@@ -116,7 +116,7 @@ Classify each primary and backup as missing, corrupt, supported, or unsupported 
 
 ## 14. Frontend UX
 
-Use Dark Mode exclusively through the application’s Ant Design `ConfigProvider`, `theme.darkAlgorithm`, and centralized tokens. Reuse LumaByte’s existing dark color and surface reference at `ac2aead` and preserve the current component styling, typography, borders, spacing, logo, favicon, browser title, discovery panel, scrollbar layout, responsive behavior, and lamp workflows. Stage 4 applies this configuration. Stage 0 records the requirement while the checkout still runs the Phase 6 appearance. [LumaByte design system](../design-system.md) · [Ant Design theme customization](https://ant.design/docs/react/customize-theme/)
+Use Light Mode exclusively through the application’s Ant Design `ConfigProvider`, `theme.defaultAlgorithm`, and centralized tokens. Dark Mode and theme switching are prohibited. Reuse the last correct pre-Stage 4 appearance at `30327ce` and preserve the current component styling, typography, borders, spacing, logo, favicon, browser title, discovery panel, scrollbar layout, responsive behavior, and lamp workflows. This current Light Mode requirement supersedes the earlier Dark Mode wording in this plan. [LumaByte design system](../design-system.md) · [Ant Design theme customization](https://ant.design/docs/react/customize-theme/)
 
 Place the new peripheral and mixed-group workflows within the existing navigation, card, control column, and drawer patterns. Reuse Ant Design components, design tokens, and Ant Design Icons. Show connection status, temporary color activity, command results, and partial failure with text labels. Provide direct access to verified per-keyboard effects from group member rows. Verify keyboard operation, focus restoration, reduced motion, accessible announcements, contrast, mobile layouts, and 200% zoom.
 
@@ -126,7 +126,7 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 0 — Scope and architecture approval
 
-- **Owner approval.** The project owner approved the Mancer Ghoul MK2 expansion, the dedicated USB HID subsystem, mixed groups, shared RGB, independent keyboard effects, exclusive Dark Mode, and all eight stages. The approved plan retains the narrow runtime result notification, v2 HID-disable rollback, verified-color release policy, and mandatory Session 0 access gate. The owner also required exact preservation of the existing dark visual identity and reuse of current frontend patterns. Approval covers Stage 0 execution. Stage 1 and physical tests require separate authorization.
+- **Owner approval.** The project owner approved the Mancer Ghoul MK2 expansion, the dedicated USB HID subsystem, mixed groups, shared RGB, independent keyboard effects, and all eight stages. The approved plan retains the narrow runtime result notification, v2 HID-disable rollback, verified-color release policy, and mandatory Session 0 access gate. On 2026-12-17 the owner explicitly established Light Mode as the only appearance and prohibited Dark Mode and theme switching, superseding the earlier Dark Mode wording. Preserve the existing Light Liquid Glass identity and reuse current frontend patterns. Stage-specific owner approval and separate authorization for physical tests remain required.
 - **Prior plan commits.** `7701344` introduced the plan. `7f78edb` recorded the RGB and release-gate refinements and was the clean baseline on `research/mancer-ghoul-mk2`.
 - **Automated baseline.** With portable Node.js 24.24.0 and npm 11.21.3, `npm run typecheck`, `npm run lint`, and `npm run build` passed. `npm test` passed 85 web tests, 73 backend and CLI tests, and both PowerShell suites. `npm run test:e2e` passed all 23 simulated Chromium scenarios.
 - **Status.** Complete with the updates to [repository instructions](../../AGENTS.md), the [consolidated plan](../lumabyte-plan.md), the [design system](../design-system.md), and this plan in the Stage 0 documentation commit. The documents align on the eight-stage roadmap, capability and release gates, and the Tuya/USB boundary. Stage 0 evidence consists of repository inspection, automated checks, and documentation review.
@@ -160,11 +160,11 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 4 — Individual keyboard interface
 
-- **Objective and deliverables.** Add registration, individual color, HEX/RGB inputs, favorite colors, RGB presets, availability, and truthful outcome display. Apply the approved dark-only tokens. Existing files include `src/web/App.tsx`, `api.ts`, `use-lumabyte.ts`, and `theme.ts`. Proposed new components are `PeripheralGrid.tsx` and `KeyboardControls.tsx`.
-- **Dependencies and risks.** Stage 3 and approved dark tokens. Risks include applying a picker preview implicitly, exposing unqualified controls, and regressing lamp usability or focus.
+- **Objective and deliverables.** Add registration, individual color, HEX/RGB inputs, favorite colors, RGB presets, availability, and truthful outcome display. Apply the approved Light Mode only tokens. Existing files include `src/web/App.tsx`, `api.ts`, `use-lumabyte.ts`, and `theme.ts`. Proposed new components are `PeripheralGrid.tsx` and `KeyboardControls.tsx`.
+- **Dependencies and risks.** Stage 3 and approved Light Mode tokens. Risks include applying a picker preview implicitly, exposing unqualified controls, and regressing lamp usability or focus.
 - **Automated tests.** Exercise picker validation, explicit Apply, unsupported values, unknown observed state, favorites, responsive layouts, keyboard focus, and legacy lamp flows.
 - **Physical tests.** Perform a separately authorized one-keyboard browser smoke test.
-- **Acceptance criteria and Definition of Done.** Verify one explicit action produces the qualified keyboard request and that acknowledgement and visual observation are distinct. Review dark accessibility and regression evidence.
+- **Acceptance criteria and Definition of Done.** Verify one explicit action produces the qualified keyboard request and that acknowledgement and visual observation are distinct. Review Light Mode accessibility and regression evidence.
 - **Proposed commit.** `feat(ui): add individual keyboard RGB controls`
 
 ### Stage 5 — Mixed group control
@@ -187,7 +187,7 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 7 — Stabilization and release
 
-- **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive dark visuals. Existing files include `README.md`, `docs/project-structure.md`, and `docs/testing.md`. Add a sanitized release evidence record under `docs/research`.
+- **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive Light Mode visuals. Existing files include `README.md`, `docs/project-structure.md`, and `docs/testing.md`. Add a sanitized release evidence record under `docs/research`.
 - **Dependencies and risks.** Stage 6, owner-approved production access, and verification of the active checkout. Keep the keyboard subsystem opt-in while qualifying Session 0 and rollback.
 - **Automated tests.** Run the full automated suites, native package smoke tests, security and accessibility review, and v2 disable/re-enable test.
 - **Physical tests.** Perform the authorized read-only production preflight and separate physical tests for keyboard RGB, approved continuous duration, cancellation, safe effect restoration, reconnect, shutdown, and normal typing. Confirm the Stage 2 continuous-RGB gate in the supported production context before describing the color control as an ongoing supported feature.
@@ -207,7 +207,7 @@ Proceed in order from Stage 0 through Stage 7. Wait for owner review and authori
 
 ## 18. Automated testing strategy
 
-Use Vitest for contracts, framing, color validation, aggregation, and migration. Use the existing Node backend suite for API injection, real queue integration with fake clients, observer isolation, history eviction, deadline and cancellation races, and shutdown. Use React Testing Library and Playwright for the dark UI and command feedback. Use the existing PowerShell suites for task ownership, safe migration, idleness, and DPAPI with synthetic credentials.
+Use Vitest for contracts, framing, color validation, aggregation, and migration. Use the existing Node backend suite for API injection, real queue integration with fake clients, observer isolation, history eviction, deadline and cancellation races, and shutdown. Use React Testing Library and Playwright for the Light Mode UI and command feedback. Use the existing PowerShell suites for task ownership, safe migration, idleness, and DPAPI with synthetic credentials.
 
 | Required storage case | Acceptance |
 |---|---|
@@ -246,7 +246,7 @@ Keep the in-box HID driver and normal typing path. Leave firewall configuration,
 
 | Risk or decision | Resolution |
 |---|---|
-| Approved expansion and visual identity | Stage 0 authorizes the Ghoul MK2 expansion and exclusive Dark Mode using LumaByte’s existing dark visual identity. |
+| Approved expansion and visual identity | Stage 0 authorizes the Ghoul MK2 expansion. The current owner requirement is exclusive Light Mode; Dark Mode and theme switching are prohibited. |
 | Full RGB range unqualified | Require verified identity encoding for the advertised range. Obtain owner approval before shipping a restricted range. |
 | Repeated RGB unqualified | A qualified single-frame action may remain available only as explicitly temporary. It does not meet the supported continuous-RGB release gate or complete Stage 5 shared-color control. Keep repeated transmission disabled. |
 | Effects unqualified | Keep the selector unavailable. The approved release default is verified RGB with independent settings preserved, subject to the RGB and production release gates. |
@@ -277,4 +277,4 @@ Review and approve each completed stage before proceeding. Keep changes within t
 
 ## 24. Final recommended implementation order
 
-After Stage 0 and separate owner authorization, prove vendor HID access in Session 0, then qualify a bounded single frame and its RGB range. Add the peripheral API and v2 migration with the existing lamp runtime preserved. Deliver individual controls using the existing dark identity, then shared color and independent results for mixed groups. Qualify effect controls per keyboard, then complete production, rollback, and regression checks before release.
+After Stage 0 and separate owner authorization, prove vendor HID access in Session 0, then qualify a bounded single frame and its RGB range. Add the peripheral API and v2 migration with the existing lamp runtime preserved. Deliver individual controls using the existing Light Mode identity, then shared color and independent results for mixed groups. Qualify effect controls per keyboard, then complete production, rollback, and regression checks before release.
