@@ -41,3 +41,42 @@ test('turns normalized API failures into safe typed errors without response inte
     message: 'Local storage is unavailable.',
   });
 });
+
+test('sends the Stage 3 peripheral, saved color, and individual keyboard request shapes', async () => {
+  const fetcher = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(async () => Response.json({}));
+  const api = new LumabyteApi(fetcher);
+  const id = 'public-id';
+  const color = { red: 254, green: 0, blue: 0 };
+  await api.createPeripheral({ candidateId: 'opaque-candidate', name: 'Desk keyboard' });
+  await api.renamePeripheral(id, 'New keyboard name');
+  await api.deletePeripheral(id);
+  await api.createRgbPreset({ name: 'Red', color });
+  await api.updateRgbPreset(id, { name: 'Favorite red' });
+  await api.deleteRgbPreset(id);
+  await api.sendKeyboardColor(id, color);
+  expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+    ['/api/v1/peripherals', 'POST', JSON.stringify({ candidateId: 'opaque-candidate', name: 'Desk keyboard' })],
+    [`/api/v1/peripherals/${id}`, 'PATCH', JSON.stringify({ name: 'New keyboard name' })],
+    [`/api/v1/peripherals/${id}`, 'DELETE', '{}'],
+    ['/api/v1/rgb-presets', 'POST', JSON.stringify({ name: 'Red', color })],
+    [`/api/v1/rgb-presets/${id}`, 'PATCH', JSON.stringify({ name: 'Favorite red' })],
+    [`/api/v1/rgb-presets/${id}`, 'DELETE', '{}'],
+    ['/api/v1/commands', 'POST', JSON.stringify({ target: { type: 'keyboard', keyboardId: id }, action: { type: 'color', color } })],
+  ]);
+});
+
+test('reports a timed-out keyboard HTTP request without retrying it', async () => {
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  const fetcher = vi.fn(async () => {
+    controller.abort();
+    throw new Error('Fixture lost the response');
+  });
+  try {
+    await expect(new LumabyteApi(fetcher).sendKeyboardColor('fixture-keyboard', { red: 254, green: 0, blue: 0 }))
+      .rejects.toMatchObject({ code: 'request_timeout', message: expect.stringContaining('timed out') });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    timeout.mockRestore();
+  }
+});

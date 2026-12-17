@@ -4,13 +4,16 @@ import {
   BulbOutlined,
   ControlOutlined,
   HeartOutlined,
+  ReloadOutlined,
   SearchOutlined,
   TeamOutlined,
+  UsbOutlined,
 } from '@ant-design/icons';
 import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Select, Skeleton, Tag, Typography } from 'antd';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type PresetCreateRequest } from './api.js';
+import { keyboardConnected } from './keyboard.js';
 import { resolveTargetDevices } from './lighting.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
@@ -23,14 +26,17 @@ const ManagementDialogs = lazy(() => import('./components/ManagementDialogs.js')
 const DiscoveryDrawer = lazy(() => import('./components/DiscoveryDrawer.js').then(module => ({ default: module.DiscoveryDrawer })));
 const ControlPanel = lazy(() => import('./components/ControlPanel.js').then(module => ({ default: module.ControlPanel })));
 const ControlDrawer = lazy(() => import('./components/ControlDrawer.js').then(module => ({ default: module.ControlDrawer })));
+const PeripheralGrid = lazy(() => import('./components/PeripheralGrid.js').then(module => ({ default: module.PeripheralGrid })));
+const KeyboardControls = lazy(() => import('./components/KeyboardControls.js').then(module => ({ default: module.KeyboardControls })));
 
-type Section = 'all' | 'devices' | 'groups' | 'favorites';
+type Section = 'all' | 'devices' | 'groups' | 'favorites' | 'peripherals';
 
 const sectionLabels: Readonly<Record<Section, string>> = {
   all: 'All Lights',
   devices: 'Devices',
   groups: 'Groups',
   favorites: 'Favorites',
+  peripherals: 'Peripherals',
 };
 
 const sectionIcons = {
@@ -38,9 +44,21 @@ const sectionIcons = {
   devices: <BulbOutlined aria-hidden="true" />,
   groups: <TeamOutlined aria-hidden="true" />,
   favorites: <HeartOutlined aria-hidden="true" />,
+  peripherals: <UsbOutlined aria-hidden="true" />,
 } satisfies Record<Section, React.ReactNode>;
 
 const { Title, Text } = Typography;
+const compactControlsQuery = '(max-width: 1199px)';
+
+function subscribeToCompactControls(listener: () => void): () => void {
+  const query = window.matchMedia?.(compactControlsQuery);
+  query?.addEventListener('change', listener);
+  return () => query?.removeEventListener('change', listener);
+}
+
+function compactControls(): boolean {
+  return window.matchMedia?.(compactControlsQuery).matches ?? false;
+}
 
 interface InitialTargetPickerProps {
   readonly idPrefix: string;
@@ -130,8 +148,10 @@ export interface AppProps {
 }
 
 export function App({ api }: AppProps) {
-  const { snapshot, health, loading, error, mutate, refresh } = useLumabyte(api);
+  const { snapshot, health, loading, error, mutate, refresh, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor } = useLumabyte(api);
   const [section, setSection] = useState<Section>('all');
+  const [keyboardId, setKeyboardId] = useState<string | null>(null);
+  const compact = useSyncExternalStore(subscribeToCompactControls, compactControls, () => false);
   const [manualTarget, setManualTarget] = useState<CommandTarget | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
@@ -151,6 +171,11 @@ export function App({ api }: AppProps) {
   const favoriteIdsRef = useRef<readonly string[]>([]);
 
   const devices = snapshot?.devices ?? [];
+  const keyboards = snapshot?.peripherals ?? [];
+  const keyboard = keyboards.find(item => item.id === keyboardId);
+  const peripheralSection = section === 'peripherals';
+  const peripheralMetadataBlocked = keyboardStateStale ? 'Wait for fresh keyboard state from the local server.' : health?.storage.status === 'degraded'
+    ? 'Metadata changes are unavailable while local storage is degraded.' : undefined;
   const groups = snapshot?.groups ?? [];
   const favorites = snapshot?.preferences.favoriteDeviceIds ?? [];
   const previewDeviceIds = useMemo(() => new Set([...previewTargets.values()].flat()), [previewTargets]);
@@ -310,6 +335,25 @@ export function App({ api }: AppProps) {
         </Suspense>
       </LazyLoadBoundary>
     );
+  const keyboardControlContent = keyboard ? (
+    <LazyLoadBoundary>
+      <Suspense fallback={<Card className="control-panel"><Skeleton active paragraph={{ rows: 3 }} /></Card>}>
+        <KeyboardControls
+          key={`${snapshot?.bootId}:${keyboard.id}`}
+          keyboard={keyboard}
+          activity={keyboardCommands.get(keyboard.id)}
+          sending={submittingKeyboards.has(keyboard.id)}
+          stale={keyboardStateStale}
+          metadataBlocked={peripheralMetadataBlocked}
+          presets={snapshot?.rgbPresets ?? []}
+          onApply={submitKeyboardColor}
+          onSavePreset={(name, color) => mutate(client => client.createRgbPreset({ name, color }))}
+          onRenamePreset={(id, name) => mutate(client => client.updateRgbPreset(id, { name }))}
+          onDeletePreset={id => mutate(client => client.deleteRgbPreset(id))}
+        />
+      </Suspense>
+    </LazyLoadBoundary>
+  ) : <Card className="control-panel control-target-prompt"><p className="control-target-prompt-copy">Open a keyboard’s controls to preview a color.</p></Card>;
   const sectionTitle = sectionLabels[section];
 
   return (
@@ -328,7 +372,10 @@ export function App({ api }: AppProps) {
                   className={`navigation-button${section === item ? ' is-active' : ''}`}
                   icon={sectionIcons[item]}
                   aria-current={section === item ? 'page' : undefined}
-                  onClick={() => setSection(item)}
+                  onClick={() => {
+                    if (item !== section) setControlsOpen(false);
+                    setSection(item);
+                  }}
                 >
                   {sectionLabels[item]}
                   {item === 'favorites' && favorites.length > 0 && <span className="navigation-count">{favorites.length}</span>}
@@ -350,17 +397,26 @@ export function App({ api }: AppProps) {
                 <Title level={1}>{sectionTitle}</Title>
               </div>
               <div className="main-header-actions">
-                <Button icon={<ControlOutlined aria-hidden="true" />} className="mobile-controls-button" onClick={() => setControlsOpen(true)}>
+                <Button icon={<ControlOutlined aria-hidden="true" />} className="mobile-controls-button" disabled={peripheralSection && !keyboard} onClick={() => setControlsOpen(true)}>
                   Controls
                 </Button>
-                <Button className="manage-button" onClick={() => openManagement('devices')}>Manage</Button>
-                <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
-                  Discover devices
-                </Button>
+                {peripheralSection ? (
+                  <Button icon={<ReloadOutlined aria-hidden="true" />} onClick={() => void refresh()}>Refresh keyboards</Button>
+                ) : (
+                  <>
+                    <Button className="manage-button" onClick={() => openManagement('devices')}>Manage</Button>
+                    <Button type="primary" icon={<SearchOutlined aria-hidden="true" />} onClick={openDiscovery} aria-label="Discover devices">
+                      Discover devices
+                    </Button>
+                  </>
+                )}
               </div>
             </header>
 
             {error && <Alert className="server-alert" type="error" showIcon title="LumaByte is disconnected" description={error} />}
+            {peripheralSection && keyboardStateStale && !error && (
+              <Alert className="server-alert" type="warning" showIcon title="Keyboard state is out of date" description="Keyboard actions will be available after the next current snapshot." />
+            )}
             {health?.storage.status === 'degraded' && (
               <Alert className="server-alert" type="error" showIcon title="Local storage is degraded" description="Metadata changes are unavailable until local storage recovers." />
             )}
@@ -369,6 +425,28 @@ export function App({ api }: AppProps) {
             )}
             {favoriteError && <Alert className="server-alert" type="error" showIcon title="Favorite update failed" description={favoriteError} />}
 
+            {peripheralSection ? (
+              <LazyLoadBoundary>
+                <Suspense fallback={<div className="device-loading" role="status" aria-label="Loading keyboards"><Skeleton active /></div>}>
+                  <PeripheralGrid
+                    loading={loading}
+                    ready={snapshot !== null}
+                    blocked={peripheralMetadataBlocked}
+                    keyboards={keyboards}
+                    candidates={snapshot?.peripheralCandidates ?? []}
+                    activity={keyboardCommands}
+                    selectedId={keyboardId}
+                    onOpenControls={id => { setKeyboardId(id); if (compact) setControlsOpen(true); }}
+                    onRegister={data => mutate(client => client.createPeripheral(data))}
+                    onRename={(id, name) => mutate(client => client.renamePeripheral(id, name))}
+                    onRemove={async id => {
+                      await mutate(client => client.deletePeripheral(id));
+                      setKeyboardId(current => current === id ? null : current);
+                    }}
+                  />
+                </Suspense>
+              </LazyLoadBoundary>
+            ) : <>
             <section className="lighting-overview" aria-label="Device summary">
               <div className="overview-label"><ApiOutlined /> Registered lights</div>
               <div className="overview-stat">{snapshot ? devices.length : '—'}</div>
@@ -449,25 +527,28 @@ export function App({ api }: AppProps) {
                 <Card className="empty-card"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No devices match this view" /></Card>
               )}
             </section>
+            </>}
 
             <footer className="app-footer">Local network · Windows · HTTP stays on this PC</footer>
           </main>
 
-          <aside className="control-column" aria-label="Lighting controls">
+          <aside className="control-column" aria-label={peripheralSection ? 'Keyboard controls' : 'Lighting controls'}>
             <div className="control-scroll control-column-scroll">
               <div className="control-column-heading">
                 <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
-                <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
+                {peripheralSection ? (
+                  <Tag variant="filled"><UsbOutlined aria-hidden="true" /> {!keyboard ? 'Awaiting keyboard' : !keyboardStateStale && keyboardConnected(keyboard) ? 'Keyboard ready' : 'Keyboard unavailable'}</Tag>
+                ) : <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>}
               </div>
-              {renderControlContent('desktop-control')}
+              {peripheralSection ? !compact && keyboardControlContent : renderControlContent('desktop-control')}
             </div>
           </aside>
 
-          {controlsOpen && (
+          {(peripheralSection ? compact : controlsOpen) && (
             <LazyLoadBoundary>
               <Suspense fallback={null}>
-                <ControlDrawer open onClose={() => setControlsOpen(false)}>
-                  {renderControlContent('drawer-control')}
+                <ControlDrawer open={controlsOpen} title={peripheralSection ? 'Keyboard controls' : undefined} onClose={() => setControlsOpen(false)}>
+                  {peripheralSection ? keyboardControlContent : renderControlContent('drawer-control')}
                 </ControlDrawer>
               </Suspense>
             </LazyLoadBoundary>

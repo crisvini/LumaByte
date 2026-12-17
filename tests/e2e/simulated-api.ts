@@ -57,6 +57,7 @@ export function simulatedSnapshot(options: { readonly secondOffline?: boolean } 
   return {
     bootId: 'simulated-boot', revision: 1, devices, groups, presets,
     favorites: [], preferences: { favoriteDeviceIds: [] }, commands: [],
+    peripherals: [], peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
   };
 }
 

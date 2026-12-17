@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MixedCommandResult, RgbColor } from '../shared/contracts.js';
 import { ApiRequestError, lumabyteApi, type HealthResponse, type LumabyteApi, type StateResponse } from './api.js';
+import { keyboardActivity, keyboardConnected, keyboardSupportsColor, type KeyboardActivity } from './keyboard.js';
 
 export interface LumabyteViewState {
   readonly snapshot: StateResponse | null;
@@ -8,6 +10,16 @@ export interface LumabyteViewState {
   readonly error: string | null;
   readonly refresh: () => Promise<void>;
   readonly mutate: <T>(operation: (api: LumabyteApi) => Promise<T>) => Promise<T>;
+  readonly keyboardCommands: ReadonlyMap<string, KeyboardActivity>;
+  readonly keyboardStateStale: boolean;
+  readonly submittingKeyboards: ReadonlySet<string>;
+  readonly submitKeyboardColor: (id: string, color: RgbColor) => Promise<void>;
+}
+
+interface KeyboardAcceptance {
+  readonly bootId: string;
+  readonly revision: number;
+  readonly operation: MixedCommandResult;
 }
 
 function errorMessage(error: unknown): string {
@@ -24,6 +36,10 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [acceptances, setAcceptances] = useState<ReadonlyMap<string, KeyboardAcceptance>>(() => new Map());
+  const [submittingKeyboards, setSubmittingKeyboards] = useState<ReadonlySet<string>>(() => new Set());
+  const [olderSnapshotReceived, setOlderSnapshotReceived] = useState(false);
+  const keyboardLocks = useRef(new Set<string>());
   const alive = useRef(true);
   const inFlight = useRef<Promise<void> | null>(null);
   const snapshotRef = useRef<StateResponse | null>(null);
@@ -43,9 +59,12 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
       const failures: string[] = [];
       if (stateResult.status === 'fulfilled') {
         const next = stateResult.value;
+        setOlderSnapshotReceived(snapshotRef.current?.bootId === next.bootId && snapshotRef.current.revision > next.revision);
         if (isNewerSnapshot(snapshotRef.current, next)) {
           snapshotRef.current = next;
           setSnapshot(next);
+          setAcceptances(current => current.size === 0 ? current : new Map([...current].filter(([, accepted]) =>
+            accepted.bootId === next.bootId && accepted.revision >= next.revision)));
         }
       } else {
         failures.push(errorMessage(stateResult.reason));
@@ -82,5 +101,48 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
     return result;
   }, [api, refresh]);
 
-  return { snapshot, health, loading, error, refresh, mutate };
+  const keyboardCommands = useMemo(() => {
+    const commands = snapshot?.peripheralCommands ?? [];
+    const known = new Set(commands.map(command => command.operationId));
+    const accepted = [...acceptances.values()].filter(item =>
+      item.bootId === snapshot?.bootId && !known.has(item.operation.operationId));
+    return keyboardActivity([...commands, ...accepted.map(item => item.operation)]);
+  }, [snapshot, acceptances]);
+  const keyboardStateStale = Boolean(error) || olderSnapshotReceived;
+
+  const submitKeyboardColor = useCallback(async (id: string, color: RgbColor): Promise<void> => {
+    const current = snapshotRef.current;
+    const keyboard = current?.peripherals.find(item => item.id === id);
+    if (keyboardLocks.current.has(id) || keyboardCommands.get(id)?.active) return;
+    if (!current || keyboardStateStale || !keyboard || !keyboardConnected(keyboard)) {
+      throw new ApiRequestError(0, 'peripheral_unavailable', 'Wait for the keyboard to reconnect before applying a color.');
+    }
+    if (!keyboardSupportsColor(keyboard, color)) {
+      throw new ApiRequestError(0, 'unsupported_color', 'This keyboard does not support the selected color.');
+    }
+
+    keyboardLocks.current.add(id);
+    setSubmittingKeyboards(new Set(keyboardLocks.current));
+    try {
+      await mutate(async client => {
+        const { result } = await client.sendKeyboardColor(id, color);
+        const latest = snapshotRef.current;
+        if (latest?.bootId === current.bootId) {
+          setAcceptances(previous => new Map(previous).set(id, {
+            bootId: current.bootId, revision: latest.revision, operation: result,
+          }));
+        }
+      });
+    } catch (requestError) {
+      // A lost HTTP response can leave an accepted operation in the server history.
+      await inFlight.current;
+      await refresh();
+      throw requestError;
+    } finally {
+      keyboardLocks.current.delete(id);
+      setSubmittingKeyboards(new Set(keyboardLocks.current));
+    }
+  }, [keyboardStateStale, keyboardCommands, mutate, refresh]);
+
+  return { snapshot, health, loading, error, refresh, mutate, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor };
 }

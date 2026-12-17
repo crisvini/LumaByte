@@ -5,8 +5,13 @@ import type {
   DeviceCommand,
   Group,
   LightingCommandRequest,
+  MixedCommandResult,
+  PeripheralDiscoveryCandidate,
+  PeripheralRegistration,
   Preferences,
   Preset,
+  RgbColor,
+  RgbPreset,
 } from '../shared/contracts.js';
 
 export interface StateResponse {
@@ -18,6 +23,10 @@ export interface StateResponse {
   readonly favorites: readonly string[];
   readonly preferences: Preferences;
   readonly commands: readonly CommandResult[];
+  readonly peripherals: readonly PeripheralRegistration[];
+  readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
+  readonly rgbPresets: readonly RgbPreset[];
+  readonly peripheralCommands: readonly MixedCommandResult[];
 }
 
 export interface HealthResponse {
@@ -49,6 +58,13 @@ export interface CommandAcceptance {
   readonly commandId: string;
   readonly result: CommandResult;
 }
+
+export interface KeyboardCommandAcceptance {
+  readonly commandId: string;
+  readonly result: MixedCommandResult;
+}
+
+export type RgbPresetCreateRequest = Omit<RgbPreset, 'id'>;
 
 export interface DeviceCreateRequest {
   readonly candidateId: string;
@@ -136,6 +152,18 @@ export class LumabyteApi {
     return this.jsonRequest(`/api/v1/devices/${encodeURIComponent(id)}`, 'DELETE', {});
   }
 
+  createPeripheral(body: DeviceCreateRequest): Promise<PeripheralRegistration> {
+    return this.jsonRequest('/api/v1/peripherals', 'POST', body);
+  }
+
+  renamePeripheral(id: string, name: string): Promise<PeripheralRegistration> {
+    return this.jsonRequest(`/api/v1/peripherals/${encodeURIComponent(id)}`, 'PATCH', { name });
+  }
+
+  deletePeripheral(id: string): Promise<void> {
+    return this.jsonRequest(`/api/v1/peripherals/${encodeURIComponent(id)}`, 'DELETE', {});
+  }
+
   createGroup(body: GroupCreateRequest): Promise<Group> {
     return this.jsonRequest('/api/v1/groups', 'POST', body);
   }
@@ -160,12 +188,39 @@ export class LumabyteApi {
     return this.jsonRequest(`/api/v1/presets/${encodeURIComponent(id)}`, 'DELETE', {});
   }
 
+  createRgbPreset(body: RgbPresetCreateRequest): Promise<RgbPreset> {
+    return this.jsonRequest('/api/v1/rgb-presets', 'POST', body);
+  }
+
+  updateRgbPreset(id: string, body: Partial<RgbPresetCreateRequest>): Promise<RgbPreset> {
+    return this.jsonRequest(`/api/v1/rgb-presets/${encodeURIComponent(id)}`, 'PATCH', body);
+  }
+
+  deleteRgbPreset(id: string): Promise<void> {
+    return this.jsonRequest(`/api/v1/rgb-presets/${encodeURIComponent(id)}`, 'DELETE', {});
+  }
+
   updatePreferences(favoriteDeviceIds: readonly string[]): Promise<Preferences> {
     return this.jsonRequest('/api/v1/preferences', 'PATCH', { favoriteDeviceIds });
   }
 
   sendCommand(request: CommandRequest): Promise<CommandAcceptance> {
     return this.jsonRequest('/api/v1/commands', 'POST', request);
+  }
+
+  async sendKeyboardColor(keyboardId: string, color: RgbColor): Promise<KeyboardCommandAcceptance> {
+    const signal = AbortSignal.timeout(10_000);
+    try {
+      const acceptance = await this.jsonRequest<KeyboardCommandAcceptance>('/api/v1/commands', 'POST', {
+        target: { type: 'keyboard', keyboardId },
+        action: { type: 'color', color },
+      }, signal);
+      signal.throwIfAborted();
+      return acceptance;
+    } catch (error) {
+      if (signal.aborted) throw new ApiRequestError(0, 'request_timeout', 'The command request timed out. Check the latest result before trying again.');
+      throw error;
+    }
   }
 
   private async request<T>(path: string, init: RequestInit): Promise<T> {
@@ -175,11 +230,12 @@ export class LumabyteApi {
     return body as T;
   }
 
-  private async jsonRequest<T>(path: string, method: string, body: unknown): Promise<T> {
+  private async jsonRequest<T>(path: string, method: string, body: unknown, signal?: AbortSignal): Promise<T> {
     return this.request<T>(path, {
       method,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      ...(signal && { signal }),
     });
   }
 

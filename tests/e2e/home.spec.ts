@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { installSimulatedApi } from './simulated-api.js';
 
-test('renders the simulated local lighting workspace and selects targets without sending commands', async ({ page }) => {
+test('renders the simulated local lighting workspace and selects targets without sending commands', async ({ page }, testInfo) => {
   const simulated = await installSimulatedApi(page);
   const externalRequests: string[] = [];
   const fontResponses: string[] = [];
@@ -36,7 +36,7 @@ test('renders the simulated local lighting workspace and selects targets without
   await expect(page.locator('.ant-select-dropdown')).toBeHidden();
   expect(simulated.commands).toHaveLength(0);
 
-  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-desktop-1440x900.png', fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('simulated-desktop-1440x900.png'), fullPage: true });
   expect(externalRequests).toEqual([]);
 
   await page.getByRole('button', { name: 'Select lights' }).click();
@@ -149,16 +149,16 @@ test('shows partial outcomes when an offline simulated member shares a collectiv
   expect(simulated.commands).toEqual([{ type: 'group', groupId: 'simulated-group-reading' }]);
 });
 
-test('keeps narrow and zoomed simulated layouts free of horizontal overflow', async ({ page }) => {
+test('keeps narrow and zoomed simulated layouts free of horizontal overflow', async ({ page }, testInfo) => {
   const simulated = await installSimulatedApi(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto('/');
   await expect(page.getByRole('article', { name: 'Studio lamp' })).toBeVisible();
-  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-tablet-1024x768.png', fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('simulated-tablet-1024x768.png'), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.screenshot({ path: 'docs/screenshots/phase-7/simulated-mobile-390x844.png', fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath('simulated-mobile-390x844.png'), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.setViewportSize({ width: 512, height: 384 });

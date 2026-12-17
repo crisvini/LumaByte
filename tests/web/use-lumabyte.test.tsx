@@ -13,6 +13,7 @@ function state(bootId: string, revision: number): StateResponse {
     favorites: [],
     preferences: { favoriteDeviceIds: [] },
     commands: [],
+    peripherals: [], peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
   };
 }
 
