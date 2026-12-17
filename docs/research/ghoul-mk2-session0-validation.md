@@ -1,0 +1,45 @@
+# Ghoul MK2 Session 0 read-only validation
+
+## Status
+
+Prepared for a separately authorized physical validation. It has not been run. The Stage 1 production Session 0 acceptance gate remains pending.
+
+This procedure opens and closes the verified vendor HID collection. The helper sends no HID reports and reads no HID reports. It does not change keyboard lighting or touch the existing production task, service, application data, or device configuration.
+
+The manager and transport are implemented as an isolated backend subsystem. They are not started by normal service startup while the required Session 0 physical gate is pending. The one-shot validation entry point below is the only executable path in this stage that opens the collection.
+
+## Build the production-compatible artifacts
+
+Use the portable Node.js 24 and npm installation described in the README. Keep PATH changes process-local.
+
+```powershell
+$nodeDirectory = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
+$env:PATH = "$nodeDirectory;$env:PATH"
+& (Join-Path $nodeDirectory 'npm.cmd') run build
+```
+
+Open an x64 Native Tools for Visual Studio PowerShell with the Windows SDK, then run:
+
+```powershell
+$nodeDirectory = Join-Path $env:LOCALAPPDATA 'LumaByte\tools\node-v24.24.0-win-x64'
+$env:PATH = "$nodeDirectory;$env:PATH"
+& (Join-Path $nodeDirectory 'npm.cmd') run build:native:ghoul
+```
+
+The helper is packaged at `dist/native/ghoul-hid/ghoul-hid.exe`, outside the static web root. The build script requires the x64 MSVC environment, uses the inbox SetupAPI/HID/CfgMgr32 APIs, statically links the MSVC runtime, checks that report I/O APIs are absent, and verifies the PE machine type. No Node native add-on or global installation is required.
+
+## Run only in a separately approved validation environment
+
+1. Leave the installed production Password/AtLogon task and its checkout untouched. Do not stop, restart, reconfigure, or migrate the production service. Keep the production `127.0.0.1:4780` listener running.
+2. Close GHOUL, OpenRGB, and other software that could own the keyboard. Do not unplug, reset, or reconfigure the keyboard as part of this procedure.
+3. Create a separate, temporary Task Scheduler task for the validation executable. Configure it for the same Windows account/profile as the production task, select **Run whether user is logged on or not**, and use **Password** logon. Do not select the option that avoids storing the password, and do not use S4U or InteractiveToken. Enter the password only in Task Scheduler's local secure prompt.
+4. Set the action to the portable `node.exe` with the single argument `dist/src/server/peripherals/session0-validation.js`; set **Start in** to the repository root. No password, Local Key, physical HID path, or device identifier belongs in the action arguments.
+5. Run the temporary task once. The process validates x64 Node/helper architecture and requires helper Session ID 0, enumerates the exact revision and vendor collection, opens the handle, closes it, and exits. Its only success output is a sanitized pass line. A nonzero exit reports a normalized failure code.
+6. Confirm the temporary task completed and the helper process exited. Before and after the run, type normally in an ordinary application and visually confirm the existing GHOUL lighting remains unchanged. These are owner observations; automated fixture tests cannot establish them.
+7. Remove only the temporary validation task after recording sanitized results. Do not change the production task or service.
+
+Record only whether the context was Session 0, whether the helper opened and closed successfully, whether normal typing remained functional, and whether the owner observed unchanged lighting. Do not record account names, SIDs, USB paths, serials, descriptors, machine-specific identifiers, or driver details.
+
+If the context is not Session 0, or discovery/open fails, preserve the failure code and stop. Do not broaden permissions, change drivers, or switch task logon type to make the test pass. Keep keyboard integration disabled until the owner reviews the result.
+
+PnP removal tracking uses `CM_Register_Notification` for the selected device instance, with a bounded periodic enumeration check as a fallback. The callback only marks the connection for cleanup; it performs no blocking HID operation. [Microsoft CM_Register_Notification](https://learn.microsoft.com/en-us/windows/desktop/api/cfgmgr32/nf-cfgmgr32-cm_register_notification), [Microsoft CM_NOTIFY_ACTION](https://learn.microsoft.com/en-us/windows/win32/api/cfgmgr32/ne-cfgmgr32-cm_notify_action).

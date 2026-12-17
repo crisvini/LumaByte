@@ -15,6 +15,7 @@
     "build": "npm run typecheck && npm run build:web && npm run build:server",
     "build:web": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
+    "build:native:ghoul": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-ghoul-hid.ps1",
     "start": "node --env-file-if-exists=.env.production scripts/run-server.ts production",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "lint": "eslint . --ext .js,.mjs,.ts,.tsx",
