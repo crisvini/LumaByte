@@ -2,11 +2,15 @@
 
 ## Status
 
-Prepared for a separately authorized physical validation. It has not been run. The Stage 1 production Session 0 acceptance gate remains pending.
+The owner reported successful completion of the authorized physical validation on December 17, 2026. The temporary Task Scheduler task returned `0x0` and was removed.
+
+The validation reported actual Session 0 execution, discovery of the supported Ghoul MK2 collection, and successful vendor handle open and close without sending HID reports. The validator checks the expected USB revision, interface, vendor usage, and parsed HID report capabilities, then rediscovers the supported collection after closing the handle. This is a capability check, not a byte-for-byte comparison of the raw report descriptor.
+
+The owner reported that the keyboard remained operational and its lighting remained unchanged. This read-only access result does not validate any lighting command, effect, persistence, or concurrent use with other RGB software.
 
 This procedure opens and closes the verified vendor HID collection. The helper sends no HID reports and reads no HID reports. It does not change keyboard lighting or touch the existing production task, service, application data, or device configuration.
 
-The manager and transport are implemented as an isolated backend subsystem. They are not started by normal service startup while the required Session 0 physical gate is pending. The one-shot validation entry point below is the only executable path in this stage that opens the collection.
+The manager and transport are implemented as an isolated backend subsystem and are not started by normal service startup. The one-shot validation entry point below is the only executable path in this stage that opens the collection.
 
 ## Build the production-compatible artifacts
 
@@ -34,7 +38,7 @@ The helper is packaged at `dist/native/ghoul-hid/ghoul-hid.exe`, outside the sta
 2. Close GHOUL, OpenRGB, and other software that could own the keyboard. Do not unplug, reset, or reconfigure the keyboard as part of this procedure.
 3. Create a separate, temporary Task Scheduler task for the validation executable. Configure it for the same Windows account/profile as the production task, select **Run whether user is logged on or not**, and use **Password** logon. Do not select the option that avoids storing the password, and do not use S4U or InteractiveToken. Enter the password only in Task Scheduler's local secure prompt.
 4. Set the action to the portable `node.exe` with the single argument `dist/src/server/peripherals/session0-validation.js`; set **Start in** to the repository root. No password, Local Key, physical HID path, or device identifier belongs in the action arguments.
-5. Run the temporary task once. The process validates x64 Node/helper architecture and requires helper Session ID 0, enumerates the exact revision and vendor collection, opens the handle, closes it, and exits. Its only success output is a sanitized pass line. A nonzero exit reports a normalized failure code.
+5. Run the temporary task once. The process validates x64 Node/helper architecture and requires helper Session ID 0, enumerates the exact revision and vendor collection, checks the parsed HID descriptor capabilities, opens the handle, checks that Windows closed it successfully, and rediscovers the supported collection before exiting. Its only success output is a sanitized pass line. A nonzero exit reports a normalized failure code.
 6. Confirm the temporary task completed and the helper process exited. Before and after the run, type normally in an ordinary application and visually confirm the existing GHOUL lighting remains unchanged. These are owner observations; automated fixture tests cannot establish them.
 7. Remove only the temporary validation task after recording sanitized results. Do not change the production task or service.
 

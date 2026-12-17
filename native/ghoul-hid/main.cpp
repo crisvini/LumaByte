@@ -420,13 +420,13 @@ class Helper final {
     return true;
   }
 
-  void closeOwned() {
+  bool closeOwned() {
     if (notification_ != nullptr) {
       CM_Unregister_Notification(notification_);
       notification_ = nullptr;
     }
     if (handle_ != INVALID_HANDLE_VALUE) {
-      CloseHandle(handle_);
+      if (!CloseHandle(handle_)) return false;
       handle_ = INVALID_HANDLE_VALUE;
     }
     openPath_.clear();
@@ -434,6 +434,7 @@ class Helper final {
     lastCandidate_.reset();
     removalObserved_.store(false);
     releaseOwnerMutex();
+    return true;
   }
 
  private:
@@ -594,8 +595,7 @@ int wmain() {
     } else if (command == "POLL") {
       result = helper.pollConnected() ? "CONNECTED" : "DISCONNECTED";
     } else if (command == "CLOSE") {
-      helper.closeOwned();
-      result = "CLOSED";
+      result = helper.closeOwned() ? "CLOSED" : "IO_ERROR";
     } else if (command == "QUIT") {
       helper.closeOwned();
       std::cout << "GHID/1 " << requestId << " BYE\n" << std::flush;

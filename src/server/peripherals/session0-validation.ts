@@ -18,6 +18,10 @@ try {
   opened = true;
   await transport.close();
   opened = false;
+  const afterClose = await transport.discover();
+  if (afterClose.kind !== 'supported') {
+    throw new Error('device-unavailable');
+  }
   process.stdout.write('Session 0 Ghoul MK2 read-only open and close passed; no HID reports were sent.\n');
 } catch (error) {
   const code = error && typeof error === 'object' && 'code' in error

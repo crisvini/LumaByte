@@ -99,6 +99,16 @@ describe('WindowsHidTransport', () => {
     await transport.dispose();
   });
 
+  it('reports a failed native close and terminates the helper', async () => {
+    const channel = new FakeChannel();
+    const transport = createTransport(channel);
+    await transport.open();
+    channel.responses.set('CLOSE', 'IO_ERROR');
+    await expect(transport.close()).rejects.toMatchObject({ code: 'io-error' });
+    expect(channel.terminated).toBe(1);
+    await transport.dispose();
+  });
+
   it('terminates a helper that exceeds the watchdog without returning driver details', async () => {
     const channel = new FakeChannel();
     channel.responses.set('POLL', 'CONNECTED');
