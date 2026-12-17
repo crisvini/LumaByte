@@ -3,7 +3,7 @@
 *Your lights. Your rules.*
 
 **Reviewed:** December 16, 2026
-**Target:** Personal lighting control in a browser on the owner's Windows 11 PC.
+**Target:** Personal control of Tuya lighting and supported RGB peripherals in a browser on the owner's Windows 11 PC.
 
 ## 1. Product and architecture
 
@@ -11,8 +11,10 @@ LumaByte is a local application. In production, one Node.js process serves the R
 
 The MVP includes device discovery and manual registration, stable application IDs, names, state and availability, reconnect handling, power, RGB, brightness, native white, relative color temperature, groups, favorites, and presets.
 
+The owner has approved the Mancer Ghoul MK2 as a product expansion under the eight-stage roadmap in section 10. The planned USB HID subsystem adds individual keyboard and mixed-group control while preserving the delivered lamp MVP.
+
 - **Personal use:** HTTP is bound to loopback. Phone access, LAN exposure, external hosting, accounts, sessions, pairing, HTTPS, and certificates are out of scope.
-- **Interface:** Light Mode Liquid Glass, Ant Design, and lighting visuals derived from confirmed device state. Desktop is primary; narrow windows and zoom remain usable.
+- **Interface.** Dark Mode is the exclusive requirement for the expansion. The existing LumaByte identity, Ant Design components, and confirmed-state lighting visuals carry across the workspace. Desktop is primary, with support for narrow windows and zoom.
 - **Command safety:** Startup and reconnect read state; they never replay earlier commands. Timed-out writes are reconciled by reading before any retry.
 - **Networking:** The application uses local LAN communication for device discovery and control. Internet disconnection is not a validation condition.
 
@@ -95,12 +97,12 @@ The API includes health and state, discovery and metadata operations, preference
 
 The Phase 3 API, storage, security, and Windows lifecycle are documented in [phase-3-local-backend.md](phase-3-local-backend.md). Phase 4 individual behavior is documented in [phase-4-individual-control.md](phase-4-individual-control.md). Phase 5 collective behavior is documented in [phase-5-collective-control.md](phase-5-collective-control.md). Evidence is separated in [testing.md](testing.md).
 
-## 6. Phases 4–7 and product closure
+## 6. Phases 4–7 and MVP completion
 
-Phase 4 individual control, Phase 5 collective control, Phase 6, and Phase 7 stabilization are integrated into `main` at `4c14c8d`. The interface reuses the Phase 3 backend, profiles, CLI, credential store, Phase 5 contracts, and existing DeviceRuntime connections. Phase 7's AtLogon sign-out/sign-in evidence and task-history limitation are recorded in [Phase 7 stabilization](phase-7-stabilization.md). MVP development is complete; no later phase or functionality is authorized.
+Phase 4 individual control, Phase 5 collective control, Phase 6, and Phase 7 stabilization are integrated into `main` at `4c14c8d`. The interface reuses the Phase 3 backend, profiles, CLI, credential store, Phase 5 contracts, and existing DeviceRuntime connections. Phase 7's AtLogon sign-out/sign-in evidence and task-history limitation are recorded in [Phase 7 stabilization](phase-7-stabilization.md). The MVP is complete. New development is limited to the approved Ghoul MK2 roadmap.
 
 - **Phase 5 — Collective lighting control:** Reviewed, approved, and integrated into `main`. Supports individual devices, permanent groups, temporary selections, all registered devices, mixed-state aggregation, per-member results, and explicit preset/favorite application. Groups remain metadata until a command is explicitly requested.
-- **Phase 6 — Light Liquid Glass interface:** Integrated into `main`. Includes responsive device/group browsing, the SVG bulb visual, individual and collective controls, temporary selections, metadata management, and revision-aware polling. See [Phase 6 interface validation](phase-6-interface.md) and [Design System](design-system.md).
+- **Phase 6 — Liquid Glass interface:** Integrated into `main`. Includes responsive device/group browsing, the SVG bulb visual, individual and collective controls, temporary selections, metadata management, and revision-aware polling. See [Phase 6 interface validation](phase-6-interface.md) for the delivered interface.
 - **Phase 7 — Stabilization:** The existing Windows task's current lifecycle and ownership, real AtLogon sign-out/sign-in result, WCAG 2.2 AA audit, responsive visual review, read-only discovery investigation, performance work, and final automated regression are documented in [Phase 7 stabilization](phase-7-stabilization.md). Task Scheduler Operational history is disabled, so the exact event behind the latest `0x800710E0`, the two historical task terminations, and the earlier one-candidate discovery incident cannot be confirmed. Software stabilization is complete; no Phase 8 is planned.
 
 ### Phase 4 individual command invariants
@@ -135,15 +137,15 @@ Phase 4 individual control, Phase 5 collective control, Phase 6, and Phase 7 sta
 - The task directly runs the portable Node process with the TypeScript production launcher, which imports the compiled backend. Task Scheduler's running-instance EnginePID must match the only listener on port 4780. The task is idempotent, verifies ownership before removal and reconfiguration, preserves application data, waits for health on start, and waits for task and port release on stop. Background Stop/Restart use a local process-management named pipe so Fastify and device clients close cleanly; the legacy Interactive task uses Task Scheduler's stop operation during migration. Status reports trigger, logon type, background configuration, process ownership/session, port, health, read-only device counts, and log directory.
 - Reconfiguration checks current health and device state through read-only GET requests, keeps the owned legacy task XML in memory, disables and stops it, registers the Password/AtLogon definition, starts it, and verifies task ownership, listener ownership, health, and both registered devices' known online states. If registration or verification fails, it restores the prior task definition and running state when possible. It does not change production data or DPAPI credentials. The password is requested through hidden local console input and is never saved in repository files or external process arguments. Phase 7 evidence and owner-run sign-in validation are documented separately.
 
-## 7. Light Liquid Glass identity
+## 7. Dark Mode and visual identity
 
-Use the approved pearl-blue Light Mode with translucent Liquid Glass surfaces, crystal reflections, subtle ambient lighting, and restrained Frutiger Aero influences. Preserve the custom logo, favicon, title, discovery panel, scrollbars, and editable HEX/RGB controls. The authoritative palette and glass tokens are in [Design System](design-system.md).
+Dark Mode is mandatory and exclusive across lamps, peripherals, and mixed groups. Preserve LumaByte's existing dark palette and the current application’s typography, spacing, borders, glass treatments, component styling, custom logo, favicon, title, discovery panel, scrollbars, and editable HEX/RGB controls. Use the established visual patterns to extend the workspace for keyboard control. The existing dark token reference and preservation requirements are documented in the [design system](design-system.md).
 
-Use Ant Design ConfigProvider with the light default algorithm, local Geist fonts, public component APIs, CSS, and reusable SVG. Respect reduced-motion preferences. Do not add continuous rendering, WebGL, Three.js, or particle libraries.
+Use Ant Design `ConfigProvider` with `theme.darkAlgorithm`, centralized tokens, public component APIs, Ant Design Icons, local Geist fonts, CSS, and reusable SVG. Respect reduced-motion preferences. Do not add continuous rendering, WebGL, Three.js, or particle libraries.
 
 The delivered interface is responsive: three-column desktop at 1200 px and above, compact navigation and a drawer from 768–1199 px, and a single-column layout below 768 px. Preserve keyboard use, visible focus, screen-reader feedback, focus return, 44 px narrow-window action targets, zoom, and WCAG 2.2 AA contrast. Common text must reach 4.5:1 and applicable functional indicators 3:1 against the composed background; decorative borders are not functional indicators.
 
-The delivered application centralizes the named palette and Ant Design design/component tokens in `src/web/theme.ts`; local Geist and Geist Mono provide typography. It uses device, group, favorite, and discovery views; a contextual control column on desktop and a drawer on narrower windows; and a single-column mobile layout. Light Mode is the only appearance. See [Design System](design-system.md) for implemented materials, token mapping, component use, and responsive behavior.
+Retain the existing device, group, favorite, and discovery workflows, including their contextual control column and responsive drawer. Stage 4 applies the shared dark-only configuration and extends these patterns for peripherals. Stage 5 uses the same presentation for mixed groups.
 
 ## 8. Test matrix and acceptance criteria
 
@@ -174,6 +176,49 @@ Phase 7 stabilization evidence is documented in [phase-7-stabilization.md](phase
 - Keep the LAN discovery and device adapter bound to the authorized local network. Bind HTTP only to 127.0.0.1; do not disable Windows Firewall or open an inbound rule.
 - Preserve Smart Life bindings. Do not reset or unlink lamps without separate authorization.
 - Report physical evidence separately from simulated tests. Unknown firmware and differences between cloud product IDs and LAN product keys do not by themselves block already corroborated capabilities.
+
+## 10. Approved Mancer Ghoul MK2 expansion
+
+### Architecture and preserved behavior
+
+Keep the Tuya protocol, LAN discovery, registrations, credentials, and `DeviceRuntime` command behavior intact. Lamp-only commands retain their existing API shapes, per-lamp clients and ordered queues, rate limits, coalescing, read-before-retry reconciliation, independent outcomes, and bounded history. The only approved runtime boundary change is an optional, read-only result notification for the mixed-operation coordinator.
+
+A dedicated USB HID subsystem owns keyboard discovery, transport, queues, and results. The API coordinator routes mixed requests to each subsystem and collects member outcomes under one public operation ID. Keyboard or helper failure stays isolated from the lamp service. Startup and reconnect perform reads only, with zero lighting writes or replay. Production HTTP keeps its loopback binding on `127.0.0.1:4780` and its local request guard. Tuya traffic stays on the authorized Ethernet interface. Public contracts use normalized IDs and keep private identities, HID paths and reports, credentials, and driver errors out of responses and logs.
+
+Keep lamp registrations, Local Keys, DPAPI CurrentUser credentials, existing task configuration, and separate development and production Local AppData. The approved v2 storage plan preserves existing lamp data and enables feature rollback by disabling HID in a v2-capable build.
+
+### Individual keyboard control
+
+The Peripherals view adds explicit registration and renaming, connection and capability information, and the last command result. Use a synchronized color picker, editable HEX/RGB, favorite colors, and RGB presets. Edits update the preview and an explicit Apply submits the qualified color action. The temporary RGB action is labeled accordingly. Show requested color, acknowledgement, and observed color separately. Effect options are capability-gated and each qualified effect command targets one keyboard.
+
+### Mixed groups
+
+**Shared color. Independent effects.** A saved mixed group may contain Tuya lamps and RGB keyboards. An explicit RGB action sends the same requested color to every compatible member through its own runtime. Members execute independently and report separate results, so an unavailable, unsupported, or failed member cannot block the others. Group RGB commands and RGB-only presets never broadcast effect-selection commands. Each keyboard retains its independently configured effect. Lamp-only groups, All Lights, temporary lamp selections, full-state presets, favorites, bookmarks, White Mode, and relative CCT keep their existing behavior.
+
+### Hardware evidence and release gates
+
+| Evidence status | Scope |
+| --- | --- |
+| Physically validated | One temporary whole-board `#FE0000` frame on the tested revision in an interactive Windows session. Seven matching vendor replies establish protocol acknowledgement. The owner separately observed red output and automatic return of the prior effect. |
+| Unverified lighting behavior | Continuous RGB, measured display duration, the full RGB range and readback, persistent settings, effects, brightness, speed, direction, lighting off, and per-key RGB. |
+| Mandatory production gate | Verify vendor HID open and close without sending reports in the Password/AtLogon Session 0 context. Stage 1 qualifies access in a separately authorized environment and Stage 7 verifies the production context. Keep production HID disabled until the required access evidence is available. |
+
+Ongoing RGB release and Stage 5 shared-color completion require physical evidence of sustained visible color for an owner-approved duration, cancellation, and safe restoration, as specified by Stage 2. The Stage 7 release repeats those checks in production. Until qualified, available keyboard RGB actions remain explicitly temporary. Advanced controls require individual qualification and hardware tests require separate owner authorization. See the [feasibility report](research/mancer-ghoul-mk2-feasibility.md) and the [implementation plan](research/mancer-ghoul-mk2-implementation-plan.md).
+
+### Eight-stage roadmap
+
+| Stage | Scope |
+| --- | --- |
+| 0 | Scope and architecture approval |
+| 1 | USB integration foundation |
+| 2 | Keyboard RGB engine |
+| 3 | Backend API and shared contracts |
+| 4 | Individual keyboard interface |
+| 5 | Mixed group control |
+| 6 | Advanced keyboard controls |
+| 7 | Stabilization and release |
+
+Stage 0 authorizes the architecture and completes the governance updates. Implementation starts only after owner review and authorization for Stage 1. Additional peripheral models, per-key patterns, media synchronization, scenes, automation, and unrelated features remain out of scope. The [implementation plan](research/mancer-ghoul-mk2-implementation-plan.md#15-eight-stage-implementation-roadmap) defines each stage's deliverables, checks, and acceptance gates.
 
 ## References
 

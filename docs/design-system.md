@@ -1,79 +1,53 @@
 # LumaByte Liquid Glass Design System
 
-LumaByte uses a light, minimalist Liquid Glass appearance: a pearl canvas, translucent blue-tinted surfaces, graphite text, and visible blue, lavender, and warm ambient reflections beneath the glass. Light mode is the only theme in this iteration.
+Dark Mode is the only approved appearance for LumaByte. Lamps, peripherals, and mixed groups share the existing LumaByte identity, including its colors, Geist typography, glass surfaces, borders, spacing, and component styling. The application has one appearance across all views and system preferences.
 
 ## Centralized tokens
 
-`src/web/theme.ts` is the source for palette and Ant Design theme tokens. Use these values through `aeroTokens` instead of introducing local color variants.
+Keep the shared palette and Ant Design tokens in `src/web/theme.ts`, with material, spacing, scrollbar, and responsive rules in `src/web/styles/global.css`. Use `aeroTokens`, Ant Design design and component tokens, and the existing CSS variables for all views.
 
-| Token | Value | Use |
-| --- | --- | --- |
-| Canvas | `#EAF2FA` | Pearl-blue application canvas |
-| Carbon | `#DFEAF5` | Soft backing surfaces and skeletons |
-| Smoked Glass | `#F5F9FF` | Muted surface fallback |
-| Elevated Surface | `#FFFFFF` | Raised controls and cards |
-| Graphite | `#C5D5E7` | Cool-gray borders |
-| Crystal | `#70B9F0` | Primary blue accent |
-| Primary Text | `#182536` | High-emphasis text |
-| Secondary Text | `#34465C` | Supporting text and labels |
-| Success | `#19734A` | Confirmed healthy/online state, with text/icon |
-| Warning | `#805A10` | Mixed or partial state, with text/icon |
-| Error | `#B42318` | Failure/offline state, with text/icon |
-| Information | `#286A8A` | Informational feedback |
-| Primary Glass | `rgba(255, 255, 255, 0.42)` | Sidebar, control column, overview panel |
-| Elevated Glass | `rgba(255, 255, 255, 0.58)` | Device cards, controls, drawers, dialogs, popovers |
-| Interactive Glass | `rgba(235, 245, 255, 0.38)` | Buttons, inputs, selectors, toggles |
-| Glass Border | `rgba(112, 153, 196, 0.22)` | Shared cool translucent edge |
-| Glass Highlight | `rgba(255, 255, 255, 0.86)` | Interaction and selected-state highlight |
-| Glass Reflection | `rgba(255, 255, 255, 0.48)` | Soft inset edge and control reflection |
-| Glass Refraction | `rgba(112, 185, 240, 0.10)` | Blue light passing through raised surfaces |
-| Lavender Reflection | `rgba(169, 160, 255, 0.06)` | Restrained cool-spectrum surface reflection |
-| Glass Blur | `24px` | Primary and elevated backdrop treatment |
-| Glass Saturation | `145%` | Raises color detail behind translucent panels |
-| Ambient Cyan / Violet / Warm | `0.12 / 0.08 / 0.07` alpha | Diffuse background light; kept below foreground contrast |
+The Stage 0 checkout still renders the Phase 6 appearance. Use `src/web/theme.ts` and `src/web/styles/global.css` at `ac2aead` as the existing dark color and surface reference. Preserve the current components, layout, spacing, border geometry, and interaction patterns when applying those shared dark tokens. Keep one palette and the existing material treatments. Stage 4 applies the dark-only setup and Stage 5 carries the same styling into mixed groups. [Eight-stage roadmap](research/mancer-ghoul-mk2-implementation-plan.md#15-eight-stage-implementation-roadmap)
 
-CSS also centralizes saturation, ambient colors, surface shadows, and inset-edge lighting in `:root` in `src/web/styles/global.css`. Component rules consume these values instead of defining another material palette. Ambient layers use the same CSS variables as the panels, so reducing background color does not change the translucency or contrast of the glass.
+| Token roles | Use |
+| --- | --- |
+| Obsidian, Carbon, Smoked Glass, Elevated Surface | Application canvas and backing, card, and overlay surfaces |
+| Graphite, Crystal | Borders and primary accent |
+| Primary Text, Secondary Text, Focus | Readable text, labels, and visible keyboard focus |
+| Success, Warning, Error, Information | Semantic feedback paired with a text label or icon |
 
 ## Ant Design integration
 
-The application wraps its UI in Ant Design `ConfigProvider` with `theme.defaultAlgorithm` and the `App` context. Shared tokens set the pearl canvas, translucent container and elevated surfaces, graphite text, cool borders, semantic colors, Geist font families, 44 px controls, and 14 px control radii. Button, Card, Input, and Select component tokens align their height, surface, and corner treatments. Component APIs remain Ant Design 6.7.4 public APIs.
+Use the application-wide Ant Design `ConfigProvider` with `theme.darkAlgorithm` and the existing `App` context. Keep Ant Design 6.7.4 public APIs, Geist font families, existing control heights and corner treatments, and the shared component tokens for `Button`, `Card`, `Input`, and `Select`. Reuse outlined icons from `@ant-design/icons` for actions and status cues. Use `UsbOutlined` where a peripheral needs a device-type icon. Decorative icons are hidden from assistive technology, and icon-only actions have accessible names.
 
-Color selection uses `ColorPicker` with `disabledAlpha`, a HEX `Input`, and three RGB `InputNumber` fields. The preview synchronizes across those views, while the displayed confirmed color remains sourced from the device snapshot. `Slider` handles brightness and relative temperature; matching numeric inputs provide a keyboard-accessible alternative. Relative temperature is 0–1000 and is never labeled in Kelvin.
+Preserve the lamp controls, including editable HEX/RGB and confirmed-state display. `Slider` and numeric fields remain available for lamp brightness and relative temperature. Relative temperature stays on the 0–1000 scale, with no Kelvin label.
 
 ## Typography and materials
 
-Geist Variable and Geist Mono Variable load from local WOFF2 package assets. Geist is used for interface text; Geist Mono is used for RGB, HEX, and technical values. Primary surfaces use translucent frosted glass with selective backdrop blur, cool ambient gradients, fine inner edges, and soft blue-gray shadows. Elevated surfaces add upper reflections and separate edge light. Interactive surfaces use lower opacity and tactile pressed, hover, focus, and disabled states. Legible light fallback layers precede the `backdrop-filter` feature rules. The supplied logo keeps its original transparent boundary and built-in glass mark on the sidebar. There is no continuous rendering, remote imagery, WebGL, or 3D library.
+Keep local Geist Variable WOFF2 for interface text and local Geist Mono Variable WOFF2 for HEX, RGB, and technical values. Reuse the existing surface hierarchy, frosted glass, fallback surfaces, shadows, edge treatments, and interaction states. Preserve the logo, favicon, browser title, and discovery panel. Keep the sidebar scrollbar gutter and the inset scrollbars in the outer controls frames, with the existing rounded thumbs and hidden arrow buttons. Keep the interface CSS-driven and its assets local.
 
-The SVG `BulbVisual` is reusable and CSS-driven. It includes a glass envelope, internal illumination, metallic base, and specular highlight. Its light color and intensity derive from confirmed RGB/brightness state; it is neutral when off, offline, or unknown. Preview and pending use separate outlines/badges and do not replace confirmed state. Text labels, numeric values, and semantic tags provide meaning independently of color. The sidebar reserves an inset thin scrollbar gutter. The desktop control column and responsive Controls Drawer place their scrollbars in the outer frame beside the control card, with room at both ends. Chromium uses the rounded glass thumb without arrow buttons.
+Preserve the CSS-driven SVG `BulbVisual`, including its glass envelope, internal illumination, metallic base, and specular highlight. Confirmed RGB and brightness drive the bulb's color and intensity. Off, offline, and unknown lamps stay neutral. Preview and pending states have separate indicators. New peripheral surfaces use the same material and interaction tokens as lamp and group surfaces.
+
+## Peripheral and mixed-group interface
+
+- Add Peripherals within the existing navigation. Reuse the device and group card layout with `Card`, `Button`, and `Tag` or `Badge` for the keyboard alias, model, connection, capabilities, and last result. Use the existing `Drawer`, `Form`, and `Input` patterns for registration and renaming.
+- Use the existing contextual controls column and Controls Drawer. Use `ColorPicker` with `disabledAlpha`, a HEX `Input`, and three RGB `InputNumber` fields for keyboard color. Keep the editable preview, favorite colors, RGB presets, and the explicit **Apply temporary color** action within the same control styling.
+- Extend the group editor and group cards with typed lamp and keyboard members. Show shared RGB and each member's outcome in the existing card and status styles. Link to a keyboard's individual effect settings from its row when those controls are qualified. Group color actions leave effect selection to each keyboard's individual controls.
 
 ## Layout and interaction
 
 | Viewport | Layout |
 | --- | --- |
-| 1200 px and wider | Navigation, device/group content, and a contextual control column |
-| 768–1199 px | Compact two-column workspace; controls open in a Drawer |
-| Below 768 px | Single-column cards, compact two-row navigation, and control Drawer |
+| 1200 px and wider | Navigation, device/group/peripheral content, and a contextual control column |
+| 768–1199 px | Compact two-column workspace with controls in a Drawer |
+| Below 768 px | Single-column cards, compact two-row navigation, and a Controls Drawer |
 
-The UI uses an 8 px spacing rhythm, restrained 1 px borders, layered 12–24 px card radii, and short state transitions. `prefers-reduced-motion` disables nonessential transitions and smooth scrolling. Narrow-window actions have touch-sized targets; inputs and sliders also expose labels and keyboard alternatives. Focus is visible, command results use live feedback, and offline/unknown/mixed/partial states have text labels and semantic Ant Design statuses. Horizontal overflow is checked in Playwright, including a 512×384 CSS viewport representing 200% zoom on a 1024×768 display.
+Preserve the 8 px spacing rhythm, restrained 1 px borders, 12–24 px card radii, visual hierarchy, and short state transitions. Keep 44 px touch targets on narrow windows, visible focus, labeled inputs and keyboard alternatives, drawer and dialog focus return, and live command feedback. Honor `prefers-reduced-motion` and support 200% zoom, including the existing 512×384 CSS viewport check for horizontal overflow.
 
 ## Accessibility and state truth
 
-The application uses semantic buttons, labels, native keyboard support, and Ant Design accessibility behavior. Color is never the only indication of device availability or command outcome. The state shown on device cards and confirmed-value labels comes from the latest accepted `(bootId, revision)` snapshot. Local edits are marked Preview; command acceptance is Requested; pending device results remain Pending. Only a matching normalized state or device event changes the visual confirmed value.
+Use semantic controls and text labels for status and outcomes. State comes from the latest accepted `(bootId, revision)` snapshot. Local edits are Preview, accepted commands are Requested, and work in progress is Pending. A lamp is confirmed by a matching state read or device event. Keyboard acknowledgement means the required replies arrived and were validated. Show the keyboard's observed color separately and leave it unknown when there is no observation. Mixed groups show independent member results and partial failures.
 
-The design keeps contrast-bearing text dark on pearl and frosted surfaces. Decorative glass edges are not relied on as status indicators. The semantic palette and focus outline are centralized alongside component tokens, so accessibility adjustments do not fork individual component colors.
-
-These light-theme token pairs were checked with the WCAG relative-luminance contrast formula; decorative glass edges and highlights are not used as status indicators:
-
-| Foreground | Background | Ratio | Minimum |
-| --- | --- | ---: | ---: |
-| Primary text `#182536` | Canvas `#EAF2FA` | 13.69:1 | 4.5:1 |
-| Secondary text `#34465C` | Canvas `#EAF2FA` | 8.54:1 | 4.5:1 |
-| Focus outline `#426A92` | Canvas `#EAF2FA` | 5.01:1 | 3:1 |
-| Success `#19734A` | Frosted surface `#F5F9FF` | 5.53:1 | 4.5:1 |
-| Warning `#805A10` | Frosted surface `#F5F9FF` | 5.87:1 | 4.5:1 |
-| Error `#B42318` | Frosted surface `#F5F9FF` | 6.22:1 | 4.5:1 |
-| Information `#286A8A` | Frosted surface `#F5F9FF` | 5.65:1 | 4.5:1 |
-| White button text `#FFFFFF` | Primary blue `#476A96` | 5.57:1 | 4.5:1 |
+Verify WCAG 2.2 AA on the composed dark surfaces, including glass and fallback variants. Common text needs at least 4.5:1 contrast and functional indicators at least 3:1. Preserve the centralized focus and semantic tokens, and verify desktop, mobile, keyboard, and reduced-motion behavior with the existing accessibility checks.
 
 ## Official references
 

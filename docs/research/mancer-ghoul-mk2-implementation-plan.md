@@ -116,9 +116,9 @@ Classify each primary and backup as missing, corrupt, supported, or unsupported 
 
 ## 14. Frontend UX
 
-Use Dark Mode exclusively through the application’s Ant Design `ConfigProvider`, `theme.darkAlgorithm`, and centralized tokens. Stage 0 must approve the successor theme because `AGENTS.md`, the consolidated plan, and the design system specify Light Mode. Preserve the logo, favicon, browser title, Geist fonts, discovery panel, scrollbar layout, responsive behavior, and unrelated lamp workflows. Historical Phase 6 records still describe the delivered light interface. [Ant Design theme customization](https://ant.design/docs/react/customize-theme/)
+Use Dark Mode exclusively through the application’s Ant Design `ConfigProvider`, `theme.darkAlgorithm`, and centralized tokens. Reuse LumaByte’s existing dark color and surface reference at `ac2aead` and preserve the current component styling, typography, borders, spacing, logo, favicon, browser title, discovery panel, scrollbar layout, responsive behavior, and lamp workflows. Stage 4 applies this configuration. Stage 0 records the requirement while the checkout still runs the Phase 6 appearance. [LumaByte design system](../design-system.md) · [Ant Design theme customization](https://ant.design/docs/react/customize-theme/)
 
-Place the new peripheral and mixed-group workflows within the existing navigation and control-drawer patterns. Show connection status, temporary color activity, command results, and partial failure with text labels. Provide direct access to per-keyboard effects from group member rows. Verify keyboard operation, focus restoration, reduced motion, accessible announcements, contrast, mobile layouts, and 200% zoom.
+Place the new peripheral and mixed-group workflows within the existing navigation, card, control column, and drawer patterns. Reuse Ant Design components, design tokens, and Ant Design Icons. Show connection status, temporary color activity, command results, and partial failure with text labels. Provide direct access to verified per-keyboard effects from group member rows. Verify keyboard operation, focus restoration, reduced motion, accessible announcements, contrast, mobile layouts, and 200% zoom.
 
 ## 15. Eight-stage implementation roadmap
 
@@ -126,11 +126,11 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 0 — Scope and architecture approval
 
-- **Objective and deliverables.** After explicit owner approval, update `AGENTS.md`, `docs/lumabyte-plan.md`, and `docs/design-system.md` as mandatory Stage 0 deliverables. Formalize authorization for Ghoul MK2 integration and Dark Mode exclusively, superseding the current MVP closure and Light Mode requirements for this approved scope. Also approve the narrow runtime observation boundary, storage rollback policy, and physical gates. Include the three governance updates and this plan in the Stage 0 commit.
-- **Dependencies and risks.** The current governance closes the MVP and specifies Light Mode. Record the owner’s approval before updating future governance. Use the existing research branch and preserve worktree and task restrictions.
-- **Automated tests.** Run the automated baseline. No physical tests are needed.
-- **Acceptance criteria and Definition of Done.** Record written owner approval before editing the three governance documents. Review all three updates and this plan together, confirm they authorize the integration and Dark Mode exclusively, and include them in the Stage 0 commit. Also record approval of the verified-color release policy and Session 0 test conditions.
-- **Proposed commit.** `docs: approve Ghoul MK2 integration architecture`
+- **Owner approval.** The project owner approved the Mancer Ghoul MK2 expansion, the dedicated USB HID subsystem, mixed groups, shared RGB, independent keyboard effects, exclusive Dark Mode, and all eight stages. The approved plan retains the narrow runtime result notification, v2 HID-disable rollback, verified-color release policy, and mandatory Session 0 access gate. The owner also required exact preservation of the existing dark visual identity and reuse of current frontend patterns. Approval covers Stage 0 execution. Stage 1 and physical tests require separate authorization.
+- **Prior plan commits.** `7701344` introduced the plan. `7f78edb` recorded the RGB and release-gate refinements and was the clean baseline on `research/mancer-ghoul-mk2`.
+- **Automated baseline.** With portable Node.js 24.24.0 and npm 11.21.3, `npm run typecheck`, `npm run lint`, and `npm run build` passed. `npm test` passed 85 web tests, 73 backend and CLI tests, and both PowerShell suites. `npm run test:e2e` passed all 23 simulated Chromium scenarios.
+- **Status.** Complete with the updates to [repository instructions](../../AGENTS.md), the [consolidated plan](../lumabyte-plan.md), the [design system](../design-system.md), and this plan in the Stage 0 documentation commit. The documents align on the eight-stage roadmap, capability and release gates, and the Tuya/USB boundary. Stage 0 evidence consists of repository inspection, automated checks, and documentation review.
+- **Commit message.** `docs: approve Ghoul MK2 integration architecture`
 
 ### Stage 1 — USB integration foundation
 
@@ -195,7 +195,7 @@ All stages require the common commit gate in section 23. Each Definition of Done
 - **Proposed commit.** `test: stabilize Ghoul MK2 integration`
 ## 16. Stage dependencies
 
-Proceed in order from Stage 0 through Stage 7. Qualify vendor handle access before lighting writes. Qualify RGB range, continuous duration, cancellation, and safe restoration before marking ongoing color control complete. Stabilize individual controls before adding mixed-group UI. Stage 5 shared-color completion depends on the Stage 2 continuous-RGB gate. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
+Proceed in order from Stage 0 through Stage 7. Wait for owner review and authorization before starting the next stage. Qualify vendor handle access before lighting writes. Qualify RGB range, continuous duration, cancellation, and safe restoration before marking ongoing color control complete. Stabilize individual controls before adding mixed-group UI. Stage 5 shared-color completion depends on the Stage 2 continuous-RGB gate. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
 
 ## 17. Acceptance criteria
 
@@ -244,12 +244,12 @@ Keep the in-box HID driver and normal typing path. Leave firewall configuration,
 
 ## 21. Risks and unresolved decisions
 
-| Risk or decision | Resolution for approval |
+| Risk or decision | Resolution |
 |---|---|
-| Closed MVP scope and Light Mode governance | Stage 0 explicitly authorizes this integration and the dark-only successor before development. |
+| Approved expansion and visual identity | Stage 0 authorizes the Ghoul MK2 expansion and exclusive Dark Mode using LumaByte’s existing dark visual identity. |
 | Full RGB range unqualified | Require verified identity encoding for the advertised range. Obtain owner approval before shipping a restricted range. |
 | Repeated RGB unqualified | A qualified single-frame action may remain available only as explicitly temporary. It does not meet the supported continuous-RGB release gate or complete Stage 5 shared-color control. Keep repeated transmission disabled. |
-| Effects unqualified | Keep the selector unavailable. The proposed release default is verified RGB with independent settings preserved, subject to Stage 0 approval. |
+| Effects unqualified | Keep the selector unavailable. The approved release default is verified RGB with independent settings preserved, subject to the RGB and production release gates. |
 | Unknown production checkout or HID access | Resolve the documentation discrepancy with a read-only check during authorized release work. Keep production HID disabled until the Session 0 gate passes. |
 | Newer or unrecoverable storage | Preserve all snapshots and stop automatic writes. Use the current-format reader and HID disable switch for feature rollback. |
 
@@ -277,4 +277,4 @@ Review and approve each completed stage before proceeding. Keep changes within t
 
 ## 24. Final recommended implementation order
 
-Approve the scope and dark-only design. Prove vendor HID access in Session 0, then qualify a bounded single frame and its RGB range. Add the peripheral API and v2 migration with the existing lamp runtime preserved. Deliver individual controls, then shared color and independent results for mixed groups. Qualify effect controls per keyboard, then complete production, rollback, and regression checks before release.
+After Stage 0 and separate owner authorization, prove vendor HID access in Session 0, then qualify a bounded single frame and its RGB range. Add the peripheral API and v2 migration with the existing lamp runtime preserved. Deliver individual controls using the existing dark identity, then shared color and independent results for mixed groups. Qualify effect controls per keyboard, then complete production, rollback, and regression checks before release.
