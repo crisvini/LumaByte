@@ -2,6 +2,12 @@
 
 **Review status:** implemented, incomplete. Stage 5 shared-color completion remains pending the Stage 2 continuous-RGB physical evidence gate. The implementation commit for this review does not complete Stage 5; no Stage 5 completion commit is authorized while that gate remains open.
 
+## Combined Stage 4 and 5 validation attempt — 2026-12-17
+
+The owner authorized one temporary mixed-group `#FE0000` operation and one lamp-only CCT operation. Neither operation was sent. Read-only physical preflight connected the Ghoul MK2 through the real manager and transport with zero HID Output reports. A separate real Fastify and Chromium composition using isolated development data showed zero keyboard candidates because no concrete `PeripheralExecutionPort` connects `PeripheralManager` to the coordinator or supplies its required private keyed candidate identity. The normal server also constructs the coordinator without a keyboard port. A temporary group containing a registered physical keyboard could therefore not be created through the existing application path.
+
+The focused fixture checks passed: 107 Vitest tests across six files, 17 backend API tests, and seven Chromium browser tests; typecheck and lint passed. The browser tests used simulated API responses and do not establish lamp state, HID acknowledgements, or owner visual evidence. No physical lamp or keyboard lighting operation was sent in this validation attempt, so mixed RGB, lamp-only CCT, effect preservation, and their physical outcomes remain unverified. The Stage 5 temporary validation and ongoing RGB release gate both remain open. See the [Stage 4 record](stage-4-individual-keyboard-control.md) for the integration finding.
+
 ## Implemented scope
 
 - Groups keep their ordered `{ type: 'lamp' | 'keyboard', id }` membership. The editor adds, removes, and reorders either device type, shows type and connection status, and submits the full member list. Existing lamp-only groups remain readable. Name-only edits preserve the current members, and a legacy `deviceIds` update is rejected for a mixed group rather than silently dropping keyboards.
