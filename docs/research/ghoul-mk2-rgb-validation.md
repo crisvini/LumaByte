@@ -213,6 +213,90 @@ The atomic boundary orders software submission against the removal callback. It 
 
 The pre-fix deterministic regression failed as expected. After the correction, all seven portable native lifecycle cases passed. Focused PeripheralManager, Windows transport, and helper integration verification passed: 3 Vitest files and 84 tests. `npm run typecheck` and `npm run lint` passed. The full `npm test` passed: 29 Vitest files and 227 tests; 80 PoC/backend/CLI tests passed and one platform-inapplicable test was skipped; credential-store, management, and native lifecycle checks passed. The management checks made no change to the installed task. `npm run build` passed, including strict typecheck and production web/server builds; Vite emitted a bundle-size advisory. The separate native x64 helper build passed and validated the PE architecture. Neither the helper nor any HID report was run against the keyboard for this fix.
 
-Test D remains **FAILED** until the owner reviews this fix and authorizes a new physical disconnect test. Test E remains **PENDING** and was not run. Do not repeat Test D automatically or mark Stage 2 complete. The previous physical failure evidence above remains unchanged; physical revalidation must separately confirm lighting restoration and normal typing. Continuous RGB remains disabled, the qualified color remains `#FE0000`, and the Session 0 production access check remains a separate Stage 7 requirement.
+Test D remains **FAILED** after the owner-authorized post-fix attempts recorded below. Neither produced a disconnect result. Test E remains **PENDING** and was not run. Do not repeat Test D automatically or mark Stage 2 complete. The previous physical failure evidence above remains unchanged. The owner later confirmed Corrugated blue and normal typing after reconnecting. Continuous RGB remains disabled, the qualified color remains `#FE0000`, and the Session 0 production access check remains a separate Stage 7 requirement.
 
 ---
+
+## Owner-authorized post-fix physical disconnect attempt — 2026-12-17
+
+This is the one post-fix bounded physical operation authorized for Test D. It does not replace or remove either earlier Test D failure record above.
+
+### Preflight and configuration
+
+- The reviewed native removal fix was rebuilt as x64, and all seven native removal lifecycle tests passed before this run.
+- Read-only helper discovery found the supported collection in the interactive session. No GHOUL, SignalRGB, or OpenRGB process was running. The owner confirmed normal typing and the blue Corrugated baseline.
+- The isolated `PeripheralManager` harness used only `#FE0000` with a 3,000 ms maximum duration, 2-frame cap, 1,200 ms interval, 7 reports per frame, 64-byte reports, 200 ms per-report timeout, and 1,000 ms per-frame deadline. The production service, scheduled task, and port 4780 were not used or changed.
+- After the first complete frame was acknowledged, the owner was immediately instructed to disconnect the keyboard.
+
+### Protocol and cleanup evidence
+
+- Started 2026-12-17 19:44:03.390 and completed 19:44:04.646 local time (UTC−03:00). The first complete frame was acknowledged 48.54 ms after the operation began.
+- The operation completed 2 frames: 14 of 14 reports were submitted and acknowledged. All reports were 64 bytes and passed the manager's correlated reply validation. Measured per-report acknowledgement latency ranged from 1.81 to 2.74 ms. No retry, replay, or restoration command occurred.
+- Terminal operation state was `succeeded` with `frame-limit`, not a disconnect result. Total duration was 1,256.27 ms; transmission ended at 1,254.07 ms; cleanup took 2.21 ms. The 3,000 ms deadline was not reached.
+- The manager closed the HID handle and helper; no helper process remained. The operation generation advanced from 1 to 3 as the temporary operation opened and then closed its connection; this does not establish disconnect-triggered invalidation. A subsequent read-only discovery found the supported collection and sent no reports.
+
+### Test D result
+
+**Failed.** The second frame was transmitted before the helper reported a disconnect, so this run does not verify receipt of a physical removal notification, suppression of the second frame, disconnect-triggered generation invalidation, no automatic resume after reconnection, or the in-flight uncertain-delivery path. Because all 14 reports were acknowledged, there was no uncertain report in this run. The first frame and cleanup completed within the configured bounds, but those results do not pass the disconnect criterion. No Test E operation was started.
+
+The owner's exact disconnect timing and post-run visual restoration/normal-typing confirmation remain pending. The read-only rediscovery confirmed the keyboard was present at that later check. Do not mark Stage 2 complete or enable continuous RGB. Keep the Session 0 production access check as a separate Stage 7 requirement.
+
+## Verification after the post-fix attempt — 2026-12-17
+
+- The native x64 helper rebuild passed and validated the PE architecture. All seven native removal lifecycle tests passed.
+- `npm run typecheck` and `npm run lint` passed. The full Vitest run passed all 227 tests, including automated deadline tests.
+- The PoC/backend/CLI tests passed 80 tests with one platform-inapplicable test skipped. The fictional credential-store test passed.
+- The full `npm test` command did not complete successfully: `test:management` stopped when its live Task Scheduler check found an existing `LumaByte` task not recognized as owned by this checkout. The check reported that it left the task unchanged. The suite was run with a temporary process-local Local AppData root; the task, production data, and DPAPI credentials were not modified. The native tests were run separately and passed.
+- The first sandboxed `npm test` attempt also had environment-only failures in the restricted-token pipe check and temporary development log write; both passed in the expanded run before the separate live-task ownership failure.
+
+## Owner-coordinated Test D retry — 2026-12-17
+
+This was a second post-fix attempt, using the same approved values and only `#FE0000`. The operation paused after the first complete frame while awaiting the owner's confirmation of the manual disconnect. Its bounded wait expired before that response arrived, so the helper did not poll for removal and the operation did not test disconnect handling.
+
+### Protocol and cleanup evidence
+
+- The first frame was acknowledged 47.03 ms after the operation began. One frame completed with 7 of 7 correlated ACKs. The seven report acknowledgement latencies ranged from 1.85 to 2.93 ms; each report was 64 bytes with a 200 ms timeout.
+- No second frame was attempted. No retry, replay, or restoration command occurred. The terminal result was `succeeded` with `insufficient-time`, not `disconnect`.
+- Total duration was 2,931.76 ms; the transmission timer ended at 2,929.57 ms; cleanup took 2.19 ms. The 3,000 ms deadline was not reached. The HID helper terminated and no helper process remained.
+- The runner's owner-action wait expired before the owner's confirmation, so no post-disconnect HID poll occurred. Disconnect-notification receipt, disconnect-triggered generation invalidation, and no automatic resume after reconnect were not verified.
+
+### Physical observation and disposition
+
+The owner subsequently confirmed disconnecting and reconnecting the cable, then confirmed that Corrugated blue lighting and normal typing had returned. Read-only discovery after reconnect found the supported collection and sent no reports. This confirms restoration and typing after reconnect, but it does not establish when unplugging occurred relative to the operation or prove the helper handled a removal notification.
+
+**Test D remains failed/unverified. Test E was not run and no commit was created.** Keep Stage 2 incomplete and continuous RGB disabled. No further physical write was performed.
+
+---
+
+## Final Stage 2 disposition — 2026-12-17
+
+### Test D — `WAIVED_BY_OWNER`
+
+The owner waived another physical disconnect test. The original physical failure recorded under Test D remains permanently in this history. The post-fix physical attempts above did not produce a disconnect result, so physical disconnect behavior was **not revalidated after the code correction**. Do not report Test D as physically passed. The native removal lifecycle regression tests passed, including removal observed before and during polling, the check-to-submission boundary, in-flight submission ordering, close with a pending notification, fresh-connection state, and callback/submission ordering.
+
+### Test E — failed; graceful shutdown not validated
+
+The isolated run used the real `PeripheralManager`, `WindowsHidTransport`, and an x64 native helper built from the real helper source with a temporary test-only synchronization marker after the actual Output call. The approved settings were unchanged: `#FE0000`, 3,000 ms maximum duration, 2-frame maximum, 1,200 ms interval, 7 reports per frame, 64-byte reports, 200 ms per-report timeout, and 1,000 ms frame deadline. The manager opened the verified Mancer Ghoul MK2 revision 0103 collection in an interactive x64 process. The last owner-reported visual state was blue Corrugated with normal typing; no fresh visual observation was available at Test E start.
+
+The helper marker was emitted only after `HidD_SetOutputReport` returned success for the first 64-byte report. The isolated runner then sent `SIGTERM` to itself, but Windows Node exited with code 1 instead of dispatching the registered shutdown handler. Consequently the actual Fastify close hook and `PeripheralManager.stop()` did not run. The runner ended before writing its measurements: exact report, signal, cancellation, and helper-exit timestamps were not retained, and no graceful-shutdown or bounded-cleanup duration is available.
+
+One report was accepted by the HID Output API. The manager recorded no correlated device ACK before process exit; the report delivery is **uncertain**. No retry was issued. Because graceful shutdown never began, this run does not prove cancellation through the application lifecycle, suppression of later scheduling after shutdown, or that the application awaited helper cleanup. A follow-up read-only process initialization opened the same collection, submitted zero HID reports, and shut down its helper; no old operation resumed. No helper process remained at that check, which confirms eventual OS handle release but does not prove bounded cleanup by the failed Test E lifecycle. No visual restoration or post-run typing observation was recorded, and no restoration command was sent.
+
+The production service, scheduled task, and port 4780 were not used or changed. The production listener remained present throughout. No other known RGB controller process was running during preflight.
+
+### Automated evidence after the Test E attempt
+
+- Native removal lifecycle suite: passed all 7 lifecycle cases.
+- `npm exec -- vitest run tests/unit/peripheral-manager.test.ts tests/unit/windows-hid-transport.test.ts`: 2 files, 80 tests passed. This includes automated disconnect suppression, uncertain-delivery, cancellation, shutdown cleanup, and no-replay coverage.
+- `npm run typecheck`: passed.
+- `npm run lint`: passed.
+- `npm run test:web`: 29 files, 227 tests passed. Windows management-pipe security coverage ran through the full Vitest suite.
+- `npm run test:poc`: 80 passed, 1 platform-inapplicable test skipped; backend and CLI checks passed.
+- `npm run test:powershell`: passed using a fictional key. `npm run test:management`: passed and reported that no installed task was changed.
+- Native x64 helper rebuild: passed and validated PE x64 architecture.
+- `npm run build`: passed strict typecheck and production web/server builds; Vite emitted its existing large-chunk advisory.
+- A read-only post-attempt manager initialization connected successfully, sent zero reports, and released its helper.
+
+### Current Stage 2 status
+
+**Stage 2 remains incomplete because Test E failed before graceful application shutdown.** Test D is `WAIVED_BY_OWNER`, not passed. Its original failure is retained, and physical disconnect behavior remains unverified after the correction. The existing automated disconnect and no-replay regressions passed. Keep continuous RGB disabled; only temporary single-frame `#FE0000` remains qualified. The 3,000 ms physical duration boundary and visual restoration timing remain unmeasured. Unsupported colors and effects remain disabled, and the Session 0 vendor HID gate stays assigned to Stage 7.
