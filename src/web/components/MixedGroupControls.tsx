@@ -237,6 +237,7 @@ export function MixedGroupControls({ group, devices, keyboards, presets, operati
                   <Tag color={memberStatusColor(result.status)}>{result.status === 'acknowledged' ? 'Acknowledged' : result.status.charAt(0).toUpperCase() + result.status.slice(1)}</Tag>
                 </div>
                 {result.requestedColor && <div className="mixed-operation-requested-color"><span aria-hidden="true" style={{ backgroundColor: formatHexColor(result.requestedColor) }} />Requested {formatHexColor(result.requestedColor)}</div>}
+                {result.member.type === 'keyboard' && result.keyboardAcknowledgedReports !== undefined && <p className="mixed-operation-message">Protocol acknowledgements: {result.keyboardAcknowledgedReports} of 7.</p>}
                 {(result.message || evidenceText(result.member, result.status)) && <p className="mixed-operation-message">{result.message ?? evidenceText(result.member, result.status)}</p>}
                 {result.observation.status === 'observed' && <p className="mixed-operation-observation">Observed {formatHexColor(result.observation.value)} · {result.observation.source === 'device-read' ? 'device read' : 'owner visual report'}</p>}
               </div>;

@@ -26,7 +26,7 @@ The application is designed for one Windows user profile and one authorized Ethe
 - Keep per-device command order, coalesce unsent slider updates, reconcile uncertain writes through state reads, and report each member's result independently.
 - Import existing PoC registrations into production without copying credential material.
 
-Mixed groups share color while keeping keyboard effects independent. The Ghoul MK2 profile currently accepts only the qualified `#FE0000` temporary, whole-board frame; its protocol acknowledgement is reported separately from lamp state observations. Group RGB presets store color only. Continuous keyboard RGB remains gated on Stage 2 physical validation; see the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md).
+Mixed groups share color while keeping keyboard effects independent. The Ghoul MK2 profile currently accepts only the qualified `#FE0000` temporary, whole-board frame; its exact protocol acknowledgement count is reported separately from lamp state confirmations and keyboard visual observation. Group RGB presets store color only. Continuous keyboard RGB stays disabled in production pending the separate Stage 7 Session 0 vendor HID gate; Stage 5 evidence is recorded in the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md).
 
 Commands are reported as requested, pending, confirmed, failed, unavailable, unsupported, or superseded. HTTP acceptance and a device acknowledgement alone do not count as physical confirmation; LumaByte waits for a matching read or device event where available.
 
@@ -201,4 +201,4 @@ The MVP is integrated on `main`. See the [consolidated plan](docs/lumabyte-plan.
 
 The authorized network is selected from active physical Ethernet interfaces by its configured private subnet and prefix. LumaByte binds discovery and lamp TCP connections to the selected current IPv4 address, and closes and recreates clients after address changes. Ambiguous matching interfaces are rejected. Reconnection and rediscovery do not replay lighting commands.
 
-The real Ghoul MK2 adapter is enabled only in the Windows development backend. It stores a DPAPI CurrentUser-protected identity key in development data and exposes only a keyed fingerprint internally. Production keyboard enablement, continuous RGB, and the shared-color release gate remain pending their documented physical validation.
+The real Ghoul MK2 adapter is enabled only in the Windows development backend. It stores a DPAPI CurrentUser-protected identity key in development data and exposes only a keyed fingerprint internally. Production keyboard enablement remains blocked until the separate Stage 7 Session 0 gate passes; continuous RGB is disabled in production.

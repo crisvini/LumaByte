@@ -64,6 +64,10 @@ function colorEquals(left: RgbColor, right: RgbColor): boolean {
   return left.red === right.red && left.green === right.green && left.blue === right.blue;
 }
 
+function validKeyboardAcknowledgementCount(value: number | undefined): value is number {
+  return value !== undefined && Number.isInteger(value) && value >= 0 && value <= 7;
+}
+
 function operationStatus(members: readonly MixedMemberResult[]): MixedCommandResult['status'] {
   const statuses = members.map(member => member.status);
   if (statuses.some(status => status === 'requested' || status === 'pending' || status === 'transmitting')) {
@@ -164,6 +168,8 @@ function normalizeOperation(result: MixedCommandResult): MixedCommandResult {
       member: { ...item.member },
       status: item.status,
       ...(item.requestedColor && { requestedColor: copyColor(item.requestedColor) }),
+      ...(item.member.type === 'keyboard' && validKeyboardAcknowledgementCount(item.keyboardAcknowledgedReports)
+        ? { keyboardAcknowledgedReports: item.keyboardAcknowledgedReports } : {}),
       ...(item.message && { message: item.message }),
       observation: structuredClone(item.observation),
     })),
@@ -365,20 +371,34 @@ export class MixedCommandCoordinator {
     void Promise.resolve().then(() => runtime.applyTemporaryRgb(member.id, color, progress => {
       const status = keyboardStatus(progress);
       const message = keyboardStatusMessage(progress);
-      if (!terminalMemberStatuses.has(status)) this.updateMember(operationId, member, status, message);
+      if (!terminalMemberStatuses.has(status)) {
+        this.updateMember(operationId, member, status, message, progress.acknowledgedReports);
+      }
     })).then(result => {
-      this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result));
+      this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result), result.acknowledgedReports);
     }).catch(() => {
       this.updateMember(operationId, member, 'failed', 'Keyboard RGB request failed');
     });
   }
 
-  private updateMember(operationId: string, member: GroupMember, status: MixedMemberStatus, message?: string): void {
+  private updateMember(
+    operationId: string,
+    member: GroupMember,
+    status: MixedMemberStatus,
+    message?: string,
+    keyboardAcknowledgedReports?: number,
+  ): void {
     const current = this.operations.get(operationId);
     if (!current) return;
     const members = current.members.map(item => {
       if (memberKey(item.member) !== memberKey(member) || terminalMemberStatuses.has(item.status)) return item;
-      return { ...item, status, ...(message && { message }) };
+      return {
+        ...item,
+        status,
+        ...(message && { message }),
+        ...(member.type === 'keyboard' && validKeyboardAcknowledgementCount(keyboardAcknowledgedReports)
+          ? { keyboardAcknowledgedReports } : {}),
+      };
     });
     if (members.every((item, index) => item === current.members[index])) return;
     this.replaceOperation({ ...current, members, status: operationStatus(members) });

@@ -153,6 +153,8 @@ export interface MixedMemberResult {
   readonly member: GroupMember;
   readonly status: MixedMemberStatus;
   readonly requestedColor?: RgbColor;
+  /** Correlated HID replies for this keyboard's temporary RGB frame, when known. */
+  readonly keyboardAcknowledgedReports?: number;
   readonly message?: string;
   readonly observation: PhysicalObservation<RgbColor>;
 }

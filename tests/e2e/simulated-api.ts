@@ -207,6 +207,7 @@ export async function installSimulatedApi(page: Page, options: { readonly second
                 member,
                 status: isLamp ? 'confirmed' : supported ? 'acknowledged' : 'unsupported',
                 requestedColor,
+                ...(!isLamp && supported ? { keyboardAcknowledgedReports: 7 } : {}),
                 ...(!isLamp && !supported ? { message: 'The keyboard does not support the requested RGB value.' } : {}),
                 observation: { status: 'unknown' },
               };

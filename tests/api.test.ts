@@ -377,6 +377,8 @@ test('supports typed mixed groups, RGB preset CRUD, independent command outcomes
     const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.equal(state.statusCode, 200);
     assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId).status, 'acknowledged');
+    assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId)
+      .members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').keyboardAcknowledgedReports, 7);
     assert.equal(state.json().commands.some((item: { commandId: string }) => item.commandId === operationId), false);
     assert.equal(state.json().peripherals[0].id, keyboardId);
     assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint|native driver/i);

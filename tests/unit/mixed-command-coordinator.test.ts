@@ -128,6 +128,7 @@ test('reports acknowledged when lamp confirmation and keyboard protocol acknowle
   expect(operation?.status).toBe('acknowledged');
   expect(operation?.members.map(item => item.status)).toEqual(['confirmed', 'acknowledged']);
   expect(operation?.members.map(item => item.requestedColor)).toEqual([red, red]);
+  expect(operation?.members[1]?.keyboardAcknowledgedReports).toBe(7);
   expect(operation?.members[1]?.observation).toEqual({ status: 'unknown' });
 });
 

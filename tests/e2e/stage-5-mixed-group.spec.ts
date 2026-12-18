@@ -52,6 +52,7 @@ test('creates and controls a simulated mixed group responsively with independent
     await presetResponse;
     const results = page.getByRole('list', { name: 'Individual operation results' }).first();
     await expect(results.getByRole('listitem', { name: /SIMULATED Studio keyboard, keyboard, acknowledged/ })).toBeVisible();
+    await expect(results.getByText('Protocol acknowledgements: 7 of 7.')).toBeVisible();
     await expect(results.getByText(/Protocol acknowledged; current keyboard color remains unobserved/)).toBeVisible();
     await expect(results.getByRole('listitem', { name: /Studio lamp, lamp, confirmed/ })).toBeVisible();
 
