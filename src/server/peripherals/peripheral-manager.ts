@@ -42,13 +42,26 @@ export type KeyboardRgbOperationError =
   | 'busy'
   | 'io-error';
 
+export type KeyboardRgbOperationStage =
+  | 'queue'
+  | 'identity-preparation'
+  | 'report-transmission'
+  | 'cleanup'
+  | 'complete';
+
+export type KeyboardRgbDelivery = 'not-sent' | 'partial' | 'uncertain' | 'acknowledged' | 'rejected';
+
 export interface KeyboardRgbOperationResult {
   readonly id: string;
   readonly generation: number;
   readonly state: KeyboardRgbOperationState;
   readonly requestedRgb: GhoulMk2Rgb | null;
   readonly encodedRgb: GhoulMk2Rgb | null;
+  readonly stage: KeyboardRgbOperationStage;
+  readonly failureStage: KeyboardRgbOperationStage | null;
+  readonly reportsSubmitted: number;
   readonly acknowledgedReports: number;
+  readonly delivery: KeyboardRgbDelivery;
   readonly acknowledgement: 'none' | 'partial' | 'complete';
   readonly observedRgb: null;
   readonly errorCode: KeyboardRgbOperationError | null;
@@ -114,6 +127,7 @@ export interface PeripheralManagerOptions {
 
 export interface ApplyTemporaryRgbOptions {
   readonly signal?: AbortSignal;
+  readonly onProgress?: (result: KeyboardRgbOperationResult) => void;
 }
 
 interface PendingContinuousRgbOperation {
@@ -147,6 +161,7 @@ interface PendingContinuousRgbOperation {
 }
 
 export const GHOUL_MK2_RGB_OPERATION_DEADLINE_MS = 1_000;
+export const GHOUL_MK2_RGB_PREPARATION_DEADLINE_MS = 1_000;
 export const GHOUL_MK2_RGB_REPORT_DEADLINE_MS = 200;
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
@@ -154,14 +169,17 @@ const DEFAULT_POLL_INTERVAL_MS = 1_500;
 interface PendingRgbOperation {
   readonly id: string;
   generation: number;
-  readonly deadlineAt: number;
+  readonly preparationDeadlineAt: number;
   readonly queuedBehindActive: boolean;
   readonly requestedRgb: GhoulMk2Rgb | null;
   readonly frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
   readonly resolve: (result: KeyboardRgbOperationResult) => void;
+  readonly onProgress: ((result: KeyboardRgbOperationResult) => void) | undefined;
   state: KeyboardRgbOperationState;
   acknowledgedReports: number;
   reportsSubmitted: number;
+  stage: KeyboardRgbOperationStage;
+  failureStage: KeyboardRgbOperationStage | null;
   errorCode: KeyboardRgbOperationError | null;
   controller: AbortController | undefined;
   externalSignal: AbortSignal | undefined;
@@ -244,7 +262,6 @@ export class PeripheralManager {
     value: unknown,
     options: ApplyTemporaryRgbOptions = {},
   ): Promise<KeyboardRgbOperationResult> {
-    const deadlineAt = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
     const id = this.idFactory?.() ?? `ghoul-rgb-${this.nextOperationId++}`;
     const generation = this.generation;
     let resolve!: (result: KeyboardRgbOperationResult) => void;
@@ -256,7 +273,7 @@ export class PeripheralManager {
     try {
       requestedRgb = normalizeGhoulMk2Rgb(value);
     } catch (error) {
-      const operation = this.invalidOperation(id, generation, null, resolve);
+      const operation = this.invalidOperation(id, generation, null, resolve, options.onProgress);
       this.notifyOperation(operation);
       this.finishOperation(operation, 'failed', protocolOperationError(error));
       return promise;
@@ -267,7 +284,7 @@ export class PeripheralManager {
       validateGhoulMk2Rgb(requestedRgb);
       frame = buildGhoulMk2RgbFrame(requestedRgb);
     } catch (error) {
-      const operation = this.invalidOperation(id, generation, requestedRgb, resolve);
+      const operation = this.invalidOperation(id, generation, requestedRgb, resolve, options.onProgress);
       this.notifyOperation(operation);
       this.finishOperation(operation, 'failed', protocolOperationError(error));
       return promise;
@@ -276,14 +293,17 @@ export class PeripheralManager {
     const operation: PendingRgbOperation = {
       id,
       generation,
-      deadlineAt,
+      preparationDeadlineAt: this.now() + GHOUL_MK2_RGB_PREPARATION_DEADLINE_MS,
       queuedBehindActive: this.activeOperation !== undefined,
       requestedRgb,
       frame,
       resolve,
+      onProgress: options.onProgress,
       state: 'requested',
       acknowledgedReports: 0,
       reportsSubmitted: 0,
+      stage: 'queue',
+      failureStage: null,
       errorCode: null,
       controller: undefined,
       externalSignal: options.signal,
@@ -611,12 +631,12 @@ export class PeripheralManager {
 
     const controller = new AbortController();
     operation.controller = controller;
-    const operationDeadline = operation.deadlineAt;
+    const preparationDeadline = operation.preparationDeadlineAt;
     const replyValidator = new GhoulMk2FrameReplyValidator();
 
     try {
       if (controller.signal.aborted) throw operationFailure('cancelled');
-      let remainingOperationMs = operationDeadline - this.now();
+      let remainingOperationMs = preparationDeadline - this.now();
       if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
 
       if (this.currentState === 'connected') this.transition('disconnecting');
@@ -626,12 +646,13 @@ export class PeripheralManager {
       this.transition('connecting');
       operation.preparationStarted = true;
       operation.phase = 'preparing';
+      operation.stage = 'identity-preparation';
       operation.state = 'transmitting';
       this.notifyOperation(operation);
-      remainingOperationMs = operationDeadline - this.now();
+      remainingOperationMs = preparationDeadline - this.now();
       if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
-      await this.transport.prepareRgbOperation(operationDeadline, controller.signal);
-      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
+      await this.transport.prepareRgbOperation(preparationDeadline, controller.signal);
+      if (this.now() >= preparationDeadline) throw operationFailure('overall-timeout');
       if (controller.signal.aborted) throw operationFailure('cancelled');
       if (operation.generation !== this.generation || this.stopped) {
         throw operationFailure('stale-generation');
@@ -640,6 +661,7 @@ export class PeripheralManager {
       this.hasConnected = true;
       this.transition('connected');
 
+      const frameDeadline = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
       operation.phase = 'reporting';
       for (const report of operation.frame.reports) {
         if (controller.signal.aborted) throw operationFailure('cancelled');
@@ -648,6 +670,7 @@ export class PeripheralManager {
         }
 
         const startedAt = this.now();
+        const operationDeadline = frameDeadline;
         remainingOperationMs = operationDeadline - startedAt;
         const reportBudgetMs = Math.min(GHOUL_MK2_RGB_REPORT_DEADLINE_MS, remainingOperationMs);
         const timeoutMs = Math.floor(reportBudgetMs);
@@ -657,8 +680,16 @@ export class PeripheralManager {
         const reportDeadline = startedAt + reportBudgetMs;
 
         // Count before IPC submission: cancellation can race the native Output call.
+        operation.stage = 'report-transmission';
         operation.reportsSubmitted += 1;
-        const reply = await this.transport.transmitOutputReport(report, timeoutMs, controller.signal);
+        this.notifyOperation(operation);
+        let reply: Uint8Array;
+        try {
+          reply = await this.transport.transmitOutputReport(report, timeoutMs, controller.signal);
+        } catch (error) {
+          if (isDefinitelyNotSubmitted(error)) operation.reportsSubmitted -= 1;
+          throw error;
+        }
         if (this.now() >= reportDeadline || this.now() >= operationDeadline) {
           throw operationFailure('report-timeout');
         }
@@ -674,23 +705,25 @@ export class PeripheralManager {
       }
 
       if (!replyValidator.complete) throw operationFailure('protocol-error');
-      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
-
       this.transition('disconnecting');
       this.generation += 1;
       operation.phase = 'finishing';
-      remainingOperationMs = operationDeadline - this.now();
+      operation.stage = 'cleanup';
+      this.notifyOperation(operation);
+      const cleanupDeadline = this.now() + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS;
+      remainingOperationMs = cleanupDeadline - this.now();
       if (remainingOperationMs < 1) throw operationFailure('overall-timeout');
       this.cleanupInProgress = true;
       try {
-        await this.transport.finishRgbOperation(operationDeadline, controller.signal);
+        await this.transport.finishRgbOperation(cleanupDeadline, controller.signal);
       } finally {
         this.cleanupInProgress = false;
       }
-      if (this.now() >= operationDeadline) throw operationFailure('overall-timeout');
+      if (this.now() >= cleanupDeadline) throw operationFailure('overall-timeout');
 
       this.currentError = null;
       this.transition('disconnected');
+      operation.stage = 'complete';
       operation.state = 'acknowledged';
       this.notifyOperation(operation);
       this.finishOperation(operation, 'acknowledged', null);
@@ -701,9 +734,12 @@ export class PeripheralManager {
       const cancelledBeforeDelivery = errorCode === 'cancelled' && operation.reportsSubmitted === 0;
       const definitelyRejected = errorCode === 'device-rejected';
       const definitelyNotDelivered = isDefinitelyNotSubmitted(error) && operation.acknowledgedReports === 0;
+      const uncertainDelivery = operation.reportsSubmitted > operation.acknowledgedReports
+        && !definitelyRejected && !definitelyNotDelivered;
+      operation.failureStage = operation.stage;
       const terminalState: KeyboardRgbOperationState = cancelledBeforeDelivery
         ? 'cancelled'
-        : operation.reportsSubmitted > 0 && !definitelyRejected && !definitelyNotDelivered ? 'uncertain' : 'failed';
+        : uncertainDelivery ? 'uncertain' : 'failed';
 
       operation.state = terminalState;
       operation.errorCode = errorCode;
@@ -1071,11 +1107,12 @@ export class PeripheralManager {
     generation: number,
     requestedRgb: GhoulMk2Rgb | null,
     resolve: (result: KeyboardRgbOperationResult) => void,
+    onProgress?: (result: KeyboardRgbOperationResult) => void,
   ): PendingRgbOperation {
     return {
       id,
       generation,
-      deadlineAt: this.now(),
+      preparationDeadlineAt: this.now(),
       queuedBehindActive: false,
       requestedRgb,
       frame: {
@@ -1085,9 +1122,12 @@ export class PeripheralManager {
         reports: [],
       },
       resolve,
+      onProgress,
       state: 'requested',
       acknowledgedReports: 0,
       reportsSubmitted: 0,
+      stage: 'queue',
+      failureStage: null,
       errorCode: null,
       controller: undefined,
       externalSignal: undefined,
@@ -1107,6 +1147,8 @@ export class PeripheralManager {
     const changed = operation.state !== state || operation.errorCode !== errorCode;
     operation.state = state;
     operation.errorCode = errorCode;
+    if (state !== 'acknowledged' && state !== 'requested' && state !== 'pending' && state !== 'transmitting'
+        && operation.failureStage === null) operation.failureStage = operation.stage;
     operation.settled = state === 'acknowledged' || state === 'failed'
       || state === 'superseded' || state === 'cancelled' || state === 'uncertain';
     if (changed) this.notifyOperation(operation);
@@ -1119,6 +1161,12 @@ export class PeripheralManager {
   }
 
   private operationSnapshot(operation: PendingRgbOperation): KeyboardRgbOperationResult {
+    const delivery: KeyboardRgbDelivery = operation.state === 'acknowledged'
+      || (operation.acknowledgedReports === operation.frame.reports.length && operation.frame.reports.length > 0)
+      ? 'acknowledged'
+      : operation.state === 'uncertain' ? 'uncertain'
+        : operation.errorCode === 'device-rejected' ? 'rejected'
+          : operation.acknowledgedReports > 0 ? 'partial' : 'not-sent';
     return Object.freeze({
       id: operation.id,
       generation: operation.generation,
@@ -1126,7 +1174,11 @@ export class PeripheralManager {
       requestedRgb: operation.requestedRgb,
       encodedRgb: operation.requestedRgb === null || operation.errorCode === 'unsupported-rgb'
         || operation.errorCode === 'invalid-rgb' ? null : operation.frame.encodedRgb,
+      stage: operation.stage,
+      failureStage: operation.failureStage,
+      reportsSubmitted: operation.reportsSubmitted,
       acknowledgedReports: operation.acknowledgedReports,
+      delivery,
       acknowledgement: operation.acknowledgedReports === 0 ? 'none'
         : operation.acknowledgedReports === operation.frame.reports.length ? 'complete' : 'partial',
       observedRgb: null,
@@ -1135,10 +1187,16 @@ export class PeripheralManager {
   }
 
   private notifyOperation(operation: PendingRgbOperation): void {
+    const result = this.operationSnapshot(operation);
     try {
-      this.onRgbOperationChange?.(this.operationSnapshot(operation));
+      this.onRgbOperationChange?.(result);
     } catch {
       // Observers cannot change queue ordering, USB output, or command results.
+    }
+    try {
+      operation.onProgress?.(result);
+    } catch {
+      // Per-request observers cannot change queue ordering, USB output, or command results.
     }
   }
 

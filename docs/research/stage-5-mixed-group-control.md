@@ -1,6 +1,6 @@
 # Stage 5 — Mixed Group Control
 
-**Review status:** implemented, incomplete. Stage 5 shared-color completion remains pending the Stage 2 continuous-RGB physical evidence gate. The implementation commit for this review does not complete Stage 5; no Stage 5 completion commit is authorized while that gate remains open.
+**Review status:** implemented; a real mixed RGB operation produced independent partial outcomes. The all-member physical result remains incomplete because one registered lamp was unavailable. Stage 5 shared-color release and continuous-RGB completion remain gated by the Stage 2 physical evidence.
 
 ## Combined Stage 4 and 5 validation attempt — 2026-12-17
 
@@ -43,3 +43,9 @@ Until those gates pass, mixed group RGB remains explicitly temporary and must no
 ## Integrated development application follow-up — 2026-12-17
 
 In the real application run described in the Stage 4 record, keyboard registration succeeded and two lamps provided readable state. The individual temporary keyboard RGB operation returned a generic failure with delivery undetermined. To avoid retrying a potentially uncertain frame, no mixed keyboard RGB command was sent. A separate lamp-only CCT request was sent through the development application API and both lamp members reached `confirmed` through the existing lamp runtime. No owner visual observation was reported. Mixed physical RGB validation and the Stage 5 shared-color release gate remain open.
+
+## Deadline correction and physical browser validation — 2026-12-18
+
+After the deadline fix described in the [Stage 4 record](stage-4-individual-keyboard-control.md), the real browser created a development-only group containing both registered lamps and the registered keyboard, then submitted one shared `#FE0000` operation. The normalized result was `partial`: one lamp was `confirmed` through the existing lamp runtime, the other lamp was `unavailable` (`device_disconnected` during read-only preflight), and the keyboard was `acknowledged` after all seven correlated reports. The browser showed the three independent member outcomes and reported the keyboard color as unobserved. No command was sent to the offline lamp, no CCT request was repeated, and no owner visual observation is claimed.
+
+This validates the mixed dispatch and partial-result path against the real application and hardware that was available. It does not validate a successful physical response from both lamps or a keyboard color observation. The all-member Stage 5 physical criterion remains incomplete until the second registered lamp is available for an explicitly requested mixed operation. The successful lamp-only CCT evidence recorded above is preserved. Continuous RGB and Session 0 release gates remain open.

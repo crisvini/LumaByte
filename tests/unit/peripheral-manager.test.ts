@@ -242,7 +242,7 @@ describe('PeripheralManager', () => {
     await manager.stop();
   });
 
-  it('completes helper startup, seven sequential acknowledgements, handle closure, and termination within one second', async () => {
+  it('gives verified helper preparation, frame transmission, and cleanup separate bounded deadlines', async () => {
     let now = 0;
     const transport = new FakeHidTransport();
     transport.prepareBehavior = async () => { now += 400; };
@@ -272,7 +272,7 @@ describe('PeripheralManager', () => {
     expect(transport.reportsSent).toBe(7);
     expect(transport.sentOffsets).toEqual([0, 56, 112, 168, 224, 280, 336]);
     expect(transport.maxConcurrentReports).toBe(1);
-    expect(transport.reportTimeouts).toEqual([200, 200, 200, 200, 200, 200, 180]);
+    expect(transport.reportTimeouts).toEqual([200, 200, 200, 200, 200, 200, 200]);
     expect(transport.reportTimeouts.every(timeoutMs => timeoutMs <= 200)).toBe(true);
     expect(transport.prepareCount).toBe(1);
     expect(transport.finishCount).toBe(1);
@@ -294,7 +294,7 @@ describe('PeripheralManager', () => {
     await manager.stop();
   });
 
-  it('subtracts helper startup time from the report and overall deadlines', async () => {
+  it('keeps report and frame deadlines after slow identity-bound preparation', async () => {
     let now = 0;
     const transport = new FakeHidTransport();
     transport.prepareBehavior = async () => { now += 850; };
@@ -307,10 +307,55 @@ describe('PeripheralManager', () => {
 
     const result = await manager.applyTemporaryRgb(red);
 
-    expect(result).toMatchObject({ state: 'uncertain', errorCode: 'report-timeout' });
-    expect(transport.reportsSent).toBe(1);
+    expect(result).toMatchObject({
+      state: 'uncertain', errorCode: 'report-timeout', stage: 'report-transmission',
+      failureStage: 'report-transmission', reportsSubmitted: 7, acknowledgedReports: 6, delivery: 'uncertain',
+    });
+    expect(transport.reportsSent).toBe(7);
     expect(transport.abortCount).toBe(1);
     expect(transport.finishCount).toBe(0);
+    await manager.stop();
+  });
+
+  it('starts the one-second frame deadline after identity-bound preparation completes', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.prepareBehavior = async () => { now += 850; };
+    transport.reportBehavior = async report => {
+      now += 70;
+      return report.slice();
+    };
+    transport.finishBehavior = async () => { now += 100; };
+    const manager = managerFor(transport, { now: () => now });
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'acknowledged', stage: 'complete', failureStage: null,
+      reportsSubmitted: 7, acknowledgedReports: 7, delivery: 'acknowledged',
+    });
+    expect(transport.reportsSent).toBe(7);
+    expect(now).toBe(1_440);
+    await manager.stop();
+  });
+
+  it('bounds helper cleanup separately after a fully acknowledged frame', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.prepareBehavior = async () => { now += 200; };
+    transport.reportBehavior = async report => {
+      now += 100;
+      return report.slice();
+    };
+    transport.finishBehavior = async () => { now += 700; };
+    const manager = managerFor(transport, { now: () => now });
+    await manager.start();
+
+    const result = await manager.applyTemporaryRgb(red);
+
+    expect(result).toMatchObject({ state: 'acknowledged', reportsSubmitted: 7, acknowledgedReports: 7 });
+    expect(now).toBe(1_600);
     await manager.stop();
   });
 
@@ -382,7 +427,8 @@ describe('PeripheralManager', () => {
 
     releaseTermination();
     await expect(active).resolves.toMatchObject({
-      state: 'uncertain', errorCode: 'overall-timeout', acknowledgedReports: 7,
+      state: 'failed', errorCode: 'overall-timeout', stage: 'cleanup', failureStage: 'cleanup',
+      reportsSubmitted: 7, acknowledgedReports: 7, delivery: 'acknowledged',
     });
     expect(transport.reportsSent).toBe(7);
     await manager.stop();
@@ -921,7 +967,10 @@ describe('PeripheralManager', () => {
 
     const result = await manager.applyTemporaryRgb(red);
 
-    expect(result).toMatchObject({ state: 'failed', errorCode: 'disconnected', acknowledgedReports: 0 });
+    expect(result).toMatchObject({
+      state: 'failed', errorCode: 'disconnected', stage: 'report-transmission',
+      failureStage: 'report-transmission', reportsSubmitted: 0, acknowledgedReports: 0, delivery: 'not-sent',
+    });
     expect(transport.reportsSent).toBe(1);
     expect(transport.reportsAccepted).toBe(0);
     expect(transport.abortCount).toBe(1);

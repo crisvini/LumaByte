@@ -16,7 +16,12 @@ function keyboardResult(state: KeyboardRgbOperationResult['state'], color: RgbCo
     state,
     requestedRgb: { r: color.red, g: color.green, b: color.blue },
     encodedRgb: { r: color.red, g: color.green, b: color.blue },
+    stage: state === 'acknowledged' ? 'complete' : state === 'uncertain' ? 'report-transmission' : 'queue',
+    failureStage: state === 'failed' || state === 'uncertain' || state === 'cancelled'
+      ? state === 'uncertain' ? 'report-transmission' : 'queue' : null,
+    reportsSubmitted: state === 'acknowledged' ? 7 : state === 'uncertain' ? 1 : 0,
     acknowledgedReports: state === 'acknowledged' ? 7 : 0,
+    delivery: state === 'acknowledged' ? 'acknowledged' : state === 'uncertain' ? 'uncertain' : 'not-sent',
     acknowledgement: state === 'acknowledged' ? 'complete' : 'none',
     observedRgb: null,
     errorCode: null,
@@ -136,7 +141,7 @@ test('does not report an incomplete keyboard frame as acknowledged', async () =>
 
   expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
     status: 'failed',
-    message: 'The keyboard did not acknowledge the complete RGB frame.',
+    message: 'Keyboard RGB stopped during completion (7 reports submitted, 6 acknowledged); delivery was partial.',
     observation: { status: 'unknown' },
   });
 });
@@ -229,8 +234,26 @@ test('preserves uncertain keyboard delivery as a terminal failure without exposi
   await viWaitForTerminal(context.coordinator);
   const member = context.coordinator.operationResults()[0]?.members[0];
   expect(member?.status).toBe('failed');
-  expect(member?.message).toBe('Keyboard delivery is uncertain; do not retry this frame.');
+  expect(member?.message).toBe('Keyboard RGB stopped during report transmission (1 report submitted, 0 acknowledged); delivery is uncertain; do not retry this frame.');
   expect(context.keyboardCalls).toHaveLength(1);
+});
+
+test('reports sanitized preparation stage and zero submitted reports for a pre-transmission failure', async () => {
+  const context = harness({ applyKeyboard: async () => ({
+    ...keyboardResult('failed'),
+    stage: 'identity-preparation',
+    failureStage: 'identity-preparation',
+    reportsSubmitted: 0,
+    acknowledgedReports: 0,
+    delivery: 'not-sent',
+    errorCode: 'helper-timeout',
+  }) });
+  context.coordinator.submit('prepare-failure', { type: 'keyboard', keyboardId: keyboard }, { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  await viWaitForTerminal(context.coordinator);
+  const member = context.coordinator.operationResults()[0]?.members[0];
+  expect(member?.status).toBe('failed');
+  expect(member?.message).toBe('Keyboard RGB stopped during identity preparation (0 reports submitted, 0 acknowledged); no reports were submitted.');
+  expect(member?.message).not.toMatch(/helper-timeout|hmac|devicePath|native|report bytes/i);
 });
 
 async function viWaitForTerminal(coordinator: MixedCommandCoordinator): Promise<void> {

@@ -1,7 +1,7 @@
 ﻿import { describe, expect, test, vi } from 'vitest';
 import { KeyboardExecutionAdapter } from '../../src/server/peripherals/keyboard-execution-adapter.js';
 import { PeripheralManager } from '../../src/server/peripherals/peripheral-manager.js';
-import type { WindowsHidTransport } from '../../src/server/peripherals/windows-hid-transport.js';
+import { WindowsHidTransport, type HidHelperChannel, type HidHelperRuntimeInfo } from '../../src/server/peripherals/windows-hid-transport.js';
 import type { PeripheralSnapshot } from '../../src/server/peripherals/types.js';
 import { GHOUL_MK2_METADATA } from '../../src/server/peripherals/types.js';
 import { MixedCommandCoordinator } from '../../src/server/mixed-command-coordinator.js';
@@ -74,6 +74,77 @@ describe('keyboard execution adapter', () => {
         [{ type: 'lamp', id: 'lamp' }, { type: 'keyboard', id: 'keyboard' }]);
       await vi.waitFor(() => expect(coordinator.operationResults()[0]?.members.map(item => item.status)).toEqual(['confirmed', 'acknowledged']));
       expect(reports).toBe(7);
+    } finally {
+      await adapter.stop();
+    }
+  });
+
+  test('completes a coordinator command when identity preparation consumes most of its separate budget', async () => {
+    let now = 0;
+    let channelCount = 0;
+    let reportsSent = 0;
+    const runtimeInfo: HidHelperRuntimeInfo = { architecture: 'x64', sessionId: 1 };
+    const channelFactory = (): HidHelperChannel => {
+      const channelIndex = channelCount++;
+      return {
+        ready: Promise.resolve(runtimeInfo),
+        async exchange(requestLine) {
+          const request = /^GHID\/1 (\d+) (.+)$/.exec(requestLine);
+          if (!request) throw new Error('Invalid fixture protocol request');
+          const requestId = request[1]!;
+          const command = request[2]!;
+          let response: string;
+          if (command === 'DISCOVER') {
+            if (channelIndex === 1) now += 850;
+            response = 'FOUND';
+          } else if (command === 'OPEN') response = 'OPENED';
+          else if (command === 'CLOSE') response = 'CLOSED';
+          else if (command === 'QUIT') response = 'BYE';
+          else if (command.startsWith('IDENTITY ')) response = `IDENTITY ${'A'.repeat(64)}`;
+          else if (command.startsWith('REPORT ')) {
+            const match = /^REPORT \d+ ([0-9A-F]{128})$/.exec(command);
+            if (!match) throw new Error('Invalid fixture report request');
+            now += 70;
+            reportsSent += 1;
+            response = `REPORT ${match[1]}`;
+          } else if (command === 'POLL') response = 'CONNECTED';
+          else throw new Error('Unexpected fixture command');
+          return `GHID/1 ${requestId} ${response}`;
+        },
+        async terminate() {},
+      };
+    };
+    const transport = new WindowsHidTransport({
+      helperPath: 'C:\\fixture-helper.exe',
+      platform: 'win32',
+      architecture: 'x64',
+      now: () => now,
+      channelFactory,
+    });
+    const registrations = [{ id: 'keyboard', name: 'Keyboard', model: 'Mancer Ghoul MK2' as const, identityFingerprint: fingerprint }];
+    const adapterRef: { current?: KeyboardExecutionAdapter } = {};
+    const manager = new PeripheralManager({
+      transport,
+      now: () => now,
+      pollIntervalMs: 60_000,
+      onStateChange: state => adapterRef.current?.onSnapshot(state),
+    });
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => registrations);
+    adapterRef.current = adapter;
+
+    try {
+      await manager.start();
+      expect(manager.snapshot).toMatchObject({ state: 'connected', error: null });
+      await vi.waitFor(() => expect(adapter?.listCandidates()).toHaveLength(1));
+      expect(adapter.getConnectionState('keyboard')).toBe('connected');
+      const coordinator = new MixedCommandCoordinator({ peripherals: adapter,
+        devices: { submitCollectiveCommand: () => undefined } });
+      coordinator.submit('slow-identity-preparation', { type: 'keyboard', keyboardId: 'keyboard' },
+        { type: 'color', color: { red: 254, green: 0, blue: 0 } }, [{ type: 'keyboard', id: 'keyboard' }]);
+      await vi.waitFor(() => expect(coordinator.operationResults()[0]?.members[0]?.status).toBe('acknowledged'));
+      expect(reportsSent).toBe(7);
+      expect(now).toBe(1_340);
+      expect(coordinator.operationResults()[0]?.members[0]?.message).toBeUndefined();
     } finally {
       await adapter.stop();
     }

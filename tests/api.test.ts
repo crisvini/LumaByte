@@ -108,13 +108,18 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
       keyboardCalls.push({ id, color });
       const progress: KeyboardRgbOperationResult = {
         id: 'manager-private-id', generation: peripheralGeneration, state: 'transmitting', requestedRgb: { r: color.red, g: color.green, b: color.blue },
-        encodedRgb: { r: color.red, g: color.green, b: color.blue }, acknowledgedReports: 0, acknowledgement: 'none', observedRgb: null, errorCode: null,
+        encodedRgb: { r: color.red, g: color.green, b: color.blue }, stage: 'report-transmission', failureStage: null,
+        reportsSubmitted: 0, acknowledgedReports: 0, delivery: 'not-sent', acknowledgement: 'none', observedRgb: null, errorCode: null,
       };
       onProgress?.(progress);
       return {
         ...progress,
         state: 'acknowledged',
+        stage: 'complete',
+        failureStage: null,
+        reportsSubmitted: 7,
         acknowledgedReports: 7,
+        delivery: 'acknowledged',
         acknowledgement: 'complete',
       };
     },

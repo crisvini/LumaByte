@@ -111,12 +111,28 @@ function keyboardStatus(result: KeyboardRgbOperationResult): MixedMemberStatus {
 }
 
 function keyboardStatusMessage(result: KeyboardRgbOperationResult): string | undefined {
-  if (result.state === 'uncertain') return 'Keyboard delivery is uncertain; do not retry this frame.';
   if (result.errorCode === 'unsupported-rgb') return 'The keyboard does not support the requested RGB value.';
-  if (result.errorCode === 'disconnected') return 'The keyboard disconnected before the frame completed.';
-  if (result.errorCode === 'busy') return 'The keyboard is busy with another lighting operation.';
   if (result.state === 'superseded') return 'A newer keyboard color request replaced this pending frame.';
-  if (keyboardStatus(result) === 'failed') return 'The keyboard did not acknowledge the complete RGB frame.';
+  if (result.state === 'failed' || result.state === 'uncertain' || result.state === 'cancelled' ||
+      keyboardStatus(result) === 'failed') {
+    const stage = result.failureStage ?? result.stage;
+    const submitted = result.reportsSubmitted;
+    const acknowledged = result.acknowledgedReports;
+    const stageLabel = stage === 'identity-preparation' ? 'identity preparation'
+      : stage === 'report-transmission' ? 'report transmission'
+        : stage === 'complete' ? 'completion' : stage;
+    const reportLabel = submitted === 1 ? 'report' : 'reports';
+    const delivery = result.state === 'uncertain' || result.delivery === 'uncertain'
+      ? 'delivery is uncertain; do not retry this frame'
+      : result.reportsSubmitted === 7 && result.acknowledgedReports === 7 && result.acknowledgement === 'complete'
+        ? 'the complete frame was acknowledged'
+        : result.acknowledgedReports > 0 ? 'delivery was partial'
+          : result.errorCode === 'device-rejected' || result.delivery === 'rejected' ? 'the keyboard rejected a report'
+            : result.reportsSubmitted === 0 ? 'no reports were submitted'
+              : 'no report acknowledgements were received';
+    return `Keyboard RGB stopped during ${stageLabel} (${submitted} ${reportLabel} submitted, ${acknowledged} acknowledged); ${delivery}.`;
+  }
+  if (result.errorCode === 'busy') return 'The keyboard is busy with another lighting operation.';
   return undefined;
 }
 

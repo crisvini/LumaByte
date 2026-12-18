@@ -63,14 +63,21 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
       this.candidate.identityFingerprint === registration.identityFingerprint.toLowerCase() ? 'connected' : 'disconnected';
   }
 
-  async applyTemporaryRgb(peripheralId: string, color: RgbColor): Promise<KeyboardRgbOperationResult> {
+  async applyTemporaryRgb(
+    peripheralId: string,
+    color: RgbColor,
+    onProgress?: (result: KeyboardRgbOperationResult) => void,
+  ): Promise<KeyboardRgbOperationResult> {
     const registration = this.registrations().find(item => item.id === peripheralId);
     if (!registration || this.getConnectionState(peripheralId) !== 'connected' ||
         color.red !== 254 || color.green !== 0 || color.blue !== 0) throw new Error('Keyboard unavailable');
     this.transport.setIdentityBinding(this.key, registration.identityFingerprint.toLowerCase());
     this.applying += 1;
     try {
-      return await this.manager.applyTemporaryRgb({ r: color.red, g: color.green, b: color.blue });
+      return await this.manager.applyTemporaryRgb(
+        { r: color.red, g: color.green, b: color.blue },
+        { onProgress },
+      );
     } finally {
       this.applying -= 1;
       if (this.applying === 0 && !this.closed) this.onSnapshot(this.manager.snapshot);
