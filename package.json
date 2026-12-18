@@ -34,7 +34,7 @@
     "@fastify/static": "11.0.0",
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
-    "@open-tuya/local": "0.2.2",
+    "@open-tuya/local": "file:vendor/open-tuya-local",
     "antd": "6.7.4",
     "fastify": "5.12.10",
     "react": "19.3.1",

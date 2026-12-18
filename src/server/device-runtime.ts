@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { createLocalTuyaClient, type CreateLocalTuyaClientOptions, type LocalTuyaClient } from '@open-tuya/local';
 import type { DiscoveredTuyaDevice } from '@open-tuya/local';
-import { networkInterfaces } from 'node:os';
 import { setInterval } from 'node:timers';
 import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, LightingCommand, LightingState } from '../shared/contracts.js';
 import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { discoverOnInterface } from './discovery.js';
-import { isPrivateOnSubnet } from './network.js';
+import { isPrivateOnSubnet, physicalEthernetAddresses, selectAuthorizedEthernet, type EthernetAddress } from './network.js';
 import { StateStore } from './state-store.js';
 import type { AuthorizedNetwork, DeviceIdentity, DeviceRegistration, TuyaProtocolVersion } from './state-schema.js';
 import { normalizeDataPoints } from './state-adapter.js';
@@ -18,7 +17,7 @@ import { DpapiCredentialReader, type CredentialReader } from './credential-reade
 
 export type RuntimeDataPoints = Parameters<Parameters<LocalTuyaClient['onDataPoints']>[0]>[0];
 export type RuntimeClient = Pick<LocalTuyaClient, 'connected' | 'onDataPoints' | 'close' | 'readDataPoints' | 'writeDataPoints'>;
-export type RuntimeClientOptions = Pick<CreateLocalTuyaClientOptions, 'deviceId' | 'host' | 'version' | 'localKey'>;
+export type RuntimeClientOptions = Pick<CreateLocalTuyaClientOptions, 'deviceId' | 'host' | 'version' | 'localKey' | 'localAddress'>;
 export type RuntimeClientFactory = (options: RuntimeClientOptions) => RuntimeClient;
 
 export type DeviceRuntimeDiagnostic = 'credentials_unavailable' | 'network_unavailable' | 'configuration_incomplete' | 'device_disconnected';
@@ -54,6 +53,7 @@ export interface DeviceRuntimeOptions {
   readonly clientFactory?: RuntimeClientFactory;
   readonly scan?: AuthorizedScanner;
   readonly isAuthorizedNetworkActive?: (network: AuthorizedNetwork) => boolean;
+  readonly ethernetAddresses?: () => Promise<readonly EthernetAddress[]>;
   readonly monitorIntervalMs?: number;
   readonly scanIntervalMs?: number;
   readonly connectionTimeoutMs?: number;
@@ -130,11 +130,6 @@ function signature(registration: DeviceRegistration): string {
   return JSON.stringify([registration.alias, deviceId, host ?? null, version ?? null]);
 }
 
-function defaultNetworkActive(network: AuthorizedNetwork): boolean {
-  return Object.values(networkInterfaces()).flatMap(addresses => addresses ?? [])
-    .some(address => address.family === 'IPv4' && !address.internal && address.address === network.localAddress && address.netmask === network.netmask);
-}
-
 function reportedNetworkState(announcement: DiscoveredTuyaDevice, network: AuthorizedNetwork): boolean {
   return announcement.host.length > 0 && isPrivateOnSubnet(announcement.host, network.localAddress, network.netmask) && protocolVersions.has(announcement.version);
 }
@@ -166,7 +161,11 @@ export class DeviceRuntime {
   private readonly credentialReader: CredentialReader;
   private readonly clientFactory: RuntimeClientFactory;
   private readonly scanner: AuthorizedScanner;
-  private readonly networkActive: (network: AuthorizedNetwork) => boolean;
+  private activeNetwork: AuthorizedNetwork | undefined;
+  private pinnedInterfaceIndex: number | undefined;
+  private networkCheck: Promise<void> | undefined;
+  private networkRevision = 0;
+  private rescanAfterCurrent = false;
   private readonly monitorIntervalMs: number;
   private readonly scanIntervalMs: number;
   private readonly connectionTimeoutMs: number;
@@ -192,7 +191,6 @@ export class DeviceRuntime {
     this.credentialReader = options.credentialReader ?? new DpapiCredentialReader();
     this.clientFactory = options.clientFactory ?? (clientOptions => createLocalTuyaClient(clientOptions));
     this.scanner = options.scan ?? discoverOnInterface;
-    this.networkActive = options.isAuthorizedNetworkActive ?? defaultNetworkActive;
     this.monitorIntervalMs = options.monitorIntervalMs ?? 2_500;
     this.scanIntervalMs = options.scanIntervalMs ?? 120_000;
     this.connectionTimeoutMs = options.connectionTimeoutMs ?? 15_000;
@@ -205,11 +203,51 @@ export class DeviceRuntime {
   async start(): Promise<void> {
     if (this.started || this.closed) return;
     this.started = true;
+    await this.updateNetwork();
     await this.sync(this.options.store.snapshot.registrations);
-    this.monitorTimer = setInterval(() => this.refreshAvailability(), this.monitorIntervalMs);
+    this.monitorTimer = setInterval(() => { this.refreshAvailability(); void this.updateNetwork().catch(() => undefined); }, this.monitorIntervalMs);
     this.discoveryTimer = setInterval(() => { void this.discover().catch(() => undefined); }, this.scanIntervalMs);
     this.monitorTimer.unref();
     this.discoveryTimer.unref();
+    if (this.activeNetwork && !this.options.isAuthorizedNetworkActive) void this.discover().catch(() => undefined);
+  }
+
+  private updateNetwork(): Promise<void> {
+    if (this.networkCheck) return this.networkCheck;
+    this.networkCheck = this.resolveNetwork().finally(() => { this.networkCheck = undefined; });
+    return this.networkCheck;
+  }
+
+  private async resolveNetwork(): Promise<void> {
+    const configured = this.options.store.snapshot.network;
+    let next: AuthorizedNetwork | undefined;
+    if (configured && this.options.isAuthorizedNetworkActive) {
+      if (this.options.isAuthorizedNetworkActive(configured)) next = configured;
+    } else if (configured) {
+      const addresses = await (this.options.ethernetAddresses ?? physicalEthernetAddresses)();
+      const selected = selectAuthorizedEthernet(configured, addresses, this.pinnedInterfaceIndex);
+      if (selected) {
+        this.pinnedInterfaceIndex ??= selected.interfaceIndex;
+        next = { localAddress: selected.address, netmask: configured.netmask };
+      }
+    }
+    if (this.closed || JSON.stringify(next) === JSON.stringify(this.activeNetwork)) return;
+    this.activeNetwork = next;
+    this.networkRevision += 1;
+    this.candidates.clear();
+    for (const state of this.states.values()) this.setStatus(state, 'offline', 'network_unavailable');
+    const task = this.syncQueue.then(async () => {
+      const states = [...this.states.values()];
+      this.states.clear();
+      await Promise.all(states.map(state => this.closeState(state)));
+      await this.reconcile(this.options.store.snapshot.registrations);
+    });
+    this.syncQueue = task.catch(() => undefined);
+    await task;
+    if (next && !this.closed && this.states.size > 0) {
+      if (this.scanTask) this.rescanAfterCurrent = true;
+      else void this.discover().catch(() => undefined);
+    }
   }
 
   listDevices(registrations: readonly DeviceRegistration[]): readonly Device[] {
@@ -305,6 +343,10 @@ export class DeviceRuntime {
     this.scanTask = task;
     void task.finally(() => {
       if (this.scanTask === task) this.scanTask = undefined;
+      if (this.rescanAfterCurrent) {
+        this.rescanAfterCurrent = false;
+        if (!this.closed && this.activeNetwork) void this.discover().catch(() => undefined);
+      }
     }).catch(() => undefined);
     return task;
   }
@@ -323,6 +365,7 @@ export class DeviceRuntime {
     this.closed = true;
     clearInterval(this.monitorTimer);
     clearInterval(this.discoveryTimer);
+    await this.networkCheck?.catch(() => undefined);
     await this.scanTask?.catch(() => undefined);
     await this.syncQueue;
     const states = [...this.states.values()];
@@ -333,12 +376,13 @@ export class DeviceRuntime {
 
   private async runDiscovery(): Promise<readonly RuntimeCandidate[]> {
     const snapshot = this.options.store.snapshot;
-    const network = snapshot.network;
-    if (!network || !this.networkActive(network)) throw new Error('Authorized network is unavailable');
+    const network = this.activeNetwork;
+    if (!network) throw new Error('Authorized network is unavailable');
+    const networkRevision = this.networkRevision;
     const registered = snapshot.registrations;
     if (registered.length === 0) return [];
     const result = await this.scanner(network.localAddress, network.netmask, expectedIdentities(registered));
-    if (this.closed) return [];
+    if (this.closed || networkRevision !== this.networkRevision) return [];
     const changed = new Map<string, DiscoveredTuyaDevice>();
     const newCandidates: RuntimeCandidate[] = [];
     this.candidates.clear();
@@ -412,12 +456,16 @@ export class DeviceRuntime {
     };
     this.states.set(registration.publicId, state);
 
-    const network = this.options.store.snapshot.network;
-    if (!network || !identity.host || !identity.version || !identity.deviceId) {
+    const network = this.activeNetwork;
+    if (!identity.host || !identity.version || !identity.deviceId || !this.options.store.snapshot.network) {
       this.setStatus(state, 'offline', 'configuration_incomplete');
       return;
     }
-    if (!this.networkActive(network) || !isPrivateOnSubnet(identity.host, network.localAddress, network.netmask)) {
+    if (!network) {
+      this.setStatus(state, 'offline', 'network_unavailable');
+      return;
+    }
+    if (!isPrivateOnSubnet(identity.host, network.localAddress, network.netmask)) {
       this.setStatus(state, 'offline', 'network_unavailable');
       return;
     }
@@ -435,12 +483,18 @@ export class DeviceRuntime {
       return;
     }
 
+    if (this.closed || this.activeNetwork !== network || this.states.get(registration.publicId) !== state) {
+      key.fill(0);
+      return;
+    }
+
     try {
       const clientOptions: RuntimeClientOptions = {
         deviceId: identity.deviceId,
         host: identity.host,
         version: identity.version,
         localKey: key.toString('ascii'),
+        localAddress: network.localAddress,
       };
       const client = this.clientFactory(clientOptions);
       state.client = client;

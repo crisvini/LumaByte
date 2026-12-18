@@ -957,13 +957,21 @@ test('starts the physical-confirmation timeout after the write and first read co
     await context.runtime.start();
     const client = context.clients[0]!;
     client.emit({ '20': true, '21': 'white', '22': 400, '23': 650 });
+    let releaseWrite!: () => void;
+    let markWriteStarted!: () => void;
+    const writeStarted = new Promise<void>(resolve => { markWriteStarted = resolve; });
+    const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
     client.writeBehavior = async points => {
-      await new Promise(resolve => setTimeout(resolve, 80));
+      markWriteStarted();
+      await writeGate;
       client.emit(points);
     };
     commandApi(context.runtime).submitCommand('slow-ack-command', registration.publicId, { type: 'power', value: false });
-    await new Promise(resolve => setTimeout(resolve, 40));
-    assert.equal(commandApi(context.runtime).commandResults().find(item => item.commandId === 'slow-ack-command')?.status, 'pending');
+    await writeStarted;
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const pending = commandApi(context.runtime).commandResults().find(item => item.commandId === 'slow-ack-command')?.status;
+    releaseWrite();
+    assert.equal(pending, 'pending');
     await waitForCommand(context.runtime, 'slow-ack-command', 'confirmed');
   } finally {
     await context.close();
@@ -1041,5 +1049,39 @@ test('coalesces concurrent discovery requests into one bounded scan', async () =
     assert.equal(scanCount, 1);
   } finally {
     await context.close();
+  }
+});
+
+test('rebinds and rediscovers after a DHCP address change without replaying commands', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lumabyte-dhcp-'));
+  const store = await StateStore.open({ directory, server: { mode: 'development', host: '127.0.0.1', port: 4781 } });
+  await store.update(snapshot => ({ ...snapshot, network, registrations: [registration] }));
+  let address = '192.168.68.72';
+  const clients: FakeClient[] = [];
+  const boundAddresses: (string | undefined)[] = [];
+  const scans: string[] = [];
+  const runtime = new DeviceRuntime({
+    store,
+    credentialReader: { async read() { return Buffer.from('1234567890abcdef'); } },
+    ethernetAddresses: async () => [{ interfaceIndex: 5, address, prefixLength: 22 }],
+    clientFactory: options => { boundAddresses.push(options.localAddress); const client = new FakeClient(); clients.push(client); return client; },
+    scan: async local => { scans.push(local); return { accepted: new Map(), mismatches: new Map(), unverified: new Map() }; },
+    monitorIntervalMs: 20,
+    scanIntervalMs: 60_000,
+  });
+  try {
+    await runtime.start();
+    address = '192.168.69.20';
+    const deadline = Date.now() + 2_000;
+    while ((clients.length < 2 || !scans.includes(address)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(boundAddresses, ['192.168.68.72', '192.168.69.20']);
+    assert.equal(clients[0]!.closed, true);
+    assert.ok(scans.includes(address));
+    assert.ok(clients.every(client => client.writes.length === 0));
+    assert.equal(store.snapshot.network?.localAddress, '192.168.68.72');
+  } finally {
+    await runtime.close();
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

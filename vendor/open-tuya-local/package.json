@@ -1,0 +1,45 @@
+{
+  "name": "@open-tuya/local",
+  "version": "0.2.2",
+  "description": "Unofficial client for the Tuya local protocol: discover Tuya devices on the LAN, and read and write their data points with no cloud.",
+  "keywords": [
+    "tuya",
+    "tuya-local",
+    "localtuya",
+    "local-control",
+    "local-api",
+    "lan",
+    "smart-life",
+    "home-automation",
+    "smart-home",
+    "tuya-protocol",
+    "tuya-discovery",
+    "iot",
+    "nodejs",
+    "typescript",
+    "open-tuya"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/cheziyi/open-tuya/tree/main/packages/local#readme",
+  "bugs": "https://github.com/cheziyi/open-tuya/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cheziyi/open-tuya.git",
+    "directory": "packages/local"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/__tests__"
+  ],
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "dependencies": {
+    "@open-tuya/core": "^0.2.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
