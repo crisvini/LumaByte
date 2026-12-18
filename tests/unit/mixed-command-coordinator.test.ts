@@ -126,6 +126,21 @@ test('reports acknowledged when lamp confirmation and keyboard protocol acknowle
   expect(operation?.members[1]?.observation).toEqual({ status: 'unknown' });
 });
 
+test('does not report an incomplete keyboard frame as acknowledged', async () => {
+  const context = harness({
+    applyKeyboard: async () => ({ ...keyboardResult('acknowledged'), acknowledgedReports: 6, acknowledgement: 'partial' }),
+  });
+  context.coordinator.submit('incomplete', { type: 'keyboard', keyboardId: keyboard },
+    { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  await new Promise(resolve => setImmediate(resolve));
+
+  expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
+    status: 'failed',
+    message: 'The keyboard did not acknowledge the complete RGB frame.',
+    observation: { status: 'unknown' },
+  });
+});
+
 test('keeps accepted membership stable when the saved group changes after acceptance', () => {
   const context = harness();
   const membership: GroupMember[] = [{ type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard }];

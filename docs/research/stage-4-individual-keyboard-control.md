@@ -1,5 +1,11 @@
 # Stage 4 — Individual keyboard control
 
+## Follow-up preflight — 2026-12-17
+
+The physical keyboard again connected through the existing manager in a read-only preflight. No lighting reports were sent. The development store had no registered lamps or keyboards. The real execution adapter and identity binding are still absent, so this preflight does not establish application discovery, registration, or control. Physical Stage 4 and Stage 5 validation remains incomplete.
+
+The coordinator now rejects an inconsistent keyboard result that claims acknowledgement without seven complete report acknowledgements. This is a fixture-tested result validation improvement, not evidence of physical acknowledgements.
+
 ## Validation status — 2026-12-17
 
 Stage 4 remains incomplete. The owner authorized an individual keyboard browser test with the qualified temporary `#FE0000` frame. A read-only preflight opened the real Mancer Ghoul MK2 through `PeripheralManager` and the Windows HID transport, with zero Output reports. In a separate isolated application composition using the real Fastify server, real `DeviceRuntime`, existing coordinator, and Chromium, the interface displayed no keyboard candidates even while the independently started manager was connected. The isolated development data contained no device registrations; production data and the production service were not used.

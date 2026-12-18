@@ -104,6 +104,8 @@ function lampStatusMessage(status: MixedMemberStatus): string | undefined {
 function keyboardStatus(result: KeyboardRgbOperationResult): MixedMemberStatus {
   if (result.errorCode === 'unsupported-rgb') return 'unsupported';
   if (result.errorCode === 'disconnected' || result.errorCode === 'busy') return 'unavailable';
+  if (result.state === 'acknowledged' && (result.acknowledgement !== 'complete' ||
+      result.acknowledgedReports !== 7 || result.errorCode !== null)) return 'failed';
   return mapKeyboardStatus(result.state);
 }
 
@@ -112,7 +114,7 @@ function keyboardStatusMessage(result: KeyboardRgbOperationResult): string | und
   if (result.errorCode === 'disconnected') return 'The keyboard disconnected before the frame completed.';
   if (result.errorCode === 'busy') return 'The keyboard is busy with another lighting operation.';
   if (result.state === 'superseded') return 'A newer keyboard color request replaced this pending frame.';
-  if (result.state === 'failed') return 'The keyboard did not acknowledge the complete RGB frame.';
+  if (keyboardStatus(result) === 'failed') return 'The keyboard did not acknowledge the complete RGB frame.';
   return undefined;
 }
 
