@@ -268,7 +268,7 @@ The owner subsequently confirmed disconnecting and reconnecting the cable, then 
 
 ---
 
-## Final Stage 2 disposition — 2026-12-17
+## Prior Stage 2 disposition — 2026-12-17
 
 ### Test D — `WAIVED_BY_OWNER`
 
@@ -299,4 +299,28 @@ The production service, scheduled task, and port 4780 were not used or changed. 
 
 ### Current Stage 2 status
 
-**Stage 2 remains incomplete because Test E failed before graceful application shutdown.** Test D is `WAIVED_BY_OWNER`, not passed. Its original failure is retained, and physical disconnect behavior remains unverified after the correction. The existing automated disconnect and no-replay regressions passed. Keep continuous RGB disabled; only temporary single-frame `#FE0000` remains qualified. The 3,000 ms physical duration boundary and visual restoration timing remain unmeasured. Unsupported colors and effects remain disabled, and the Session 0 vendor HID gate stays assigned to Stage 7.
+**Stage 2 remained incomplete at that time because Test E failed before graceful application shutdown.** Test D is `WAIVED_BY_OWNER`, not passed. Its original failure is retained, and physical disconnect behavior remains unverified after the correction. The existing automated disconnect and no-replay regressions passed. The current disposition follows below.
+
+## Corrected Test E and restricted Stage 2 closure — 2026-12-17
+
+The owner explicitly authorized one new physical shutdown execution using the same bounded profile: `#FE0000`, 3,000 ms maximum duration, at most two frames, 1,200 ms between frame starts, a 200 ms report timeout and a 1,000 ms frame deadline. The earlier unacknowledged report remains uncertain; the earlier failed operation was not resumed or retried.
+
+The corrected isolated harness starts the real `PeripheralManager` and a Fastify application built with `buildServer`, without opening a listener or using the production service. After the manager records the first complete frame, the harness notifies its parent only after entering the inter-frame wait. The parent sends an IPC shutdown message, which calls `server.close()` and awaits the real Fastify close hook wired to `PeripheralManager.stop()`. It does not use a signal or forced termination to trigger application shutdown. The normal production server currently does not compose the keyboard manager, so this validates the isolated application composition, not the running production service. Before accessing hardware, the same parent/child IPC and close-hook path passed with a simulated HID transport.
+
+| Physical evidence | Result |
+| --- | --- |
+| Transport and context | Real Windows HID transport and native x64 helper, interactive nonzero Windows session; no competing GHOUL, OpenRGB or SignalRGB process detected |
+| Requested and encoded RGB | `#FE0000` / `#FE0000` |
+| Before shutdown | One frame attempted and acknowledged; seven reports submitted and seven correlated ACKs validated by the manager |
+| Shutdown | IPC received while the manager was waiting for its next frame; Fastify close hook ran and the manager returned `cancelled` with shutdown as the reason |
+| Later output | Seven total submissions, including after an additional 1,300 ms observation window; no second frame, retry, replay or restoration command |
+| Cleanup | 5.19 ms from IPC receipt through application close; transport abort completed and awaited helper termination; manager ended disconnected |
+| Timing | 85.03 ms transmission and 89.05 ms operation through cleanup, as measured by the manager; the 3,000 ms duration boundary was not reached |
+| Release and reinitialization | A fresh read-only manager initialization reopened the verified collection, waited 1,300 ms and submitted zero reports, then closed; the isolated Node process exited normally with code zero |
+| Visual and typing evidence | No owner observation was reported for this run; visible color, restoration and typing are not claimed |
+
+The existing transport cancellation path force-terminates its native helper during `abort()` and waits for its exit; the application itself was shut down through IPC and its close hook. Successful reopening provides evidence of handle release after cleanup, not a measured physical restoration time. The interrupted in-flight-report shutdown scenario remains unverified physically; this execution intentionally cancelled between complete frames.
+
+The focused automated checks passed: simulation harness, 80 PeripheralManager and Windows HID transport tests, all seven native removal lifecycle cases, strict typecheck, lint, and native x64 helper build. No broad test campaign was run for this closure.
+
+**Stage 2 is closed only under the owner's restricted validation scope.** Test D remains `WAIVED_BY_OWNER`, not passed: the original failure remains above, and physical disconnect behavior was not revalidated after the native fix. The physical 3,000 ms duration boundary and visual restoration timing remain unmeasured. Continuous RGB stays disabled in the capability profile and production composition. Only temporary single-frame `#FE0000` remains qualified; other colors and advanced controls remain unverified. Ongoing RGB and Stage 5 shared-color release gates remain open, and the separate Session 0 production vendor HID gate remains assigned to Stage 7. No subsequent stage, merge or push is authorized by this closure.
