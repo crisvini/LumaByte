@@ -439,9 +439,9 @@ describe('PeripheralManager', () => {
     const manager = managerFor(transport);
     await manager.start();
 
-    const unsupported = await manager.applyTemporaryRgb({ r: 255, g: 0, b: 0 });
+    const unsupported = await manager.applyTemporaryRgb({ r: 0, g: 0, b: 0 });
     expect(unsupported).toMatchObject({
-      state: 'failed', errorCode: 'unsupported-rgb', requestedRgb: { r: 255, g: 0, b: 0 }, encodedRgb: null,
+      state: 'failed', errorCode: 'unsupported-rgb', requestedRgb: { r: 0, g: 0, b: 0 }, encodedRgb: null,
     });
     const invalid = await manager.applyTemporaryRgb({ r: 2.5, g: 0, b: 0 });
     expect(invalid).toMatchObject({ state: 'failed', errorCode: 'invalid-rgb', requestedRgb: null });
@@ -449,6 +449,67 @@ describe('PeripheralManager', () => {
     await manager.stop();
     expect(await manager.applyTemporaryRgb(red)).toMatchObject({ state: 'failed', errorCode: 'shutdown' });
     expect(transport.reportsSent).toBe(0);
+  });
+
+  it('accepts a nonblack RGB value only when the verified channel range is configured', async () => {
+    const transport = new FakeHidTransport();
+    const manager = new PeripheralManager({
+      transport,
+      pollIntervalMs: 60_000,
+      rgbCapabilities: {
+        temporary: true,
+        supportedColors: [],
+        supportedRange: { minimum: 0, maximum: 255, blackSupported: false },
+      },
+    });
+    await manager.start();
+
+    await expect(manager.applyTemporaryRgb({ r: 255, g: 255, b: 255 })).resolves.toMatchObject({
+      state: 'acknowledged', requestedRgb: { r: 255, g: 255, b: 255 },
+      encodedRgb: { r: 255, g: 255, b: 255 }, reportsSubmitted: 7, acknowledgedReports: 7,
+    });
+    await expect(manager.applyTemporaryRgb({ r: 0, g: 0, b: 0 })).resolves.toMatchObject({
+      state: 'failed', errorCode: 'unsupported-rgb', reportsSubmitted: 0,
+    });
+    expect(transport.reportsSent).toBe(7);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('releases a completed single-frame queue before a read-only reconnect and bounded follow-up', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 3_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 1_200,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const temporary = await manager.applyTemporaryRgb(red);
+    expect(temporary).toMatchObject({ state: 'acknowledged', reportsSubmitted: 7, acknowledgedReports: 7 });
+    await manager.pollNow();
+    expect(manager.snapshot.state).toBe('connected');
+    const bounded = await manager.applyContinuousRgb(red);
+
+    expect(bounded).toMatchObject({
+      state: 'succeeded', stopReason: 'duration-limit', framesAttempted: 2,
+      framesAcknowledged: 2, reportsAcknowledged: 14,
+    });
+    expect(transport.reportsSent).toBe(21);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
   });
 
   it('supersedes eligible pending requests and never overlaps complete frames', async () => {

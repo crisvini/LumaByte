@@ -27,7 +27,8 @@ const candidate: DiscoveryCandidate = { id: candidateId, alias: 'bulb-1', name: 
 const keyboardId = 'ab5cf648-5f43-4b26-9a4a-684e073f8c01';
 const keyboard: PeripheralRegistration = {
   id: keyboardId, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
-  capabilities: { rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true }, effects: false, brightness: false, speed: false },
+  capabilities: { rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true }, effects: false,
+    brightness: false, speed: false, direction: false, lightingPower: false },
 };
 
 function renderManagement({ initialTab = 'devices', devices = [lamp], keyboards = [], groups = [], presets = [], favoriteDeviceIds = [], ...callbacks }: {

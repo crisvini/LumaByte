@@ -24,9 +24,10 @@ export function mixedRgbMemberStates(
       };
     }
     const peripheral = peripherals.find(item => item.id === member.id);
+    const rgb = peripheral?.capabilities.rgb;
     return {
       member,
-      supportsRgb: (peripheral?.capabilities.rgb.supportedColors.length ?? 0) > 0,
+      supportsRgb: Boolean(rgb?.temporary && (rgb.supportedColors.length > 0 || rgb.supportedRange)),
       availability: peripheral?.availability ?? 'unknown',
       // Peripheral contracts deliberately expose no current color readback.
       observedColor: null,

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
 import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, GroupMember, LightingCommand, LightingState, MixedCommandResult, OperationTarget, PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
-import { verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
+import { ghoulMk2Capabilities, verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import {
   isEmptyObject,
@@ -250,12 +250,7 @@ function normalizedDevices(services: ApiServices, snapshot: AppSnapshot): readon
 }
 
 function publicPeripheralCapabilities(): PeripheralCapabilities {
-  return {
-    rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
-    effects: false,
-    brightness: false,
-    speed: false,
-  };
+  return ghoulMk2Capabilities;
 }
 
 function normalizedPeripherals(

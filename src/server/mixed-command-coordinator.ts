@@ -11,8 +11,10 @@ import type {
   PhysicalObservation,
   PeripheralCapabilities,
   PeripheralDiscoveryCandidate,
+  RgbChannelRange,
   RgbColor,
 } from '../shared/contracts.js';
+import { peripheralSupportsRgb } from '../shared/capabilities.js';
 import type { KeyboardRgbOperationResult } from './peripherals/peripheral-manager.js';
 import type { StoredPeripheralRegistration } from './state-schema.js';
 
@@ -22,6 +24,7 @@ export interface PrivatePeripheralCandidate {
   readonly identityFingerprint: string;
   readonly model: 'Mancer Ghoul MK2';
   readonly supportedColors: readonly RgbColor[];
+  readonly supportedRange?: RgbChannelRange;
 }
 
 export interface PeripheralExecutionPort {
@@ -30,6 +33,7 @@ export interface PeripheralExecutionPort {
   currentGeneration(): number;
   listCandidates(): readonly PrivatePeripheralCandidate[];
   getConnectionState(peripheralId: string): 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
+  supportsColor(peripheralId: string, color: RgbColor): boolean;
   applyTemporaryRgb(
     peripheralId: string,
     color: RgbColor,
@@ -58,10 +62,6 @@ const qualifiedColor: RgbColor = Object.freeze({ red: 254, green: 0, blue: 0 });
 
 function copyColor(color: RgbColor): RgbColor {
   return { red: color.red, green: color.green, blue: color.blue };
-}
-
-function colorEquals(left: RgbColor, right: RgbColor): boolean {
-  return left.red === right.red && left.green === right.green && left.blue === right.blue;
 }
 
 function validKeyboardAcknowledgementCount(value: number | undefined): value is number {
@@ -307,15 +307,25 @@ export class MixedCommandCoordinator {
       .filter(candidate => candidate.generation === runtime.currentGeneration() &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate.id) &&
         /^hmac-sha256:[0-9a-f]{64}$/i.test(candidate.identityFingerprint) &&
-        candidate.supportedColors.some(color => colorEquals(color, qualifiedColor)))
+        peripheralSupportsRgb({
+          temporary: true,
+          supportedColors: candidate.supportedColors,
+          ...(candidate.supportedRange && { supportedRange: candidate.supportedRange }),
+        }, qualifiedColor))
       .map(candidate => ({
         id: candidate.id,
         model: candidate.model,
         capabilities: {
-          rgb: { supportedColors: [copyColor(qualifiedColor)], temporary: true as const },
+          rgb: {
+            supportedColors: candidate.supportedColors.map(copyColor),
+            temporary: true as const,
+            ...(candidate.supportedRange && { supportedRange: { ...candidate.supportedRange } }),
+          },
           effects: false as const,
           brightness: false as const,
           speed: false as const,
+          direction: false as const,
+          lightingPower: false as const,
         } satisfies PeripheralCapabilities,
       }));
   }
@@ -359,7 +369,7 @@ export class MixedCommandCoordinator {
       this.updateMember(operationId, member, 'unsupported', 'Keyboard action is not supported');
       return;
     }
-    if (!color || !colorEquals(color, qualifiedColor)) {
+    if (!color || !runtime.supportsColor(member.id, color)) {
       this.updateMember(operationId, member, 'unsupported', 'The keyboard does not support the requested RGB value');
       return;
     }

@@ -1,5 +1,7 @@
 # Stage 5 — Mixed Group Control
 
+The initial validation findings below are preserved as dated history. Subsequent physical and real-application follow-ups in this record complete the Stage 5 criteria.
+
 **Review status:** complete. The all-member real browser mixed RGB operation, bounded continuous RGB duration and cancellation checks, owner visual observations, natural restoration, and normal typing criteria passed. Production keyboard enablement and production continuous RGB remain blocked by the separate Stage 7 Session 0 gate.
 
 ## Combined Stage 4 and 5 validation attempt — 2026-12-17
@@ -16,7 +18,7 @@ The focused fixture checks passed: 107 Vitest tests across six files, 17 backend
 - Mixed RGB aggregation reports `Uniform`, `Mixed`, `Unknown`, `Unavailable`, or `Not applicable` from applicable members' online state and observed RGB values. Keyboard protocol acknowledgements do not supply an observed color.
 - The group view and responsive controls identify lamps and keyboards separately. Per-member rows show connection, requested color, operation state, and the applicable result or safe reason. The UI labels every mixed-group RGB request as a temporary whole-board keyboard override and explains that lamps keep native color behavior.
 
-## Current keyboard limitation
+## Stage 5 keyboard capability at that stage
 
 The capability profile permits only `#FE0000` for the single temporary whole-board RGB frame. The implementation does not clamp or replace other requested colors; it reports those keyboard members as `unsupported` while compatible lamp members still receive the exact requested color. The group and public API paths still send one frame per explicit request and do not select an effect. The internal bounded continuous sender remains disabled in production and is not exposed by the capability profile. It rejects requests without explicit validated configuration. The authorized qualification profile is 3,000 ms, at most two frames, and 1,200 ms between frame starts. When the frame cap is reached, the manager sends no more reports but continues bounded connection checks and remains cancellable until the duration deadline; the result separately timestamps the final transmission and operation cleanup. This software correction does not establish visible duration or safe physical restoration.
 
@@ -73,3 +75,5 @@ Under the owner's explicit authorization, the production backend was gracefully 
 The real headed Chromium application submitted one shared `#FE0000` request for both lamps and the keyboard. Public operation ID: `31feca2c-c028-4f0b-a69f-f0202831448a`. The terminal normalized result was `acknowledged`, with independent member results: LED BULB W5K `confirmed`, Luminaria A60 `confirmed`, and Ghoul MK2 validation `acknowledged` with `keyboardAcknowledgedReports: 7`. Both lamp states were powered, in color mode, and read back as full red (`255,0,0`); Tuya's observed full-red value is 255 while the exact requested and keyboard-qualified color remained `#FE0000` (`254,0,0`). The browser displayed the same shared operation result and explicitly kept the keyboard color observation `unknown`.
 
 After this operation the existing production task was started through the same installed management script. Read-only checks confirmed the owned AtLogon/Password task was Running and owned the only listener on loopback port 4780, health was `ok`, and both lamps were online with known states. The production keyboard path remained disabled. No CCT test, Stage 4 test, Test D, or Test E was repeated; the previous CCT record and the Stage 2 restricted closure are preserved.
+
+This final real-application run resolves the earlier all-member validation gap: both lamp members confirmed and the keyboard acknowledged all seven reports for the shared operation. Together with the bounded-duration and cancellation evidence above, the Stage 5 temporary mixed-color implementation is complete. The keyboard's physical RGB observation remains separate from its protocol ACK. Stage 6 later expanded the keyboard's temporary color profile; it did not alter this mixed-group behavior or make effects group-addressable.

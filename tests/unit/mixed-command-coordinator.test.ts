@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest';
-import type { CommandResult, CommandTarget, DeviceCommand, GroupMember, RgbColor } from '../../src/shared/contracts.js';
+import type { CommandResult, CommandTarget, DeviceCommand, GroupMember, RgbChannelRange, RgbColor } from '../../src/shared/contracts.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from '../../src/server/mixed-command-coordinator.js';
 import type { KeyboardRgbOperationResult } from '../../src/server/peripherals/peripheral-manager.js';
+import { peripheralSupportsRgb } from '../../src/shared/capabilities.js';
 
 const lampOne = '00000000-0000-4000-8000-000000000001';
 const lampTwo = '00000000-0000-4000-8000-000000000002';
@@ -41,6 +42,7 @@ function harness(options: {
   readonly enabled?: boolean;
   readonly connection?: 'connected' | 'disconnected' | 'unavailable';
   readonly historyLimit?: number;
+  readonly supportedRange?: RgbChannelRange;
   readonly submitLamp?: (id: string, commandId: string, action: DeviceCommand) => CommandResult | undefined;
   readonly applyKeyboard?: PeripheralExecutionPort['applyTemporaryRgb'];
 } = {}) {
@@ -67,8 +69,14 @@ function harness(options: {
       identityFingerprint: `hmac-sha256:${'c'.repeat(64)}`,
       model: 'Mancer Ghoul MK2',
       supportedColors: [red],
+      ...(options.supportedRange && { supportedRange: options.supportedRange }),
     }],
     getConnectionState: () => options.connection ?? 'connected',
+    supportsColor: (_id, color) => peripheralSupportsRgb({
+      temporary: true,
+      supportedColors: [red],
+      ...(options.supportedRange && { supportedRange: options.supportedRange }),
+    }, color),
     applyTemporaryRgb: async (id, color, onProgress) => {
       keyboardCalls.push({ id, color });
       onProgress?.(keyboardResult('transmitting', color));
@@ -88,6 +96,31 @@ function harness(options: {
     setGeneration(value: number) { currentGeneration = value; },
   };
 }
+
+test('shares a qualified RGB range with one keyboard and keeps black unsupported per member', async () => {
+  const context = harness({ supportedRange: { minimum: 0, maximum: 255, blackSupported: false } });
+  const white: RgbColor = { red: 255, green: 255, blue: 255 };
+  const whiteOperation = context.coordinator.submit('range-white', target, { type: 'color', color: white }, [
+    { type: 'lamp', id: lampOne }, { type: 'keyboard', id: keyboard },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  const whiteResult = context.coordinator.operationResults().find(result => result.operationId === 'range-white');
+
+  expect(whiteOperation?.members).toHaveLength(2);
+  expect(whiteResult?.members.map(member => member.status)).toEqual(['requested', 'acknowledged']);
+  expect(context.keyboardCalls).toEqual([{ id: keyboard, color: white }]);
+  expect(context.coordinator.listPublicCandidates()[0]?.capabilities.rgb.supportedRange).toEqual({
+    minimum: 0, maximum: 255, blackSupported: false,
+  });
+
+  const blackOperation = context.coordinator.submit('range-black', target, { type: 'color', color: { red: 0, green: 0, blue: 0 } }, [
+    { type: 'lamp', id: lampTwo }, { type: 'keyboard', id: keyboard },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(blackOperation?.members.map(member => member.status)).toEqual(['requested', 'unsupported']);
+  expect(context.keyboardCalls).toHaveLength(1);
+  expect(context.lampCalls.map(call => call.id)).toEqual([lampOne, lampTwo]);
+});
 
 test('dispatches one mixed color independently and reports partial failures with unknown physical observation', async () => {
   const context = harness({

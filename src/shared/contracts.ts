@@ -29,6 +29,12 @@ export interface RgbColor {
   readonly blue: number;
 }
 
+export interface RgbChannelRange {
+  readonly minimum: number;
+  readonly maximum: number;
+  readonly blackSupported: boolean;
+}
+
 export type LightingState =
   | {
       readonly power: boolean;
@@ -105,11 +111,14 @@ export type PeripheralConnectionState = 'connected' | 'disconnected' | 'discover
 export interface PeripheralCapabilities {
   readonly rgb: {
     readonly supportedColors: readonly RgbColor[];
+    readonly supportedRange?: RgbChannelRange;
     readonly temporary: true;
   };
   readonly effects: false;
   readonly brightness: false;
   readonly speed: false;
+  readonly direction: false;
+  readonly lightingPower: false;
 }
 
 export interface PeripheralRegistration {

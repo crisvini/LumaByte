@@ -6,6 +6,7 @@ import {
   GHOUL_MK2_CAPTURED_REPORT_CHECKSUMS,
   GHOUL_MK2_FRAME_SHA256,
   GHOUL_MK2_RGB_CAPABILITY_PROFILE,
+  formatGhoulMk2Rgb,
   GhoulMk2FrameReplyValidator,
   GhoulMk2ProtocolError,
   parseGhoulMk2HexRgb,
@@ -35,6 +36,47 @@ function expectProtocolError(operation: () => unknown, code?: string): void {
 }
 
 describe('Ghoul MK2 RGB protocol', () => {
+  it('accepts each RGB channel value from 0 through 255 with nonblack companion channels', () => {
+    for (let value = 0; value <= 0xff; value += 1) {
+      expect(validateGhoulMk2Rgb({ r: value, g: 1, b: 2 })).toEqual({ r: value, g: 1, b: 2 });
+      expect(validateGhoulMk2Rgb({ r: 1, g: value, b: 2 })).toEqual({ r: 1, g: value, b: 2 });
+      expect(validateGhoulMk2Rgb({ r: 1, g: 2, b: value })).toEqual({ r: 1, g: 2, b: value });
+    }
+    expectProtocolError(() => validateGhoulMk2Rgb({ r: 0, g: 0, b: 0 }), 'unsupported-rgb');
+  });
+
+  it.each([
+    [{ r: 255, g: 0, b: 0 }, '#FF0000'],
+    [{ r: 0, g: 255, b: 0 }, '#00FF00'],
+    [{ r: 0, g: 0, b: 255 }, '#0000FF'],
+    [{ r: 64, g: 128, b: 192 }, '#4080C0'],
+    [{ r: 1, g: 2, b: 3 }, '#010203'],
+    [{ r: 1, g: 0, b: 0 }, '#010000'],
+    [{ r: 0, g: 1, b: 0 }, '#000100'],
+    [{ r: 0, g: 0, b: 1 }, '#000001'],
+  ] as const)('builds a checksum-valid whole-board frame for %s', (rgb, expectedHex) => {
+    const frame = buildGhoulMk2RgbFrame(rgb);
+    const referencePayload = buildGhoulMk2RgbFrame({ r: 254, g: 0, b: 0 }).reports.flatMap((report, index) =>
+      [...report.subarray(8, 8 + capturedLengths[index]!)],
+    );
+    expect(frame.requestedRgb).toEqual(rgb);
+    expect(formatGhoulMk2Rgb(frame.encodedRgb)).toBe(expectedHex);
+    expect(frame.reports).toHaveLength(7);
+
+    for (const report of frame.reports) expect(validateGhoulMk2OutputReport(report)).toBeDefined();
+
+    const payload = frame.reports.flatMap((report, index) =>
+      [...report.subarray(8, 8 + capturedLengths[index]!)],
+    );
+    expect(payload).toHaveLength(384);
+    for (let slot = 0; slot < 128; slot += 1) {
+      const actual = payload.slice(slot * 3, slot * 3 + 3);
+      const reference = referencePayload.slice(slot * 3, slot * 3 + 3);
+      const active = reference[0] === 254;
+      expect(actual).toEqual(active ? [rgb.r, rgb.g, rgb.b] : [0, 0, 0]);
+    }
+  });
+
   it('reconstructs the captured seven-report FE red frame exactly', () => {
     const frame = buildGhoulMk2RgbFrame({ r: 0xfe, g: 0, b: 0 });
 
@@ -84,29 +126,21 @@ describe('Ghoul MK2 RGB protocol', () => {
     expect(frame.reports[6]!.subarray(56)).toEqual(frame.reports[5]!.subarray(56));
   });
 
-  it('keeps a red-only capability profile and rejects every unqualified sample unchanged', () => {
+  it('advertises the physically qualified nonblack byte range and keeps black unavailable', () => {
     expect(GHOUL_MK2_RGB_CAPABILITY_PROFILE).toMatchObject({
       enabled: true,
-      supportedRequestedColors: ['#FE0000'],
+      supportedRange: { minimum: 0, maximum: 255, blackSupported: false },
+      qualifiedSampleColors: ['#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001'],
       capturedTransportColors: ['#FE0000', '#00FE00', '#0000FE'],
-      visuallyObservedColors: ['#FE0000'],
+      visuallyObservedColors: ['#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001'],
       continuousTransmissionEnabled: false,
     });
     expect(parseGhoulMk2HexRgb('#fe0000')).toEqual({ r: 0xfe, g: 0, b: 0 });
     expect(validateGhoulMk2Rgb({ r: 254, g: 0, b: 0 })).toEqual({ r: 254, g: 0, b: 0 });
-
-    for (const color of [
-      { r: 255, g: 0, b: 0 },
-      { r: 0, g: 254, b: 0 },
-      { r: 0, g: 255, b: 0 },
-      { r: 0, g: 0, b: 254 },
-      { r: 0, g: 0, b: 255 },
-      { r: 0x40, g: 0x80, b: 0xc0 },
-      { r: 1, g: 2, b: 3 },
-      { r: 0, g: 0, b: 0 },
-    ]) {
-      expectProtocolError(() => validateGhoulMk2Rgb(color), 'unsupported-rgb');
+    for (const sample of GHOUL_MK2_RGB_CAPABILITY_PROFILE.qualifiedSampleColors) {
+      expect(() => parseGhoulMk2HexRgb(sample)).not.toThrow();
     }
+    expectProtocolError(() => validateGhoulMk2Rgb({ r: 0, g: 0, b: 0 }), 'unsupported-rgb');
   });
 
   it('rejects malformed, fractional, out-of-range, and non-HEX RGB inputs', () => {

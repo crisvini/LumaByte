@@ -22,7 +22,7 @@ describe('keyboard execution adapter', () => {
     expect(adapter.getConnectionState('one')).toBe('connected');
     expect(adapter.getConnectionState('other')).toBe('disconnected');
     await expect(adapter.applyTemporaryRgb('other', { red: 254, green: 0, blue: 0 })).rejects.toThrow();
-    await expect(adapter.applyTemporaryRgb('one', { red: 255, green: 0, blue: 0 })).rejects.toThrow();
+    await expect(adapter.applyTemporaryRgb('one', { red: 0, green: 0, blue: 0 })).rejects.toThrow();
     await adapter.applyTemporaryRgb('one', { red: 254, green: 0, blue: 0 });
     expect(transport.setIdentityBinding).toHaveBeenLastCalledWith(expect.any(Buffer), fingerprint);
     expect(apply).toHaveBeenCalledOnce();

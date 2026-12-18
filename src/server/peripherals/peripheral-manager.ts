@@ -1,4 +1,6 @@
 import { performance } from 'node:perf_hooks';
+import type { PeripheralCapabilities } from '../../shared/contracts.js';
+import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
 import {
   buildGhoulMk2RgbFrame,
   GhoulMk2ProtocolError,
@@ -122,6 +124,7 @@ export interface PeripheralManagerOptions {
   readonly timestampNow?: () => string;
   readonly waitUntil?: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
   readonly continuousRgbConfiguration?: ContinuousRgbSafetyConfiguration;
+  readonly rgbCapabilities?: PeripheralCapabilities['rgb'];
   readonly idFactory?: () => string;
 }
 
@@ -185,6 +188,7 @@ interface PendingRgbOperation {
   externalSignal: AbortSignal | undefined;
   externalAbort: (() => void) | undefined;
   settled: boolean;
+  resultResolved: boolean;
   preparationStarted: boolean;
   phase: 'preparing' | 'reporting' | 'finishing';
 }
@@ -199,6 +203,7 @@ export class PeripheralManager {
   private readonly timestampNow: () => string;
   private readonly waitUntil: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
   private readonly continuousRgbConfiguration: ContinuousRgbSafetyConfiguration | undefined;
+  private readonly rgbCapabilities: PeripheralCapabilities['rgb'];
   private readonly idFactory: (() => string) | undefined;
   private currentState: PeripheralState = 'disconnected';
   private generation = 0;
@@ -228,6 +233,7 @@ export class PeripheralManager {
     this.timestampNow = options.timestampNow ?? (() => new Date().toISOString());
     this.waitUntil = options.waitUntil ?? ((deadlineAt, signal) => waitUntilMonotonic(deadlineAt, this.now, signal));
     this.continuousRgbConfiguration = options.continuousRgbConfiguration;
+    this.rgbCapabilities = options.rgbCapabilities ?? ghoulMk2Capabilities.rgb;
     this.idFactory = options.idFactory;
   }
 
@@ -281,7 +287,7 @@ export class PeripheralManager {
 
     let frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
     try {
-      validateGhoulMk2Rgb(requestedRgb);
+      this.validateSupportedRgb(requestedRgb);
       frame = buildGhoulMk2RgbFrame(requestedRgb);
     } catch (error) {
       const operation = this.invalidOperation(id, generation, requestedRgb, resolve, options.onProgress);
@@ -309,6 +315,7 @@ export class PeripheralManager {
       externalSignal: options.signal,
       externalAbort: undefined,
       settled: false,
+      resultResolved: false,
       preparationStarted: false,
       phase: 'preparing',
     };
@@ -375,7 +382,7 @@ export class PeripheralManager {
       return Promise.resolve(rejectedContinuousResult(id, this.generation, protocolOperationError(error), null));
     }
     try {
-      validateGhoulMk2Rgb(requestedRgb);
+      this.validateSupportedRgb(requestedRgb);
     } catch (error) {
       return Promise.resolve(rejectedContinuousResult(
         id,
@@ -616,6 +623,7 @@ export class PeripheralManager {
     this.activeTask = this.executeOperation(operation).finally(() => {
       if (this.activeOperation === operation) this.activeOperation = undefined;
       this.activeTask = undefined;
+      if (operation.settled) this.resolveOperation(operation);
       this.pumpQueue();
     });
   }
@@ -1149,6 +1157,7 @@ export class PeripheralManager {
       externalSignal: undefined,
       externalAbort: undefined,
       settled: false,
+      resultResolved: false,
       preparationStarted: false,
       phase: 'preparing',
     };
@@ -1172,8 +1181,14 @@ export class PeripheralManager {
       if (operation.externalSignal && operation.externalAbort) {
         operation.externalSignal.removeEventListener('abort', operation.externalAbort);
       }
-      operation.resolve(this.operationSnapshot(operation));
+      if (this.activeOperation !== operation) this.resolveOperation(operation);
     }
+  }
+
+  private resolveOperation(operation: PendingRgbOperation): void {
+    if (operation.resultResolved) return;
+    operation.resultResolved = true;
+    operation.resolve(this.operationSnapshot(operation));
   }
 
   private operationSnapshot(operation: PendingRgbOperation): KeyboardRgbOperationResult {
@@ -1214,6 +1229,14 @@ export class PeripheralManager {
     } catch {
       // Per-request observers cannot change queue ordering, USB output, or command results.
     }
+  }
+
+  private validateSupportedRgb(value: unknown): GhoulMk2Rgb {
+    const rgb = validateGhoulMk2Rgb(value);
+    if (!peripheralSupportsRgb(this.rgbCapabilities, { red: rgb.r, green: rgb.g, blue: rgb.b })) {
+      throw new GhoulMk2ProtocolError('unsupported-rgb');
+    }
+    return rgb;
   }
 
   private transition(state: PeripheralState): void {

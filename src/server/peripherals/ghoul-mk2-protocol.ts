@@ -23,11 +23,16 @@ export class GhoulMk2ProtocolError extends Error {
 }
 
 export const GHOUL_MK2_RGB_CAPABILITY_PROFILE = Object.freeze({
-  name: 'ghoul-mk2-temporary-captured-red',
+  name: 'ghoul-mk2-temporary-nonblack-full-byte-range',
   enabled: true,
-  supportedRequestedColors: Object.freeze(['#FE0000']),
+  supportedRange: Object.freeze({ minimum: 0, maximum: 255, blackSupported: false }),
+  qualifiedSampleColors: Object.freeze([
+    '#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001',
+  ]),
   capturedTransportColors: Object.freeze(['#FE0000', '#00FE00', '#0000FE']),
-  visuallyObservedColors: Object.freeze(['#FE0000']),
+  visuallyObservedColors: Object.freeze([
+    '#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001',
+  ]),
   continuousTransmissionEnabled: false,
 });
 
@@ -69,7 +74,7 @@ export function parseGhoulMk2HexRgb(value: unknown): GhoulMk2Rgb {
 
 export function validateGhoulMk2Rgb(value: unknown): GhoulMk2Rgb {
   const rgb = normalizeGhoulMk2Rgb(value);
-  if (rgb.r !== 0xfe || rgb.g !== 0 || rgb.b !== 0) {
+  if (rgb.r === 0 && rgb.g === 0 && rgb.b === 0) {
     throw new GhoulMk2ProtocolError('unsupported-rgb');
   }
   return rgb;

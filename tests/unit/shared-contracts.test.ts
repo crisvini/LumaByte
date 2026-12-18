@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import type { CommandMemberStatus, CommandResult, CommandTarget, Device, Group, MixedCommandResult, PeripheralDiscoveryCandidate, Preset } from '../../src/shared/contracts.js';
-import { verifiedLampCapabilities } from '../../src/shared/capabilities.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, Device, Group, MixedCommandResult, PeripheralDiscoveryCandidate, PeripheralCapabilities, Preset } from '../../src/shared/contracts.js';
+import { ghoulMk2Capabilities, peripheralSupportsRgb, verifiedLampCapabilities } from '../../src/shared/capabilities.js';
 import { isValidLightingState } from '../../src/server/state-schema.js';
 
 test('exposes only physically proven lamp capabilities', () => {
@@ -20,6 +20,28 @@ test('exposes only physically proven lamp capabilities', () => {
       },
     });
   }
+});
+
+test('validates RGB colors against the declared profile and keeps lighting off unsupported', () => {
+  const colorRange: PeripheralCapabilities['rgb'] = {
+    temporary: true,
+    supportedColors: [{ red: 254, green: 0, blue: 0 }],
+    supportedRange: { minimum: 0, maximum: 255, blackSupported: false },
+  };
+
+  expect(ghoulMk2Capabilities.rgb).toMatchObject({
+    supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false }, temporary: true,
+  });
+  for (const value of [0, 1, 254, 255]) {
+    expect(peripheralSupportsRgb(ghoulMk2Capabilities.rgb, { red: value, green: 1, blue: 0 })).toBe(true);
+  }
+  expect(peripheralSupportsRgb(ghoulMk2Capabilities.rgb, { red: 255, green: 255, blue: 255 })).toBe(true);
+  expect(peripheralSupportsRgb(ghoulMk2Capabilities.rgb, { red: 0, green: 0, blue: 0 })).toBe(false);
+  expect(peripheralSupportsRgb(colorRange, { red: 255, green: 255, blue: 255 })).toBe(true);
+  expect(peripheralSupportsRgb(colorRange, { red: 0, green: 0, blue: 0 })).toBe(false);
+  expect(peripheralSupportsRgb(colorRange, { red: 1, green: 2, blue: 3 })).toBe(true);
+  expect(peripheralSupportsRgb(colorRange, { red: 256, green: 0, blue: 0 })).toBe(false);
+  expect(ghoulMk2Capabilities).toMatchObject({ effects: false, brightness: false, speed: false, direction: false, lightingPower: false });
 });
 
 test('requires independent color brightness in normalized lighting states', () => {
@@ -85,6 +107,8 @@ test('models typed peripheral membership, qualified RGB capabilities, acknowledg
       effects: false,
       brightness: false,
       speed: false,
+      direction: false,
+      lightingPower: false,
     },
   };
   const operation: MixedCommandResult = {

@@ -1,12 +1,11 @@
 ﻿import { randomUUID } from 'node:crypto';
 import type { RgbColor } from '../../shared/contracts.js';
+import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
 import type { PeripheralExecutionPort, PrivatePeripheralCandidate } from '../mixed-command-coordinator.js';
 import type { StoredPeripheralRegistration } from '../state-schema.js';
 import type { PeripheralSnapshot } from './types.js';
 import { PeripheralManager, type KeyboardRgbOperationResult } from './peripheral-manager.js';
 import { WindowsHidTransport } from './windows-hid-transport.js';
-
-const qualifiedColor: RgbColor = Object.freeze({ red: 254, green: 0, blue: 0 });
 
 /** Private identity stays in this adapter and the native helper, never in public state. */
 export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
@@ -49,7 +48,8 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     void this.transport.identityFingerprint().then(identityFingerprint => {
       if (this.closed || this.snapshot.state !== 'connected' || this.snapshot.generation !== snapshot.generation) return;
       this.candidate = { id: randomUUID(), generation: snapshot.generation, identityFingerprint,
-        model: 'Mancer Ghoul MK2', supportedColors: [qualifiedColor] };
+        model: 'Mancer Ghoul MK2', supportedColors: ghoulMk2Capabilities.rgb.supportedColors,
+        supportedRange: ghoulMk2Capabilities.rgb.supportedRange };
       this.stateRevision += 1;
     }).catch(() => undefined).finally(() => { this.identifying = false; });
   }
@@ -63,14 +63,20 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
       this.candidate.identityFingerprint === registration.identityFingerprint.toLowerCase() ? 'connected' : 'disconnected';
   }
 
+  supportsColor(peripheralId: string, color: RgbColor): boolean {
+    return this.registrations().some(item => item.id === peripheralId) &&
+      peripheralSupportsRgb(ghoulMk2Capabilities.rgb, color);
+  }
+
   async applyTemporaryRgb(
     peripheralId: string,
     color: RgbColor,
     onProgress?: (result: KeyboardRgbOperationResult) => void,
   ): Promise<KeyboardRgbOperationResult> {
     const registration = this.registrations().find(item => item.id === peripheralId);
-    if (!registration || this.getConnectionState(peripheralId) !== 'connected' ||
-        color.red !== 254 || color.green !== 0 || color.blue !== 0) throw new Error('Keyboard unavailable');
+    if (!registration || this.getConnectionState(peripheralId) !== 'connected' || !this.supportsColor(peripheralId, color)) {
+      throw new Error('Keyboard unavailable');
+    }
     this.transport.setIdentityBinding(this.key, registration.identityFingerprint.toLowerCase());
     this.applying += 1;
     try {

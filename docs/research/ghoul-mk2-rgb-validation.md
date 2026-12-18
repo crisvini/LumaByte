@@ -334,3 +334,26 @@ The identity-bound development-session runner used the existing `PeripheralManag
 After another five-second countdown, the cancellation run completed one frame with seven correlated ACKs, waited 200 ms in the inter-frame interval, and returned `cancelled`. Cleanup completed in 2.3 ms and no later report was submitted during the 4,300 ms observation window. The owner observed red during cancellation, followed almost immediately by blue `Corrugated`; typing remained normal. The initial operations whose visual changes the owner missed were complete and certain; these were new explicitly requested visual-qualification operations, not retries. No uncertain frame was replayed.
 
 Stage 5's physical duration, cancellation, no-late-report, natural restoration, and typing criteria passed. Production keyboard enablement and production continuous RGB remain blocked pending the separate Stage 7 Session 0 vendor HID gate. The successful Stage 4 validation and earlier lamp CCT result remain unchanged.
+
+## Stage 6 RGB range qualification — 2026-12-18
+
+This addendum records the owner-authorized Stage 6 RGB range qualification. It does not change Stage 2 Test D's `WAIVED_BY_OWNER` disposition, repeat Test D or Test E, or alter their historical evidence. It also does not repeat the successful Stage 4/5 browser, mixed-dispatch, CCT, cancellation, or restoration tests.
+
+The isolated Windows validation runner used the registered Mancer Ghoul MK2 revision `0103`, identity-bound native x64 helper, existing `PeripheralManager`, no detected competing RGB application, and a read-only preflight with zero output reports. It did not use the production service, scheduled task, production data, or port `4780`. Blue Corrugated and normal typing were confirmed as the baseline. Before each visual test the owner sent explicit `READY`; every test had a five-second countdown. The runner required a complete seven-report correlated protocol frame before testing new values, then used the existing bounded 3,000 ms/two-frame/1,200 ms RGB operation. It made no retry after uncertain delivery.
+
+| Color | Protocol qualification | Bounded transmission | Owner visual observation |
+| --- | --- | --- | --- |
+| `#FF0000` | 7/7 correlated ACKs | 3,012 ms; 2/2 frames; 14/14 ACKs | Red visible; blue Corrugated returned; typing normal |
+| `#00FF00` | 7/7 correlated ACKs in the earlier single-frame test | 3,006 ms; 2/2 frames; 14/14 ACKs after the manager fix | Green visible; blue Corrugated returned; typing normal |
+| `#0000FF` | 7/7 correlated ACKs | 3,008 ms; 2/2 frames; 14/14 ACKs | Blue visible; blue Corrugated returned; typing normal |
+| `#4080C0` | 7/7 correlated ACKs | 3,004 ms; 2/2 frames; 14/14 ACKs | Mixed color visible; blue Corrugated returned; typing normal |
+| `#FFFFFF` | 7/7 correlated ACKs | 3,004 ms; 2/2 frames; 14/14 ACKs | White visible; blue Corrugated returned; typing normal |
+| `#010000` | 7/7 correlated ACKs | 3,004 ms; 2/2 frames; 14/14 ACKs | Minimum red visible; blue Corrugated returned; typing normal |
+| `#000100` | 7/7 correlated ACKs | 3,008 ms; 2/2 frames; 14/14 ACKs | Minimum green visible; blue Corrugated returned; typing normal |
+| `#000001` | 7/7 correlated ACKs | 3,006 ms; 2/2 frames; 14/14 ACKs | Minimum blue visible; blue Corrugated returned; typing normal |
+
+Across qualification the runner recorded 22 complete acknowledged frames and 154/154 reports, successful bounded cleanup, zero output reports on each read-only reconnect, and no late reports. The owner confirmed each batch observation: all primaries, mixed and white, and the three minimum single-channel values appeared; blue Corrugated returned after each and typing remained normal. Protocol acknowledgements are still not represented as RGB readback; the application's keyboard observation remains unknown.
+
+During the first green sequence, its seven-report frame was acknowledged and the owner saw green, but a following bounded operation failed busy before submitting any report. Inspection showed an operation-resolution race: completion became visible just before the manager cleared its active-task slot. The manager now resolves the operation only after clearing that slot. The original single frame was not resent. A later read-only reconnect sent zero reports, and a new explicitly authorized green bounded test passed after its own READY and countdown.
+
+The physically qualified profile is temporary nonblack RGB with each channel from 0 through 255. All-zero black remains unavailable because it can represent lighting off, for which no independent safe restoration path has been established. The native-effect, brightness, speed, direction, effect-specific color, lighting-power, persistence, and per-key/zone write families remain unqualified and unavailable. Production keyboard enablement and production continuous RGB remain blocked until Stage 7.

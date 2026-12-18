@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import type { MixedMemberStatus, PeripheralRegistration, PhysicalObservation, RgbColor } from '../../src/shared/contracts.js';
 import { KeyboardControls } from '../../src/web/components/KeyboardControls.js';
@@ -7,7 +7,18 @@ import { keyboardActivity } from '../../src/web/keyboard.js';
 const color = { red: 254, green: 0, blue: 0 };
 const keyboard: PeripheralRegistration = {
   id: 'fixture-keyboard', name: 'Desk keyboard', model: 'Mancer Ghoul MK2', connectionState: 'connected', availability: 'online',
-  capabilities: { rgb: { temporary: true, supportedColors: [color] }, effects: false, brightness: false, speed: false },
+  capabilities: { rgb: { temporary: true, supportedColors: [color] }, effects: false, brightness: false,
+    speed: false, direction: false, lightingPower: false },
+};
+const rangedKeyboard: PeripheralRegistration = {
+  ...keyboard,
+  capabilities: {
+    ...keyboard.capabilities,
+    rgb: {
+      ...keyboard.capabilities.rgb,
+      supportedRange: { minimum: 0, maximum: 255, blackSupported: false },
+    },
+  },
 };
 const action = { type: 'color', color } as const;
 const target = { type: 'keyboard', keyboardId: keyboard.id } as const;
@@ -56,4 +67,25 @@ test('keeps Apply locked while an earlier operation is still active', () => {
   const activity = keyboardActivity([operation('pending'), operation('unsupported')]).get(keyboard.id);
   expect(activity?.result.status).toBe('unsupported');
   expect(activity?.active).toBe(true);
+});
+
+test('uses the advertised RGB range, keeps preview passive, and excludes unqualified black', () => {
+  const onApply = vi.fn(async () => {});
+  render(<KeyboardControls keyboard={rangedKeyboard} activity={undefined} presets={[]} sending={false} stale={false} {...callbacks} onApply={onApply} />);
+  const hex = screen.getByLabelText('HEX color');
+  const apply = screen.getByRole('button', { name: 'Apply temporary color' });
+
+  fireEvent.change(hex, { target: { value: '#FFFFFF' } });
+  expect(screen.getByText('#FFFFFF is supported for temporary RGB.')).toBeVisible();
+  expect(apply).toBeEnabled();
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.click(apply);
+  expect(onApply).toHaveBeenCalledWith(keyboard.id, { red: 255, green: 255, blue: 255 });
+
+  fireEvent.change(hex, { target: { value: '#000000' } });
+  expect(apply).toBeDisabled();
+  expect(screen.getByText(/black is unavailable/)).toBeVisible();
+  expect(screen.queryByLabelText('Lighting effect')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Effect speed')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Brightness')).not.toBeInTheDocument();
 });

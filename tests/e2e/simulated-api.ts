@@ -69,7 +69,8 @@ export function simulatedSnapshot(options: { readonly secondOffline?: boolean; r
     model: 'Mancer Ghoul MK2',
     availability: 'online',
     connectionState: 'connected',
-    capabilities: { rgb: { supportedColors: [SIMULATED_QUALIFIED_COLOR], temporary: true }, effects: false, brightness: false, speed: false },
+    capabilities: { rgb: { supportedColors: [SIMULATED_QUALIFIED_COLOR], temporary: true }, effects: false,
+      brightness: false, speed: false, direction: false, lightingPower: false },
   }] : [];
   const rgbPresets: readonly RgbPreset[] = options.mixedGroup ? [{
     id: 'simulated-rgb-preset-red', name: 'SIMULATED qualified red', color: SIMULATED_QUALIFIED_COLOR,

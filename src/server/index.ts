@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { ghoulMk2Capabilities } from '../shared/capabilities.js';
 import { buildServer } from './app.js';
 import { DpapiCredentialReader } from './credential-reader.js';
 import { DeviceRuntime } from './device-runtime.js';
@@ -93,7 +94,11 @@ async function main(): Promise<void> {
             key = await readKeyboardIdentityKey(store!.snapshot.peripherals.length === 0);
             if (keyboardStopping) { key.fill(0); return; }
             const transport = new WindowsHidTransport();
-            const manager = new PeripheralManager({ transport, onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot) });
+            const manager = new PeripheralManager({
+              transport,
+              rgbCapabilities: ghoulMk2Capabilities.rgb,
+              onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot),
+            });
             nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals);
             key = undefined;
             await manager.start();
@@ -115,6 +120,7 @@ async function main(): Promise<void> {
         currentGeneration: () => keyboard?.currentGeneration() ?? 0,
         listCandidates: () => keyboard?.listCandidates() ?? [],
         getConnectionState: id => keyboard?.getConnectionState(id) ?? 'unavailable',
+        supportsColor: (id, color) => keyboard?.supportsColor(id, color) ?? false,
         applyTemporaryRgb: (id, color) => keyboard ? keyboard.applyTemporaryRgb(id, color) : Promise.reject(new Error('Keyboard unavailable')),
       };
       await ensureKeyboard();

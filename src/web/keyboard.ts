@@ -1,4 +1,5 @@
 import type { MixedCommandResult, MixedMemberResult, MixedMemberStatus, PeripheralRegistration, RgbColor } from '../shared/contracts.js';
+import { peripheralSupportsRgb } from '../shared/capabilities.js';
 
 export const keyboardStatusLabels: Readonly<Record<MixedMemberStatus, string>> = {
   requested: 'Requested',
@@ -33,8 +34,7 @@ export function sameRgb(left: RgbColor, right: RgbColor): boolean {
 }
 
 export function keyboardSupportsColor(keyboard: PeripheralRegistration, color: RgbColor): boolean {
-  return keyboard.capabilities.rgb.temporary && color.red === 254 && color.green === 0 && color.blue === 0 &&
-    keyboard.capabilities.rgb.supportedColors.some(supported => sameRgb(supported, color));
+  return peripheralSupportsRgb(keyboard.capabilities.rgb, color);
 }
 
 export interface KeyboardActivity {

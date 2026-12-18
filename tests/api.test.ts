@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildServer } from '../src/server/app.js';
 import { resolveCommandTarget } from '../src/server/api.js';
-import { verifiedLampCapabilities } from '../src/shared/capabilities.js';
-import type { CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, LightingCommand } from '../src/shared/contracts.js';
+import { ghoulMk2Capabilities, peripheralSupportsRgb, verifiedLampCapabilities } from '../src/shared/capabilities.js';
+import type { CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, LightingCommand, RgbColor } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
 import type { AppSnapshot, DeviceRegistration } from '../src/server/state-schema.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort, type PrivatePeripheralCandidate } from '../src/server/mixed-command-coordinator.js';
@@ -32,7 +32,8 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
     generation: 4,
     identityFingerprint: `hmac-sha256:${'d'.repeat(64)}`,
     model: 'Mancer Ghoul MK2',
-    supportedColors: [{ red: 254, green: 0, blue: 0 }],
+    supportedColors: ghoulMk2Capabilities.rgb.supportedColors,
+    supportedRange: ghoulMk2Capabilities.rgb.supportedRange,
   };
   const deviceService = {
     get stateRevision() { return runtimeRevision; },
@@ -104,6 +105,7 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
     currentGeneration: () => peripheralGeneration,
     listCandidates: () => [candidate],
     getConnectionState: () => options.keyboardConnected ? 'connected' : 'disconnected',
+    supportsColor: (_id, color: RgbColor) => peripheralSupportsRgb(ghoulMk2Capabilities.rgb, color),
     applyTemporaryRgb: async (id, color, onProgress) => {
       keyboardCalls.push({ id, color });
       const progress: KeyboardRgbOperationResult = {
@@ -194,10 +196,12 @@ test('registers, renames, and removes peripherals using fresh opaque candidates'
       id: '00000000-0000-4000-8000-000000000099',
       model: 'Mancer Ghoul MK2',
       capabilities: {
-        rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+        rgb: { supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false }, temporary: true },
         effects: false,
         brightness: false,
         speed: false,
+        direction: false,
+        lightingPower: false,
       },
     });
     assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint/i);
@@ -214,10 +218,12 @@ test('registers, renames, and removes peripherals using fresh opaque candidates'
       availability: 'online',
       connectionState: 'connected',
       capabilities: {
-        rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true },
+        rgb: { supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false }, temporary: true },
         effects: false,
         brightness: false,
         speed: false,
+        direction: false,
+        lightingPower: false,
       },
     });
     assert.doesNotMatch(created.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint/i);
@@ -239,6 +245,24 @@ test('registers, renames, and removes peripherals using fresh opaque candidates'
       method: 'DELETE', url: `/api/v1/peripherals/${created.json().id}`, headers: mutationHeaders, payload: {},
     });
     assert.equal(removed.statusCode, 204);
+    assert.deepEqual(context.keyboardCalls, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('rejects native effect actions through a group before either execution path receives a command', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true });
+  try {
+    const response = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: {
+        target: { type: 'group', groupId: '00000000-0000-4000-8000-000000000024' },
+        action: { type: 'effect', effectId: 'wave' },
+      },
+    });
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(context.collectiveCalls, []);
     assert.deepEqual(context.keyboardCalls, []);
   } finally {
     await context.close();
@@ -383,18 +407,26 @@ test('supports typed mixed groups, RGB preset CRUD, independent command outcomes
     assert.equal(state.json().peripherals[0].id, keyboardId);
     assert.doesNotMatch(state.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint|native driver/i);
 
+    const individualWhite = await context.server.inject({
+      method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId }, action: { type: 'color', color: { red: 255, green: 255, blue: 255 } } },
+    });
+    assert.equal(individualWhite.statusCode, 202);
+    assert.equal(individualWhite.json().result.members[0].status, 'pending');
+    assert.deepEqual(context.keyboardCalls.at(-1), { id: keyboardId, color: { red: 255, green: 255, blue: 255 } });
+
     const lampWritesBeforeUnsupportedColor = context.collectiveCalls.length;
     const keyboardFramesBeforeUnsupportedColor = context.keyboardCalls.length;
     const unsupported = await context.server.inject({
       method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
-      payload: { target: { type: 'group', groupId }, action: { type: 'color', color: { red: 255, green: 0, blue: 0 } } },
+      payload: { target: { type: 'group', groupId }, action: { type: 'color', color: { red: 0, green: 0, blue: 0 } } },
     });
     assert.equal(unsupported.statusCode, 202);
     assert.equal(unsupported.json().result.status, 'pending');
     assert.equal(unsupported.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').status, 'unsupported');
     assert.match(unsupported.json().result.members.find((item: { member: { type: string } }) => item.member.type === 'keyboard').message, /does not support/i);
     assert.equal(context.collectiveCalls.length, lampWritesBeforeUnsupportedColor + 1);
-    assert.deepEqual(context.collectiveCalls.at(-1)?.action, { type: 'color', color: { red: 255, green: 0, blue: 0 } });
+    assert.deepEqual(context.collectiveCalls.at(-1)?.action, { type: 'color', color: { red: 0, green: 0, blue: 0 } });
     assert.equal(context.keyboardCalls.length, keyboardFramesBeforeUnsupportedColor);
     const unsupportedOperationId = unsupported.json().commandId as string;
     context.devices.setCommandStatus(unsupportedOperationId, 'confirmed');

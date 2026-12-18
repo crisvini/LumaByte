@@ -13,9 +13,12 @@ export function KeyboardConnection({ keyboard }: { readonly keyboard: Peripheral
 }
 
 function CapabilityTags({ capabilities }: { readonly capabilities: PeripheralCapabilities }) {
+  const hasRgb = capabilities.rgb.supportedColors.length > 0 || Boolean(capabilities.rgb.supportedRange);
+  const range = capabilities.rgb.supportedRange;
   return (
     <div className="peripheral-capabilities" aria-label="Supported capabilities">
-      <Tag variant="filled">{capabilities.rgb.supportedColors.length ? 'Temporary RGB' : 'No supported RGB colors'}</Tag>
+      <Tag variant="filled">{hasRgb ? 'Temporary RGB' : 'No supported RGB colors'}</Tag>
+      {range && <Tag>{`${range.minimum}–${range.maximum} per channel${range.blackSupported ? '' : '; black unavailable'}`}</Tag>}
       {capabilities.rgb.supportedColors.map(color => <Tag key={formatHexColor(color)} className="hex-input">{formatHexColor(color)}</Tag>)}
     </div>
   );

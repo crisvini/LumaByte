@@ -66,7 +66,7 @@ interface KeyboardControlsProps {
 
 export function KeyboardControls({ keyboard, activity, sending, stale, metadataBlocked, presets, onApply, onSavePreset, onRenamePreset, onDeletePreset }: KeyboardControlsProps) {
   const id = useId();
-  const [draft, setDraft] = useState(() => colorDraft(keyboard.capabilities.rgb.supportedColors[0] ?? { red: 0, green: 0, blue: 0 }));
+  const [draft, setDraft] = useState(() => colorDraft(keyboard.capabilities.rgb.supportedColors[0] ?? { red: 254, green: 0, blue: 0 }));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<PeripheralDialogAction | null>(null);
@@ -78,6 +78,12 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
   const supported = keyboardSupportsColor(keyboard, draft.preview);
   const canApply = available && !busy && !draft.invalid && supported;
   const supportedColors = keyboard.capabilities.rgb.supportedColors.filter(color => keyboardSupportsColor(keyboard, color)).map(formatHexColor);
+  const supportedRange = keyboard.capabilities.rgb.supportedRange;
+  const unsupportedDescription = supportedRange
+    ? `Supported temporary RGB range: ${supportedRange.minimum}–${supportedRange.maximum} per channel${supportedRange.blackSupported ? '' : '; black is unavailable'}.`
+    : supportedColors.length
+      ? `Supported temporary color: ${supportedColors.join(', ')}.`
+      : 'This keyboard has no qualified colors available.';
 
   const updateHex = (hex: string) => {
     const color = parseHexColor(hex);
@@ -197,7 +203,7 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
         </div>
         <div id={`${id}-color-feedback`} className={draft.invalid ? 'field-error' : 'secondary-copy'} role="status">
           {draft.invalid === 'hex' ? 'Enter a six-digit HEX color.' : draft.invalid === 'rgb' ? 'Enter whole RGB numbers from 0 to 255.' :
-            !supported ? `Unsupported color. ${supportedColors.length ? `Supported temporary color: ${supportedColors.join(', ')}.` : 'This keyboard has no qualified colors available.'}` :
+            !supported ? `Unsupported color. ${unsupportedDescription}` :
               `${formatHexColor(draft.preview)} is supported for temporary RGB.`}
         </div>
         <Button type="primary" block disabled={!canApply} loading={sending} onClick={() => void apply()}>Apply temporary color</Button>

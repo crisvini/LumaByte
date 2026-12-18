@@ -70,7 +70,8 @@ test('uses observed lamp colors and never infers a keyboard color from its proto
   } satisfies Device;
   const keyboardPeripheral = {
     id: keyboard.id, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
-    capabilities: { rgb: { supportedColors: [red], temporary: true }, effects: false, brightness: false, speed: false },
+    capabilities: { rgb: { supportedColors: [red], temporary: true }, effects: false, brightness: false,
+      speed: false, direction: false, lightingPower: false },
   } satisfies PeripheralRegistration;
   const members: readonly GroupMember[] = [lamp, keyboard];
 
@@ -79,6 +80,17 @@ test('uses observed lamp colors and never infers a keyboard color from its proto
     { member: lamp, supportsRgb: true, availability: 'online', observedColor: red },
     { member: keyboard, supportsRgb: true, availability: 'online', observedColor: null },
   ]);
+  expect(aggregateMixedRgbState(states).status).toBe('unknown');
+});
+
+test('counts a range-based keyboard RGB capability as applicable without claiming color readback', () => {
+  const rangedKeyboard: PeripheralRegistration = {
+    id: keyboard.id, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
+    capabilities: { rgb: { supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false }, temporary: true },
+      effects: false, brightness: false, speed: false, direction: false, lightingPower: false },
+  };
+  const states = mixedRgbMemberStates([keyboard], [], [rangedKeyboard]);
+  expect(states).toEqual([{ member: keyboard, supportsRgb: true, availability: 'online', observedColor: null }]);
   expect(aggregateMixedRgbState(states).status).toBe('unknown');
 });
 

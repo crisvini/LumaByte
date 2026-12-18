@@ -17,7 +17,8 @@ const lamp: Device = {
 };
 const keyboard: PeripheralRegistration = {
   id: keyboardId, name: 'Studio keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
-  capabilities: { rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true }, effects: false, brightness: false, speed: false },
+  capabilities: { rgb: { supportedColors: [{ red: 254, green: 0, blue: 0 }], temporary: true }, effects: false,
+    brightness: false, speed: false, direction: false, lightingPower: false },
 };
 const group: Group = {
   id: 'd4724b24-74c6-4c29-a49d-f343e3bd8bf0', name: 'Studio',

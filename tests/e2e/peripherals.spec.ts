@@ -5,7 +5,8 @@ import { installSimulatedApi } from './simulated-api.js';
 
 const qualifiedRed = { red: 254, green: 0, blue: 0 };
 const model = 'Mancer Ghoul MK2';
-const capabilities = { rgb: { temporary: true, supportedColors: [qualifiedRed] }, effects: false, brightness: false, speed: false } as const;
+const capabilities = { rgb: { temporary: true, supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false } }, effects: false, brightness: false, speed: false,
+  direction: false, lightingPower: false } as const;
 const candidate = { id: 'fixture-opaque-candidate', model, capabilities } satisfies PeripheralDiscoveryCandidate;
 const keyboard = {
   id: 'fixture-keyboard', name: 'Studio keyboard', model, capabilities, availability: 'online', connectionState: 'connected',
@@ -103,7 +104,7 @@ test('presents discovery candidates and explicitly registers, renames and remove
   await expect(page.getByText('No keyboards registered yet')).toBeVisible();
   const discovered = page.getByRole('region', { name: 'Discovered keyboards' });
   await expect(discovered.getByText(model)).toBeVisible();
-  await expect(discovered.getByText('#FE0000')).toBeVisible();
+  await expect(discovered.getByText(/0.*255 per channel; black unavailable/)).toBeVisible();
   await expect(page.getByText(candidate.id, { exact: true })).toHaveCount(0);
   await discovered.getByRole('button', { name: 'Register keyboard' }).click();
   const register = page.getByRole('dialog', { name: 'Register keyboard' });
@@ -113,6 +114,7 @@ test('presents discovery candidates and explicitly registers, renames and remove
   const card = page.getByRole('article', { name: 'Desk keyboard', exact: true });
   await expect(card.getByText('Connected')).toBeVisible();
   await expect(card.getByText('Temporary RGB')).toBeVisible();
+  await expect(card.getByText(/0–255 per channel; black unavailable/)).toBeVisible();
   await expect(card.getByText('No commands yet')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Registered keyboards' })).toBeFocused();
   expect(api.metadata).toEqual([{ candidateId: candidate.id, name: 'Desk keyboard' }]);
@@ -150,7 +152,7 @@ test('reports registration conflicts and disables an expired candidate', async (
   expect(api.commands).toEqual([]);
 });
 
-test('edits picker, HEX and integer RGB, saves color only, and sends one explicit qualified command', async ({ page }, testInfo) => {
+test('edits picker, HEX and integer RGB, saves color only, and sends one explicit range-supported command', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const api = await fixture(page);
   await openPeripherals(page);
@@ -169,7 +171,8 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   await expect(picker).toHaveCSS('opacity', '1');
   await picker.locator('.ant-color-picker-saturation').click({ position: { x: 80, y: 70 } });
   await expect(hex).not.toHaveValue('#FE0000');
-  await expect(apply).toBeDisabled();
+  await expect(apply).toBeEnabled();
+  expect(api.commands).toEqual([]);
   await panel.getByRole('button', { name: 'Choose color' }).press('Escape');
   await expect(picker).not.toBeVisible();
   await hex.fill('#xyz');
@@ -185,8 +188,8 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   }
   await red.fill('255');
   await expect(hex).toHaveValue('#FF0000');
-  await expect(panel.getByText(/Unsupported color/)).toBeVisible();
-  await expect(apply).toBeDisabled();
+  await expect(panel.getByText('#FF0000 is supported for temporary RGB.')).toBeVisible();
+  await expect(apply).toBeEnabled();
   await red.press('ArrowUp');
   await expect(red).toHaveValue('255');
   await red.press('ArrowDown');
@@ -194,7 +197,7 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
 
   await panel.getByRole('button', { name: 'Preview Soft blue' }).click();
   await expect(hex).toHaveValue('#325AA0');
-  await expect(apply).toBeDisabled();
+  await expect(apply).toBeEnabled();
   await panel.getByRole('button', { name: 'Save preview color' }).click();
   const save = page.getByRole('dialog', { name: 'Save color' });
   await save.getByLabel('Color name').fill('Blue preview');
@@ -209,8 +212,8 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   await page.getByRole('dialog', { name: 'Delete saved color' }).getByRole('button', { name: 'Delete color' }).click();
   await expect(panel.getByText('Renamed color')).toHaveCount(0);
 
-  await panel.getByRole('button', { name: 'Preview Qualified red' }).click();
-  await expect(hex).toHaveValue('#FE0000');
+  await panel.getByRole('button', { name: 'Preview Soft blue' }).click();
+  await expect(hex).toHaveValue('#325AA0');
   expect(api.commands).toEqual([]);
   let accept: (() => void) | undefined;
   api.controls.beforeAcceptance = new Promise<void>(resolve => { accept = resolve; });
@@ -221,7 +224,7 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   const results = panel.getByRole('region', { name: 'Last keyboard command' });
   await expect(results.getByText('Requested', { exact: true })).toBeVisible();
   await expect(apply).toBeDisabled();
-  expect(api.commands).toEqual([{ target: { type: 'keyboard', keyboardId: keyboard.id }, action: { type: 'color', color: qualifiedRed } }]);
+  expect(api.commands).toEqual([{ target: { type: 'keyboard', keyboardId: keyboard.id }, action: { type: 'color', color: bluePreset.color } }]);
   api.setCommandStatus('transmitting');
   await expect(results.getByText('Transmitting')).toBeVisible();
   api.setCommandStatus('acknowledged');
@@ -262,7 +265,7 @@ test('blocks stale, disconnected, and unsupported keyboards and recovers on a ne
 });
 
 test('keeps keyboard controls accessible in the compact drawer and zoomed mobile layout', async ({ page }, testInfo) => {
-  await fixture(page);
+  const api = await fixture(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1024, height: 768 });
   await openPeripherals(page);
@@ -301,7 +304,8 @@ test('keeps keyboard controls accessible in the compact drawer and zoomed mobile
       const saturation = drawer.locator('.ant-color-picker-saturation');
       await expect(saturation).toBeInViewport({ ratio: 1 });
       await saturation.click({ position: { x: 90, y: 80 } });
-      await expect(drawer.getByText(/Unsupported color/)).toBeVisible();
+      await expect(drawer.getByText(/is supported for temporary RGB/)).toBeVisible();
+      expect(api.commands).toEqual([]);
       await page.screenshot({ path: testInfo.outputPath('peripherals-light-mobile-picker.png') });
       await pickerTrigger.press('Escape');
     }
