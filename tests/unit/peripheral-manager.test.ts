@@ -726,9 +726,9 @@ describe('PeripheralManager', () => {
       reportsAcknowledged: 21,
       startedAt: 't0',
       transmissionEndedAt: 't2007',
-      endedAt: 't2007',
-      cleanupCompletedAt: 't2007',
-      stopReason: 'frame-limit',
+      endedAt: 't4000',
+      cleanupCompletedAt: 't4000',
+      stopReason: 'duration-limit',
       physicalObservation: null,
     });
     expect(transport.prepareCount).toBe(1);
@@ -737,8 +737,48 @@ describe('PeripheralManager', () => {
     expect(transport.maxConcurrentReports).toBe(1);
     expect(transport.operationEvents.filter(event => event === 'operation-discover')).toHaveLength(1);
     expect(transport.operationEvents.filter(event => event === 'operation-open')).toHaveLength(1);
-    expect(result.actualElapsedDurationMs).toBeLessThanOrEqual(4_000);
-    expect(result.transmissionElapsedDurationMs).toBeLessThanOrEqual(4_000);
+    expect(result.actualElapsedDurationMs).toBe(4_000);
+    expect(result.transmissionElapsedDurationMs).toBe(2_007);
+    await manager.stop();
+  });
+
+  it('keeps the bounded operation active through its duration after reaching the frame cap', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      timestampNow: () => `t${now}`,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 3_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 1_200,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'succeeded',
+      framesAttempted: 2,
+      framesAcknowledged: 2,
+      reportsAcknowledged: 14,
+      transmissionEndedAt: 't1207',
+      endedAt: 't3000',
+      stopReason: 'duration-limit',
+    });
+    expect(transport.reportsSent).toBe(14);
+    expect(result.actualElapsedDurationMs).toBe(3_000);
+    expect(result.transmissionElapsedDurationMs).toBe(1_207);
+    expect(transport.finishCount).toBe(1);
     await manager.stop();
   });
 

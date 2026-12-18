@@ -803,7 +803,22 @@ export class PeripheralManager {
         }
         if (operation.framesAttempted >= operation.configuration.maxFrames) {
           operation.stopReason = 'frame-limit';
-          break;
+          // Keep the session cancellable and monitored through the duration boundary without sending more reports.
+          const disconnectCheckAt = Math.min(
+            operation.deadlineAt,
+            this.now() + Math.max(1, this.pollIntervalMs),
+          );
+          await this.waitUntil(disconnectCheckAt, controller.signal);
+          if (controller.signal.aborted) throw operationFailure('cancelled');
+          if (this.now() < operation.deadlineAt) {
+            if (!await this.transport.isConnected(operation.deadlineAt, controller.signal)) {
+              throw operationFailure('disconnected');
+            }
+            if (operation.generation !== this.generation || this.currentState !== 'connected') {
+              throw operationFailure('stale-generation');
+            }
+          }
+          continue;
         }
 
         if (scheduledStartAt !== undefined) {
@@ -906,7 +921,8 @@ export class PeripheralManager {
         this.notifyContinuousOperation(operation);
         if (operation.framesAttempted >= operation.configuration.maxFrames) {
           operation.stopReason = 'frame-limit';
-          break;
+          this.markContinuousTransmissionEnded(operation);
+          continue;
         }
         scheduledStartAt = frameStartedAt + operation.configuration.frameSchedulingIntervalMs;
       }
