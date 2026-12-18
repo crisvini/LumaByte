@@ -14,6 +14,7 @@ export interface LumabyteViewState {
   readonly keyboardStateStale: boolean;
   readonly submittingKeyboards: ReadonlySet<string>;
   readonly submitKeyboardColor: (id: string, color: RgbColor) => Promise<void>;
+  readonly cancelKeyboardColor: (id: string) => Promise<void>;
 }
 
 interface KeyboardAcceptance {
@@ -144,5 +145,11 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
     }
   }, [keyboardStateStale, keyboardCommands, mutate, refresh]);
 
-  return { snapshot, health, loading, error, refresh, mutate, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor };
+  const cancelKeyboardColor = useCallback(async (id: string): Promise<void> => {
+    const activity = keyboardCommands.get(id);
+    if (!activity?.active) return;
+    await mutate(client => client.cancelKeyboardCommand(activity.operation.operationId));
+  }, [keyboardCommands, mutate]);
+
+  return { snapshot, health, loading, error, refresh, mutate, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, cancelKeyboardColor };
 }

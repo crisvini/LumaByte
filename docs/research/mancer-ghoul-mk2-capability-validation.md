@@ -41,3 +41,9 @@ During the first green attempt, its single frame completed with 7/7 ACKs and the
 ## Automated evidence
 
 Automated evidence is recorded separately from physical evidence. Vitest covers the frame bytes and all byte values, seven-report reply correlation, black rejection, manager range gating, individual-target capability validation, command serialization/cancellation, timeout and uncertain-delivery handling, reconnect identity checks, mixed member outcomes, and acknowledgement/observation separation. Playwright covers passive preview, explicit Apply, HEX/RGB and ColorPicker behavior, capability-driven controls, mobile/zoom accessibility, and exclusive Light Mode using simulated API fixtures. None of those tests are physical observations.
+
+## Stage 7 production capability gate — 2026-12-18
+
+The production gate passed for the existing bounded temporary RGB capability on the registered Mancer Ghoul MK2 revision `0103`. The actual Password/AtLogon Session 0 task launched the packaged x64 helper, matched the protected production identity, and opened the verified vendor collection. Production browser operations confirmed individual `#FFFFFF` (14/14 ACKs across two frames), mixed `#4080C0` (14/14 ACKs across two frames, with both lamp members independently confirmed), and between-frame cancellation (`#FF0000`, one frame, 7/7 ACKs, cancelled, with no later report in a 1,500 ms observation window). Owner observations and natural Corrugated restoration are in the [Stage 7 record](stage-7-release-validation.md).
+
+This gate enables only explicit, cancellable temporary RGB under the fixed maximum of two frames within 3,000 ms and 1,200 ms frame spacing. It does not qualify indefinite RGB or additional write families. Application ACKs remain protocol evidence and are not color readback. Test D remains `WAIVED_BY_OWNER`; its historical disconnect failure remains recorded. Test E retains its historical restricted closure.

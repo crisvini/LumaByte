@@ -13,7 +13,8 @@ function state(bootId: string, revision: number): StateResponse {
     favorites: [],
     preferences: { favoriteDeviceIds: [] },
     commands: [],
-    peripherals: [], peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
+    peripherals: [], peripheralSubsystem: { state: 'disabled', writesEnabled: false, boundedContinuousRgb: false, message: 'Keyboard support is disabled.' },
+    peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
   };
 }
 
@@ -51,6 +52,12 @@ function MutationProbe({ api }: { readonly api: LumabyteApi }) {
   );
 }
 
+function CancellationProbe({ api }: { readonly api: LumabyteApi }) {
+  const result = useLumabyte(api);
+  const active = result.keyboardCommands.get('keyboard-id')?.active ?? false;
+  return <><output data-testid="keyboard-active">{String(active)}</output><button onClick={() => void result.cancelKeyboardColor('keyboard-id')}>Cancel temporary color</button></>;
+}
+
 function apiWithStates(states: StateResponse[]): LumabyteApi {
   const getState = vi.fn(async () => states.shift() ?? state('boot-a', 0));
   return { getState, getHealth: vi.fn(async () => health) } as unknown as LumabyteApi;
@@ -73,6 +80,31 @@ test('discards an older revision from the same server boot', async () => {
   await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(2));
 
   expect(screen.getByTestId('revision')).toHaveTextContent('5');
+});
+
+test('cancels the active keyboard operation by its public operation id', async () => {
+  const activeState = {
+    ...state('boot-a', 4),
+    peripheralSubsystem: { state: 'keyboard-registered-connected', writesEnabled: true, boundedContinuousRgb: true, message: 'Connected.' },
+    peripherals: [{
+      id: 'keyboard-id', name: 'Desk keyboard', model: 'Mancer Ghoul MK2', availability: 'online', connectionState: 'connected',
+      capabilities: { rgb: { supportedColors: [], supportedRange: { minimum: 0, maximum: 255, blackSupported: false }, temporary: true },
+        effects: false, brightness: false, speed: false, direction: false, lightingPower: false },
+    }],
+    peripheralCommands: [{
+      operationId: 'public-operation-id', acceptedAt: '2026-12-18T00:00:00.000Z', status: 'transmitting',
+      target: { type: 'keyboard', keyboardId: 'keyboard-id' }, action: { type: 'color', color: { red: 254, green: 0, blue: 0 } },
+      members: [{ member: { type: 'keyboard', id: 'keyboard-id' }, status: 'transmitting', observation: { status: 'unknown' } }],
+    }],
+  } as unknown as StateResponse;
+  const api = {
+    getState: vi.fn(async () => activeState), getHealth: vi.fn(async () => health),
+    cancelKeyboardCommand: vi.fn(async () => ({ cancelled: true as const })),
+  } as unknown as LumabyteApi;
+  render(<CancellationProbe api={api} />);
+  await waitFor(() => expect(screen.getByTestId('keyboard-active')).toHaveTextContent('true'));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel temporary color' }));
+  await waitFor(() => expect(api.cancelKeyboardCommand).toHaveBeenCalledWith('public-operation-id'));
 });
 
 test('accepts a lower revision after the server boot identifier changes', async () => {

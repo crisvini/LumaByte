@@ -28,7 +28,8 @@ const device: Device = {
 function state(devices: readonly Device[], groups: readonly Group[] = [], favorites: readonly string[] = []): StateResponse {
   return {
     bootId: 'boot-a', revision: 1, devices, groups, presets: [], favorites,
-    peripherals: [], peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
+    peripherals: [], peripheralSubsystem: { state: 'disabled', writesEnabled: false, boundedContinuousRgb: false, message: 'Keyboard support is disabled.' },
+    peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
     preferences: { favoriteDeviceIds: favorites }, commands: [],
   };
 }

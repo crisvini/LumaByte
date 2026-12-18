@@ -44,6 +44,7 @@ function operationStatusLabel(status: MixedCommandResult['status']): string {
 function memberStatusColor(status: MixedMemberStatus): string | undefined {
   if (status === 'confirmed') return 'success';
   if (status === 'acknowledged') return 'processing';
+  if (status === 'cancelled') return 'warning';
   if (status === 'failed' || status === 'unavailable' || status === 'unsupported') return 'error';
   if (status === 'requested' || status === 'pending' || status === 'transmitting') return 'processing';
   return undefined;
@@ -51,6 +52,7 @@ function memberStatusColor(status: MixedMemberStatus): string | undefined {
 
 function operationStatusColor(status: MixedCommandResult['status']): string | undefined {
   if (status === 'confirmed' || status === 'acknowledged') return 'success';
+  if (status === 'cancelled') return 'warning';
   if (status === 'partial') return 'warning';
   if (status === 'failed' || status === 'unavailable' || status === 'unsupported') return 'error';
   if (status === 'requested' || status === 'pending' || status === 'transmitting') return 'processing';
@@ -134,7 +136,7 @@ export function MixedGroupControls({ group, devices, keyboards, presets, operati
         type="info"
         showIcon
         title="Temporary keyboard override"
-        description="One temporary whole-board RGB frame is sent to each compatible keyboard. Visible duration is unqualified. Each lamp keeps its native color behavior, and group color never selects a keyboard effect."
+        description="Temporary whole-board RGB is sent to each compatible keyboard. A qualified request uses at most two frames within 3,000 ms; indefinite RGB is not supported. Each lamp keeps its native color behavior, and group color never selects a keyboard effect."
       />
 
       <section className="mixed-rgb-state" aria-label="Shared RGB state">
@@ -237,7 +239,9 @@ export function MixedGroupControls({ group, devices, keyboards, presets, operati
                   <Tag color={memberStatusColor(result.status)}>{result.status === 'acknowledged' ? 'Acknowledged' : result.status.charAt(0).toUpperCase() + result.status.slice(1)}</Tag>
                 </div>
                 {result.requestedColor && <div className="mixed-operation-requested-color"><span aria-hidden="true" style={{ backgroundColor: formatHexColor(result.requestedColor) }} />Requested {formatHexColor(result.requestedColor)}</div>}
-                {result.member.type === 'keyboard' && result.keyboardAcknowledgedReports !== undefined && <p className="mixed-operation-message">Protocol acknowledgements: {result.keyboardAcknowledgedReports} of 7.</p>}
+                {result.member.type === 'keyboard' && result.keyboardAcknowledgedReports !== undefined && <p className="mixed-operation-message">
+                  Protocol acknowledgements: {result.keyboardAcknowledgedReports}{result.keyboardFramesAcknowledged ? ` across ${result.keyboardFramesAcknowledged} ${result.keyboardFramesAcknowledged === 1 ? 'frame' : 'frames'}` : ''}.
+                </p>}
                 {(result.message || evidenceText(result.member, result.status)) && <p className="mixed-operation-message">{result.message ?? evidenceText(result.member, result.status)}</p>}
                 {result.observation.status === 'observed' && <p className="mixed-operation-observation">Observed {formatHexColor(result.observation.value)} · {result.observation.source === 'device-read' ? 'device read' : 'owner visual report'}</p>}
               </div>;

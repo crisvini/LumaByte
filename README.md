@@ -26,7 +26,7 @@ The application is designed for one Windows user profile and one authorized Ethe
 - Keep per-device command order, coalesce unsent slider updates, reconcile uncertain writes through state reads, and report each member's result independently.
 - Import existing PoC registrations into production without copying credential material.
 
-Mixed groups share RGB color while keeping keyboard effects independent. For the registered Ghoul MK2 revision `0103`, temporary whole-board RGB supports channel values 0–255 except all-zero black; protocol acknowledgements are reported separately from lamp state confirmations and physical color observation. Keyboard RGB presets store color only, and stored preferences are never replayed on startup or reconnect. Native effects and their settings remain unavailable. Production keyboard enablement and continuous RGB remain blocked pending the separate Stage 7 Session 0 vendor HID gate. See the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md) and [Stage 6 capability validation](docs/research/mancer-ghoul-mk2-capability-validation.md).
+Mixed groups share RGB color while keeping keyboard effects independent. For the registered Ghoul MK2 revision `0103`, explicit temporary whole-board RGB supports nonblack channel values 0–255. A production request is bounded to two frames within 3,000 ms and is cancellable; indefinite RGB is not supported. Keyboard protocol acknowledgements, lamp state confirmations, and owner visual observations remain separate. Keyboard RGB presets store color only, and stored preferences are never replayed on startup or reconnect. Native effects and their settings remain unavailable. See the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md), [Stage 6 capability validation](docs/research/mancer-ghoul-mk2-capability-validation.md), and [Stage 7 release validation](docs/research/stage-7-release-validation.md).
 
 Commands are reported as requested, pending, confirmed, failed, unavailable, unsupported, or superseded. HTTP acceptance and a device acknowledgement alone do not count as physical confirmation; LumaByte waits for a matching read or device event where available.
 
@@ -76,6 +76,8 @@ Copy-Item .env.production.example .env.production
 ```
 
 The examples set development to API port `4781` and production to `4780`; both use `127.0.0.1`. These files contain runtime settings, not device credentials. They are excluded from Git by `.gitignore`.
+
+Production keyboard support is opt-in through `LUMABYTE_PERIPHERAL_MODE` in the ignored `.env.production`. `disabled` keeps the USB subsystem stopped, `read-only` enables discovery and registration without HID lighting writes, `temporary-rgb` permits a single explicit frame, and `qualified-rgb` permits only the qualified two-frame, three-second temporary operation. The checked-in production example defaults to `disabled`. Startup and reconnect remain read-only in every mode. Use the production management script to restart after changing this local setting.
 
 Install the locked dependencies and start development:
 
@@ -201,4 +203,4 @@ The MVP is integrated on `main`. See the [consolidated plan](docs/lumabyte-plan.
 
 The authorized network is selected from active physical Ethernet interfaces by its configured private subnet and prefix. LumaByte binds discovery and lamp TCP connections to the selected current IPv4 address, and closes and recreates clients after address changes. Ambiguous matching interfaces are rejected. Reconnection and rediscovery do not replay lighting commands.
 
-The real Ghoul MK2 adapter is enabled only in the Windows development backend. It stores a DPAPI CurrentUser-protected identity key in development data and exposes only a keyed fingerprint internally. Production keyboard enablement remains blocked until the separate Stage 7 Session 0 gate passes; continuous RGB is disabled in production.
+The real Ghoul MK2 adapter uses a dedicated Windows HID subsystem and a DPAPI CurrentUser-protected identity key stored separately for development and production. Only a keyed fingerprint is used for registration matching. The production task uses the packaged x64 helper in Session 0. Production supports explicit temporary RGB only for the registered revision `0103`, within the documented bounded profile. Effects, lighting-off, persistence, and per-key control remain unavailable. See the [Stage 7 release validation](docs/research/stage-7-release-validation.md) for production evidence and rollback.

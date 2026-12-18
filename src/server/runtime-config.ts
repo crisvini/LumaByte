@@ -2,12 +2,14 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 export type RuntimeMode = 'development' | 'production';
+export type PeripheralMode = 'disabled' | 'read-only' | 'temporary-rgb' | 'qualified-rgb';
 
 export interface ServerConfiguration {
   readonly mode: RuntimeMode;
   readonly host: '127.0.0.1';
   readonly port: number;
   readonly dataDirectory: string;
+  readonly peripheralMode: PeripheralMode;
 }
 
 export function loadServerConfiguration(
@@ -33,11 +35,18 @@ export function loadServerConfiguration(
     throw new Error('LUMABYTE_DATA_DIRECTORY is not supported; data storage is fixed under Local AppData');
   }
 
+  const defaultPeripheralMode = modeValue === 'development' ? 'temporary-rgb' : 'disabled';
+  const peripheralModeValue = environment.LUMABYTE_PERIPHERAL_MODE ?? defaultPeripheralMode;
+  if (peripheralModeValue !== 'disabled' && peripheralModeValue !== 'read-only' &&
+      peripheralModeValue !== 'temporary-rgb' && peripheralModeValue !== 'qualified-rgb') {
+    throw new Error('LUMABYTE_PERIPHERAL_MODE must be disabled, read-only, temporary-rgb, or qualified-rgb');
+  }
+
   const appDataRoot = localAppData || join(homedir(), 'AppData', 'Local');
   if (!isAbsolute(appDataRoot)) {
     throw new Error('LOCALAPPDATA must be an absolute path');
   }
   const dataDirectory = join(appDataRoot, 'LumaByte', modeValue);
 
-  return { mode: modeValue, host, port, dataDirectory };
+  return { mode: modeValue, host, port, dataDirectory, peripheralMode: peripheralModeValue };
 }

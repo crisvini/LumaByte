@@ -2,13 +2,13 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** The DPAPI blob is scoped to the development data directory and current user. */
-export async function readKeyboardIdentityKey(allowCreate: boolean): Promise<Buffer> {
+/** The DPAPI blob is scoped to a mode-specific local data directory and current user. */
+export async function readKeyboardIdentityKey(allowCreate: boolean, mode: 'development' | 'production' = 'development'): Promise<Buffer> {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../');
   const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise((resolveKey, reject) => {
     const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      join(root, 'scripts', 'keyboard-identity-key.ps1'), ...(allowCreate ? ['-Create'] : [])],
+      join(root, 'scripts', 'keyboard-identity-key.ps1'), '-Mode', mode, ...(allowCreate ? ['-Create'] : [])],
     { windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks: Buffer[] = [];
     let size = 0;

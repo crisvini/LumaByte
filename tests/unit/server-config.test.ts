@@ -9,9 +9,23 @@ test('separates development and production data under Local AppData', () => {
 
   expect(defaultConfiguration.mode).toBe('production');
   expect(defaultConfiguration.port).toBe(4780);
-  expect(development).toMatchObject({ host: '127.0.0.1', port: 4781, dataDirectory: `${localAppData}\\LumaByte\\development` });
-  expect(production).toMatchObject({ host: '127.0.0.1', port: 4780, dataDirectory: `${localAppData}\\LumaByte\\production` });
+  expect(defaultConfiguration.peripheralMode).toBe('disabled');
+  expect(development).toMatchObject({ host: '127.0.0.1', port: 4781, peripheralMode: 'temporary-rgb', dataDirectory: `${localAppData}\\LumaByte\\development` });
+  expect(production).toMatchObject({ host: '127.0.0.1', port: 4780, peripheralMode: 'disabled', dataDirectory: `${localAppData}\\LumaByte\\production` });
   expect(development.dataDirectory).not.toBe(production.dataDirectory);
+});
+
+test.each(['disabled', 'read-only', 'temporary-rgb', 'qualified-rgb'] as const)(
+  'accepts the explicit %s peripheral mode',
+  peripheralMode => {
+    expect(loadServerConfiguration({ LUMABYTE_MODE: 'production', LUMABYTE_PERIPHERAL_MODE: peripheralMode }, 'C:\\Local'))
+      .toMatchObject({ peripheralMode });
+  },
+);
+
+test('rejects unknown peripheral modes rather than enabling writes', () => {
+  expect(() => loadServerConfiguration({ LUMABYTE_PERIPHERAL_MODE: 'automatic' }, 'C:\\Local'))
+    .toThrow(/LUMABYTE_PERIPHERAL_MODE/);
 });
 
 test('accepts a valid loopback port while keeping the mode-specific data directory fixed', () => {

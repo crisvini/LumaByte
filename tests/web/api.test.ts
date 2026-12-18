@@ -65,6 +65,14 @@ test('sends the Stage 3 peripheral, saved color, and individual keyboard request
   ]);
 });
 
+test('sends cancellation only for the selected local keyboard operation id', async () => {
+  const fetcher = vi.fn(async () => Response.json({ cancelled: true }));
+  await new LumabyteApi(fetcher).cancelKeyboardCommand(commandId);
+  expect(fetcher).toHaveBeenCalledWith(`/api/v1/keyboard-commands/${commandId}/cancel`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  });
+});
+
 test('reports a timed-out keyboard HTTP request without retrying it', async () => {
   const controller = new AbortController();
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);

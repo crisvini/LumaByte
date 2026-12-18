@@ -7,6 +7,7 @@ export const keyboardStatusLabels: Readonly<Record<MixedMemberStatus, string>> =
   transmitting: 'Transmitting',
   confirmed: 'Confirmed',
   acknowledged: 'Acknowledged',
+  cancelled: 'Cancelled',
   failed: 'Failed',
   superseded: 'Superseded',
   unavailable: 'Unavailable',

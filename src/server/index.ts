@@ -14,9 +14,26 @@ import { loadServerConfiguration } from './runtime-config.js';
 import { StateStore } from './state-store.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from './mixed-command-coordinator.js';
 import { readKeyboardIdentityKey } from './peripherals/identity-key.js';
-import { KeyboardExecutionAdapter } from './peripherals/keyboard-execution-adapter.js';
+import { createKeyboardExecutionBinding, KeyboardExecutionAdapter } from './peripherals/keyboard-execution-adapter.js';
 import { PeripheralManager } from './peripherals/peripheral-manager.js';
 import { WindowsHidTransport } from './peripherals/windows-hid-transport.js';
+import type { PeripheralSubsystemStatus } from '../shared/contracts.js';
+import { toPeripheralErrorCode } from './peripherals/types.js';
+
+const boundedRgbProfile = Object.freeze({ maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 1_200 });
+
+function peripheralFailureStatus(error: unknown, writesEnabled: boolean, boundedContinuousRgb: boolean): PeripheralSubsystemStatus {
+  const code = toPeripheralErrorCode(error);
+  const accessFailure = code === 'access-denied' || code === 'busy' || code === 'helper-unavailable';
+  return {
+    state: accessFailure ? 'hid-access-unavailable' : 'hardware-communication-failure',
+    writesEnabled,
+    boundedContinuousRgb,
+    message: accessFailure
+      ? 'Windows could not open the keyboard lighting interface. Close other RGB software, check device access, and restart LumaByte.'
+      : 'Keyboard communication failed. Check the USB connection and other RGB software, then restart LumaByte.',
+  };
+}
 
 async function main(): Promise<void> {
   let store: StateStore | undefined;
@@ -27,6 +44,13 @@ async function main(): Promise<void> {
   let keyboardRetry: NodeJS.Timeout | undefined;
   let keyboardVersion = 0;
   let keyboardStopping = false;
+  let keyboardFailure: unknown;
+  let peripheralPort: PeripheralExecutionPort | undefined;
+  let startKeyboard: (() => Promise<void>) | undefined;
+  let peripheralStatus: PeripheralSubsystemStatus = {
+    state: 'disabled', writesEnabled: false, boundedContinuousRgb: false,
+    message: 'Keyboard support is disabled. Enable keyboard discovery in the local LumaByte settings to continue.',
+  };
   let server: FastifyInstance | undefined;
   let managementPipe: Awaited<ReturnType<typeof startManagementPipe>>;
   let logger: LocalLogger | undefined;
@@ -82,8 +106,20 @@ async function main(): Promise<void> {
       onCommandResult: result => mixedCommands?.observeLampResult(result),
     });
     await devices.start();
-    let peripheralPort: PeripheralExecutionPort | undefined;
-    if (configuration.mode === 'development' && process.platform === 'win32') {
+    const peripheralMode = configuration.peripheralMode;
+    const writesEnabled = peripheralMode === 'temporary-rgb' || peripheralMode === 'qualified-rgb';
+    const boundedContinuousRgb = peripheralMode === 'qualified-rgb';
+    if (peripheralMode !== 'disabled') {
+      peripheralStatus = {
+        state: process.platform === 'win32' ? 'initializing' : 'hardware-communication-failure',
+        writesEnabled: false,
+        boundedContinuousRgb: false,
+        message: process.platform === 'win32'
+          ? 'The keyboard subsystem is starting. Discovery will update shortly.'
+          : 'The USB keyboard subsystem requires Windows.',
+      };
+    }
+    if (peripheralMode !== 'disabled' && process.platform === 'win32') {
       const ensureKeyboard = (): Promise<void> => {
         if (keyboardStopping || keyboard) return Promise.resolve();
         if (keyboardStarting) return keyboardStarting;
@@ -91,43 +127,51 @@ async function main(): Promise<void> {
           let key: Buffer | undefined;
           let nextKeyboard: KeyboardExecutionAdapter | undefined;
           try {
-            key = await readKeyboardIdentityKey(store!.snapshot.peripherals.length === 0);
+            key = await readKeyboardIdentityKey(store!.snapshot.peripherals.length === 0, configuration.mode);
             if (keyboardStopping) { key.fill(0); return; }
             const transport = new WindowsHidTransport();
             const manager = new PeripheralManager({
               transport,
               rgbCapabilities: ghoulMk2Capabilities.rgb,
+              ...(boundedContinuousRgb && { continuousRgbConfiguration: boundedRgbProfile }),
               onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot),
             });
-            nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals);
+            nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals, {
+              writesEnabled,
+              boundedContinuousRgb,
+            });
             key = undefined;
             await manager.start();
             if (keyboardStopping) { await nextKeyboard.stop(); return; }
             keyboard = nextKeyboard;
+            keyboardFailure = undefined;
             keyboardVersion += 1;
             if (keyboardRetry) clearInterval(keyboardRetry);
             keyboardRetry = undefined;
-          } catch {
+          } catch (error) {
             key?.fill(0);
             await nextKeyboard?.stop().catch(() => undefined);
+            keyboardFailure = error;
+            peripheralStatus = peripheralFailureStatus(error, writesEnabled, boundedContinuousRgb);
           }
         })().finally(() => { keyboardStarting = undefined; });
         return keyboardStarting;
       };
+      startKeyboard = ensureKeyboard;
       peripheralPort = {
-        get enabled() { return keyboard !== undefined; },
+        enabled: true,
+        writesEnabled,
+        boundedContinuousRgb,
         get stateRevision() { return keyboardVersion + (keyboard?.stateRevision ?? 0); },
+        getSubsystemStatus: () => keyboard?.getSubsystemStatus() ?? (keyboardFailure
+          ? peripheralFailureStatus(keyboardFailure, writesEnabled, boundedContinuousRgb)
+          : peripheralStatus),
         currentGeneration: () => keyboard?.currentGeneration() ?? 0,
         listCandidates: () => keyboard?.listCandidates() ?? [],
         getConnectionState: id => keyboard?.getConnectionState(id) ?? 'unavailable',
         supportsColor: (id, color) => keyboard?.supportsColor(id, color) ?? false,
-        applyTemporaryRgb: (id, color) => keyboard ? keyboard.applyTemporaryRgb(id, color) : Promise.reject(new Error('Keyboard unavailable')),
+        applyTemporaryRgb: createKeyboardExecutionBinding(() => keyboard),
       };
-      await ensureKeyboard();
-      if (!keyboard && !keyboardStopping) {
-        keyboardRetry = setInterval(() => { void ensureKeyboard(); }, 5_000);
-        keyboardRetry.unref();
-      }
     }
     mixedCommands = new MixedCommandCoordinator({ devices, ...(peripheralPort && { peripherals: peripheralPort }) });
     server = buildServer({
@@ -146,6 +190,11 @@ async function main(): Promise<void> {
       },
     });
     await server.listen({ host: configuration.host, port: configuration.port });
+    if (startKeyboard) {
+      void startKeyboard();
+      keyboardRetry = setInterval(() => { void startKeyboard?.(); }, 5_000);
+      keyboardRetry.unref();
+    }
     const shutdown = (): void => {
       if (shutdownStarted) return;
       shutdownStarted = true;

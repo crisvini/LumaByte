@@ -149,7 +149,7 @@ export interface AppProps {
 }
 
 export function App({ api }: AppProps) {
-  const { snapshot, health, loading, error, mutate, refresh, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor } = useLumabyte(api);
+  const { snapshot, health, loading, error, mutate, refresh, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, cancelKeyboardColor } = useLumabyte(api);
   const [section, setSection] = useState<Section>('all');
   const [keyboardId, setKeyboardId] = useState<string | null>(null);
   const compact = useSyncExternalStore(subscribeToCompactControls, compactControls, () => false);
@@ -371,7 +371,10 @@ export function App({ api }: AppProps) {
           stale={keyboardStateStale}
           metadataBlocked={peripheralMetadataBlocked}
           presets={snapshot?.rgbPresets ?? []}
+            writesEnabled={snapshot?.peripheralSubsystem.writesEnabled ?? false}
+            boundedContinuousRgb={snapshot?.peripheralSubsystem.boundedContinuousRgb ?? false}
           onApply={submitKeyboardColor}
+          onCancel={cancelKeyboardColor}
           onSavePreset={(name, color) => mutate(client => client.createRgbPreset({ name, color }))}
           onRenamePreset={(id, name) => mutate(client => client.updateRgbPreset(id, { name }))}
           onDeletePreset={id => mutate(client => client.deleteRgbPreset(id))}
@@ -456,6 +459,7 @@ export function App({ api }: AppProps) {
                   <PeripheralGrid
                     loading={loading}
                     ready={snapshot !== null}
+                    status={snapshot?.peripheralSubsystem ?? { state: 'initializing', writesEnabled: false, boundedContinuousRgb: false, message: 'Waiting for the local LumaByte server.' }}
                     blocked={peripheralMetadataBlocked}
                     keyboards={keyboards}
                     candidates={snapshot?.peripheralCandidates ?? []}

@@ -37,6 +37,7 @@ function operation(status: 'acknowledged' | 'partial', keyboardStatus: 'acknowle
     member: { type: 'keyboard', id: keyboardId },
     status: keyboardStatus,
     ...(keyboardStatus === 'acknowledged' && { keyboardAcknowledgedReports: 7 }),
+    ...(keyboardStatus === 'acknowledged' && { keyboardFramesAcknowledged: 1 }),
     requestedColor: green,
     ...(keyboardStatus === 'unsupported' && { message: 'The keyboard does not support the requested RGB value.' }),
     observation: { status: 'unknown' },
@@ -67,9 +68,9 @@ test('shows mixed RGB state and distinguishes keyboard protocol acknowledgement 
   renderControls({ operations: [operation('acknowledged', 'acknowledged')] });
 
   expect(screen.getByText('Unknown', { selector: '.mixed-rgb-state-value' })).toBeInTheDocument();
-  expect(screen.getByText(/one temporary whole-board RGB frame/i)).toBeInTheDocument();
+  expect(screen.getByText(/temporary whole-board RGB is sent/i)).toBeInTheDocument();
   expect(screen.getByText('Protocol acknowledged; current keyboard color remains unobserved.')).toBeInTheDocument();
-  expect(screen.getByText('Protocol acknowledgements: 7 of 7.')).toBeInTheDocument();
+  expect(screen.getByText('Protocol acknowledgements: 7 across 1 frame.')).toBeInTheDocument();
   expect(screen.getAllByText('Requested #00FF00')).toHaveLength(2);
   expect(screen.getAllByText('Acknowledged')).toHaveLength(2);
 });

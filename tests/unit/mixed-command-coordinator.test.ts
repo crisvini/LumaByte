@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { CommandResult, CommandTarget, DeviceCommand, GroupMember, RgbChannelRange, RgbColor } from '../../src/shared/contracts.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from '../../src/server/mixed-command-coordinator.js';
-import type { KeyboardRgbOperationResult } from '../../src/server/peripherals/peripheral-manager.js';
+import type { ContinuousRgbOperationResult, KeyboardRgbOperationResult } from '../../src/server/peripherals/peripheral-manager.js';
 import { peripheralSupportsRgb } from '../../src/shared/capabilities.js';
 
 const lampOne = '00000000-0000-4000-8000-000000000001';
@@ -77,11 +77,11 @@ function harness(options: {
       supportedColors: [red],
       ...(options.supportedRange && { supportedRange: options.supportedRange }),
     }, color),
-    applyTemporaryRgb: async (id, color, onProgress) => {
+    applyTemporaryRgb: async (id, color, onProgress, operationId, signal) => {
       keyboardCalls.push({ id, color });
       onProgress?.(keyboardResult('transmitting', color));
       return options.applyKeyboard
-        ? options.applyKeyboard(id, color, onProgress)
+        ? options.applyKeyboard(id, color, onProgress, operationId, signal)
         : keyboardResult('acknowledged', color);
     },
   };
@@ -120,6 +120,44 @@ test('shares a qualified RGB range with one keyboard and keeps black unsupported
   expect(blackOperation?.members.map(member => member.status)).toEqual(['requested', 'unsupported']);
   expect(context.keyboardCalls).toHaveLength(1);
   expect(context.lampCalls.map(call => call.id)).toEqual([lampOne, lampTwo]);
+});
+
+test('publishes bounded frame acknowledgements and cancels through the mixed operation id', async () => {
+  let resolveOperation!: (result: KeyboardRgbOperationResult | ContinuousRgbOperationResult) => void;
+  let operationSignal: AbortSignal | undefined;
+  const context = harness({ applyKeyboard: (_id, _color, onProgress, _operationId, signal) => {
+    operationSignal = signal;
+    onProgress?.({
+      id: 'internal-operation', generation: 1, state: 'running', requestedRgb: { r: 254, g: 0, b: 0 },
+      encodedRgb: { r: 254, g: 0, b: 0 }, framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+      startedAt: '2026-12-18T14:00:00.000Z', endedAt: null, transmissionEndedAt: null, cleanupCompletedAt: null,
+      actualElapsedDurationMs: 100, transmissionElapsedDurationMs: 85, cancellationReason: null,
+      disconnectOrShutdownReason: null, stopReason: null, physicalObservation: null, errorCode: null,
+    });
+    return new Promise(resolve => { resolveOperation = resolve; });
+  } });
+  context.coordinator.submit('cancel-operation', { type: 'keyboard', keyboardId: keyboard }, { type: 'color', color: red }, [
+    { type: 'keyboard', id: keyboard },
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
+    status: 'transmitting', keyboardAcknowledgedReports: 7, keyboardFramesAcknowledged: 1,
+  });
+  expect(context.coordinator.cancelKeyboardOperation('cancel-operation')).toBe(true);
+  expect(operationSignal?.aborted).toBe(true);
+
+  resolveOperation({
+    id: 'internal-operation', generation: 1, state: 'cancelled', requestedRgb: { r: 254, g: 0, b: 0 },
+    encodedRgb: { r: 254, g: 0, b: 0 }, framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+    startedAt: '2026-12-18T14:00:00.000Z', endedAt: '2026-12-18T14:00:01.000Z', transmissionEndedAt: '2026-12-18T14:00:00.100Z',
+    cleanupCompletedAt: '2026-12-18T14:00:01.000Z', actualElapsedDurationMs: 1_000, transmissionElapsedDurationMs: 100,
+    cancellationReason: 'requested', disconnectOrShutdownReason: null, stopReason: 'cancelled', physicalObservation: null, errorCode: 'cancelled',
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
+    status: 'cancelled', keyboardAcknowledgedReports: 7, keyboardFramesAcknowledged: 1,
+  });
+  expect(context.coordinator.cancelKeyboardOperation('cancel-operation')).toBe(false);
 });
 
 test('dispatches one mixed color independently and reports partial failures with unknown physical observation', async () => {
@@ -176,6 +214,32 @@ test('does not report an incomplete keyboard frame as acknowledged', async () =>
   expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
     status: 'failed',
     message: 'Keyboard RGB stopped during completion (7 reports submitted, 6 acknowledged); delivery was partial.',
+    observation: { status: 'unknown' },
+  });
+});
+
+test('explains bounded RGB helper failures using only the normalized error category', async () => {
+  const context = harness({
+    applyKeyboard: async () => ({
+      id: 'private-manager-operation', generation: 1, state: 'failed',
+      requestedRgb: { r: 254, g: 0, b: 0 }, encodedRgb: { r: 254, g: 0, b: 0 },
+      framesAttempted: 2, framesAcknowledged: 2, reportsAcknowledged: 14,
+      startedAt: '2026-12-18T14:00:00.000Z', endedAt: '2026-12-18T14:00:03.000Z',
+      transmissionEndedAt: '2026-12-18T14:00:01.200Z', cleanupCompletedAt: '2026-12-18T14:00:03.100Z',
+      actualElapsedDurationMs: 3_100, transmissionElapsedDurationMs: 1_200,
+      cancellationReason: null, disconnectOrShutdownReason: null, stopReason: 'failure',
+      physicalObservation: null, errorCode: 'helper-timeout',
+    }),
+  });
+  context.coordinator.submit('sanitized-failure', { type: 'keyboard', keyboardId: keyboard },
+    { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  await new Promise(resolve => setImmediate(resolve));
+
+  expect(context.coordinator.operationResults()[0]?.members[0]).toMatchObject({
+    status: 'failed',
+    keyboardAcknowledgedReports: 14,
+    keyboardFramesAcknowledged: 2,
+    message: 'Temporary RGB stopped after 2 acknowledged frames and 14 protocol acknowledgements: the HID helper timed out during the bounded operation. No further reports were sent.',
     observation: { status: 'unknown' },
   });
 });
@@ -260,6 +324,18 @@ test('rejects stale and duplicate registration candidates and keeps fingerprints
   context.setGeneration(5);
   expect(context.coordinator.validateRegistrationCandidate(candidateId, [])).toEqual({ status: 'stale' });
   expect(JSON.stringify(context.coordinator.listPublicCandidates())).not.toContain(fingerprint);
+});
+
+test('hides the current connected candidate after its hardware identity is registered', () => {
+  const context = harness();
+  const candidate = context.peripherals.listCandidates()[0];
+  expect(context.coordinator.listPublicCandidates()).toHaveLength(1);
+  expect(context.coordinator.listPublicCandidates([{
+    id: keyboard,
+    name: 'Studio keyboard',
+    model: 'Mancer Ghoul MK2',
+    identityFingerprint: candidate!.identityFingerprint,
+  }])).toEqual([]);
 });
 
 test('preserves uncertain keyboard delivery as a terminal failure without exposing transport details', async () => {

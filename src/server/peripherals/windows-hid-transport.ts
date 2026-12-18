@@ -766,4 +766,3 @@ async function withWatchdog<T>(
     if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
   }
 }
-

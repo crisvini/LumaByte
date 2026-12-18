@@ -1,15 +1,125 @@
 ﻿import { describe, expect, test, vi } from 'vitest';
-import { KeyboardExecutionAdapter } from '../../src/server/peripherals/keyboard-execution-adapter.js';
-import { PeripheralManager } from '../../src/server/peripherals/peripheral-manager.js';
+import { createKeyboardExecutionBinding, KeyboardExecutionAdapter } from '../../src/server/peripherals/keyboard-execution-adapter.js';
+import { PeripheralManager, type ContinuousRgbOperationResult } from '../../src/server/peripherals/peripheral-manager.js';
 import { WindowsHidTransport, type HidHelperChannel, type HidHelperRuntimeInfo } from '../../src/server/peripherals/windows-hid-transport.js';
 import type { PeripheralSnapshot } from '../../src/server/peripherals/types.js';
 import { GHOUL_MK2_METADATA } from '../../src/server/peripherals/types.js';
-import { MixedCommandCoordinator } from '../../src/server/mixed-command-coordinator.js';
+import { MixedCommandCoordinator, type PeripheralExecutionPort } from '../../src/server/mixed-command-coordinator.js';
 
 const fingerprint = `hmac-sha256:${'a'.repeat(64)}`;
 const snapshot: PeripheralSnapshot = { state: 'connected', generation: 1, device: GHOUL_MK2_METADATA, error: null };
 
 describe('keyboard execution adapter', () => {
+  test('keeps read-only discovery registerable while refusing every RGB write', async () => {
+    const apply = vi.fn(async () => ({ state: 'acknowledged' }));
+    const manager = { snapshot, applyTemporaryRgb: apply, stop: vi.fn() } as unknown as PeripheralManager;
+    const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
+    const registrations: Array<{ id: string; name: string; model: 'Mancer Ghoul MK2'; identityFingerprint: string }> = [];
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => registrations, {
+      writesEnabled: false,
+      boundedContinuousRgb: false,
+    });
+    adapter.onSnapshot(snapshot);
+    await vi.waitFor(() => expect(adapter.listCandidates()).toHaveLength(1));
+
+    expect(adapter.getSubsystemStatus()).toMatchObject({ state: 'keyboard-discovered', writesEnabled: false });
+    registrations.push({ id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint });
+    expect(adapter.getSubsystemStatus()).toMatchObject({ state: 'keyboard-registered-connected', writesEnabled: false });
+    await expect(adapter.applyTemporaryRgb('one', { red: 254, green: 0, blue: 0 })).rejects.toThrow();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ state: 'disconnected', generation: 2, device: null, error: null }, [], 'no-compatible-keyboard'],
+    [{ state: 'disconnected', generation: 2, device: null, error: null }, [{ id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2' as const, identityFingerprint: fingerprint }], 'keyboard-registered-disconnected'],
+    [{ state: 'discovering', generation: 2, device: null, error: null }, [], 'discovery-in-progress'],
+    [{ state: 'error', generation: 2, device: null, error: 'access-denied' }, [], 'hid-access-unavailable'],
+    [{ state: 'error', generation: 2, device: null, error: 'protocol-error' }, [], 'hardware-communication-failure'],
+  ] as const)('reports actionable subsystem status %s', async (current, registrations, expected) => {
+    const manager = { snapshot: current, stop: vi.fn() } as unknown as PeripheralManager;
+    const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => registrations as never);
+    adapter.onSnapshot(current as PeripheralSnapshot);
+    expect(adapter.getSubsystemStatus().state).toBe(expected);
+    await adapter.stop();
+  });
+
+  test('runs the fixed bounded production profile and cancels it by the public operation id', async () => {
+    let resolveContinuous!: (result: unknown) => void;
+    let signal: AbortSignal | undefined;
+    const continuous = vi.fn((_value: unknown, options: { signal?: AbortSignal }) => {
+      signal = options.signal;
+      return new Promise(resolve => { resolveContinuous = resolve; });
+    });
+    const manager = { snapshot, applyContinuousRgb: continuous, stop: vi.fn() } as unknown as PeripheralManager;
+    const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => [
+      { id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint },
+    ], { writesEnabled: true, boundedContinuousRgb: true });
+    adapter.onSnapshot(snapshot);
+    await vi.waitFor(() => expect(adapter.listCandidates()).toHaveLength(1));
+
+    const request = adapter.applyTemporaryRgb('one', { red: 254, green: 0, blue: 0 }, undefined, 'public-operation');
+    await vi.waitFor(() => expect(continuous).toHaveBeenCalledOnce());
+    expect(adapter.cancel('public-operation')).toBe(true);
+    expect(signal?.aborted).toBe(true);
+    resolveContinuous({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
+    await expect(request).resolves.toMatchObject({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
+    expect(adapter.cancel('public-operation')).toBe(false);
+  });
+
+  test('production composition forwards progress, operation identity, and cancellation to the keyboard adapter', async () => {
+    let finish!: (result: ContinuousRgbOperationResult) => void;
+    let adapterSignal: AbortSignal | undefined;
+    const color = { red: 254, green: 0, blue: 0 } as const;
+    const progress: ContinuousRgbOperationResult = {
+      id: 'internal-operation', generation: 1, state: 'running',
+      requestedRgb: { r: 254, g: 0, b: 0 }, encodedRgb: { r: 254, g: 0, b: 0 },
+      framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+      startedAt: '2026-12-18T14:00:00.000Z', endedAt: null, transmissionEndedAt: null,
+      cleanupCompletedAt: null, actualElapsedDurationMs: 100, transmissionElapsedDurationMs: 100,
+      cancellationReason: null, disconnectOrShutdownReason: null, stopReason: null,
+      physicalObservation: null, errorCode: null,
+    };
+    const cancelled: ContinuousRgbOperationResult = {
+      ...progress, state: 'cancelled', endedAt: '2026-12-18T14:00:01.000Z',
+      cleanupCompletedAt: '2026-12-18T14:00:01.000Z', cancellationReason: 'requested',
+      stopReason: 'cancelled', errorCode: 'cancelled',
+    };
+    const adapter = {
+      applyTemporaryRgb: vi.fn((...args: Parameters<KeyboardExecutionAdapter['applyTemporaryRgb']>) => {
+        const onProgress = args[2];
+        const operationId = args[3];
+        const signal = args[4];
+        expect(operationId).toBe('mixed-cancel');
+        adapterSignal = signal;
+        onProgress?.(progress);
+        return new Promise<ContinuousRgbOperationResult>(resolve => { finish = resolve; });
+      }),
+    } as unknown as KeyboardExecutionAdapter;
+    const applyTemporaryRgb = createKeyboardExecutionBinding(() => adapter);
+    const peripherals: PeripheralExecutionPort = {
+      enabled: true,
+      currentGeneration: () => 1,
+      listCandidates: () => [],
+      getConnectionState: () => 'connected',
+      supportsColor: () => true,
+      applyTemporaryRgb,
+    };
+    const coordinator = new MixedCommandCoordinator({ devices: {}, peripherals });
+    coordinator.submit('mixed-cancel', { type: 'keyboard', keyboardId: 'keyboard' }, { type: 'color', color }, [
+      { type: 'keyboard', id: 'keyboard' },
+    ]);
+    await vi.waitFor(() => expect(coordinator.operationResults()[0]?.members[0]).toMatchObject({
+      status: 'transmitting', keyboardAcknowledgedReports: 7, keyboardFramesAcknowledged: 1,
+    }));
+
+    expect(coordinator.cancelKeyboardOperation('mixed-cancel')).toBe(true);
+    expect(adapterSignal?.aborted).toBe(true);
+    finish(cancelled);
+    await vi.waitFor(() => expect(coordinator.operationResults()[0]?.members[0]?.status).toBe('cancelled'));
+  });
+
   test('binds the connected identity and refuses a different registered keyboard', async () => {
     const apply = vi.fn(async () => ({ state: 'acknowledged' }));
     const manager = { snapshot, applyTemporaryRgb: apply, stop: vi.fn() } as unknown as PeripheralManager;

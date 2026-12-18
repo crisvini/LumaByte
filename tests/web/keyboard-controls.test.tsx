@@ -69,6 +69,23 @@ test('keeps Apply locked while an earlier operation is still active', () => {
   expect(activity?.active).toBe(true);
 });
 
+test('keeps Apply unavailable while the subsystem is in read-only qualification mode', () => {
+  render(<KeyboardControls keyboard={keyboard} activity={undefined} presets={[]} sending={false} stale={false}
+    writesEnabled={false} {...callbacks} />);
+  expect(screen.getByText('Keyboard lighting writes are disabled during read-only qualification.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Apply temporary color' })).toBeDisabled();
+});
+
+test('shows the bounded run profile and cancels the active operation from keyboard controls', () => {
+  const onCancel = vi.fn(async () => {});
+  const activity = keyboardActivity([operation('transmitting')]).get(keyboard.id);
+  render(<KeyboardControls keyboard={keyboard} activity={activity} presets={[]} sending={false} stale={false}
+    writesEnabled boundedContinuousRgb onCancel={onCancel} {...callbacks} />);
+  expect(screen.getByText(/up to two frames for no more than 3 seconds/i)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel temporary color' }));
+  expect(onCancel).toHaveBeenCalledWith(keyboard.id);
+});
+
 test('uses the advertised RGB range, keeps preview passive, and excludes unqualified black', () => {
   const onApply = vi.fn(async () => {});
   render(<KeyboardControls keyboard={rangedKeyboard} activity={undefined} presets={[]} sending={false} stale={false} {...callbacks} onApply={onApply} />);

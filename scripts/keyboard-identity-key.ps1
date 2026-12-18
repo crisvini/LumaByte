@@ -1,7 +1,11 @@
-﻿param([switch]$Create)
+﻿param(
+    [ValidateSet('development', 'production')]
+    [string]$Mode = 'development',
+    [switch]$Create
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
-$directory = Join-Path $env:LOCALAPPDATA 'LumaByte\development'
+$directory = Join-Path $env:LOCALAPPDATA "LumaByte\$Mode"
 $path = Join-Path $directory 'keyboard-identity.key.dpapi'
 [IO.Directory]::CreateDirectory($directory) | Out-Null
 if (-not [IO.File]::Exists($path)) {

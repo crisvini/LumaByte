@@ -67,6 +67,7 @@ interface NormalizedStateResponse {
   readonly groups: readonly Group[];
   readonly presets: readonly Preset[];
   readonly peripherals: readonly PeripheralRegistration[];
+  readonly peripheralSubsystem: import('../shared/contracts.js').PeripheralSubsystemStatus;
   readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
   readonly rgbPresets: readonly RgbPreset[];
   readonly peripheralCommands: readonly MixedCommandResult[];
@@ -396,7 +397,8 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       groups: snapshot.groups,
       presets: snapshot.presets,
       peripherals: normalizedPeripherals(snapshot, mixedCommands),
-      peripheralCandidates: mixedCommands.listPublicCandidates(),
+      peripheralSubsystem: mixedCommands.peripheralSubsystemStatus,
+      peripheralCandidates: mixedCommands.listPublicCandidates(snapshot.peripherals),
       rgbPresets: snapshot.rgbPresets,
       peripheralCommands: mixedCommands.operationResults(),
       favorites: snapshot.preferences.favoriteDeviceIds,
@@ -438,6 +440,9 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     }
 
     const hasKeyboard = members.some(member => member.type === 'keyboard');
+    if (hasKeyboard && mixedCommands.peripheralSubsystemStatus.state !== 'disabled' && !mixedCommands.peripheralWritesEnabled) {
+      throw serviceUnavailable('peripheral_read_only', 'Keyboard lighting writes are disabled during read-only qualification');
+    }
     if (hasKeyboard || body.target.type === 'keyboard' || body.action.type === 'rgb-preset') {
       const operationId = mixedCommands.createOperationId();
       const operation = mixedCommands.submit(
@@ -489,6 +494,15 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       if (error instanceof ApiError) throw error;
       throw serviceUnavailable('command_unavailable', 'Local command processing is unavailable');
     }
+  });
+
+  server.post<{ Params: RouteIdParams }>('/api/v1/keyboard-commands/:id/cancel', async request => {
+    const operationId = resourceId(request);
+    ensureEmptyBody(request.body);
+    if (!mixedCommands.cancelKeyboardOperation(operationId)) {
+      throw new ApiError(409, 'command_not_active', 'The keyboard lighting operation is no longer active');
+    }
+    return { cancelled: true };
   });
 
   server.post('/api/v1/devices', async (request, reply) => {

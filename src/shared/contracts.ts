@@ -108,6 +108,24 @@ export type GroupMember =
 
 export type PeripheralConnectionState = 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
 
+export type PeripheralSubsystemState =
+  | 'disabled'
+  | 'initializing'
+  | 'discovery-in-progress'
+  | 'no-compatible-keyboard'
+  | 'keyboard-discovered'
+  | 'keyboard-registered-connected'
+  | 'keyboard-registered-disconnected'
+  | 'hid-access-unavailable'
+  | 'hardware-communication-failure';
+
+export interface PeripheralSubsystemStatus {
+  readonly state: PeripheralSubsystemState;
+  readonly writesEnabled: boolean;
+  readonly boundedContinuousRgb: boolean;
+  readonly message: string;
+}
+
 export interface PeripheralCapabilities {
   readonly rgb: {
     readonly supportedColors: readonly RgbColor[];
@@ -153,6 +171,7 @@ export type MixedMemberStatus =
   | 'transmitting'
   | 'confirmed'
   | 'acknowledged'
+  | 'cancelled'
   | 'failed'
   | 'superseded'
   | 'unavailable'
@@ -164,6 +183,7 @@ export interface MixedMemberResult {
   readonly requestedColor?: RgbColor;
   /** Correlated HID replies for this keyboard's temporary RGB frame, when known. */
   readonly keyboardAcknowledgedReports?: number;
+  readonly keyboardFramesAcknowledged?: number;
   readonly message?: string;
   readonly observation: PhysicalObservation<RgbColor>;
 }

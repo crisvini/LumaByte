@@ -88,6 +88,8 @@ interface RuntimeState {
   state: LightingState | null;
   availability: Device['availability'];
   lastSeenAt?: string;
+  lastConnectionReadAt?: number;
+  connectionReadTask?: Promise<boolean>;
   attemptedAt: number;
   connectedOnce: boolean;
   diagnostic?: DeviceRuntimeDiagnostic;
@@ -107,6 +109,7 @@ const names: Readonly<Record<DeviceAlias, string>> = {
 const protocolVersions = new Set<TuyaProtocolVersion>(['3.1', '3.2', '3.3', '3.4', '3.5']);
 const maximumCommandResults = 100;
 const maximumOutstandingCommands = 100;
+const initialStateReadRetryMs = 5_000;
 const terminalCommandStatuses = new Set<CommandMemberStatus>(['confirmed', 'unavailable', 'unsupported', 'superseded', 'failed']);
 
 function aggregateCommandStatus(results: CommandResult['results']): CommandResult['status'] {
@@ -567,8 +570,10 @@ export class DeviceRuntime {
   private refreshStateAvailability(state: RuntimeState): void {
     if (state.diagnostic === 'credentials_unavailable' || state.diagnostic === 'network_unavailable' || state.diagnostic === 'configuration_incomplete') return;
     if (state.client?.connected) {
+      const reconnected = state.availability !== 'online';
       state.connectedOnce = true;
       this.setStatus(state, 'online');
+      if (reconnected || state.state === null) this.readStateAfterConnection(state, reconnected);
       return;
     }
     if (state.connectedOnce || Date.now() - state.attemptedAt >= this.connectionTimeoutMs) {
@@ -576,6 +581,17 @@ export class DeviceRuntime {
       return;
     }
     this.setStatus(state, 'unknown');
+  }
+
+  private readStateAfterConnection(state: RuntimeState, force: boolean): void {
+    if (state.connectionReadTask || !state.client || !this.isActiveAndConnected(state)) return;
+    const now = Date.now();
+    if (!force && state.lastConnectionReadAt !== undefined && now - state.lastConnectionReadAt < initialStateReadRetryMs) return;
+    state.lastConnectionReadAt = now;
+    const task = this.readCurrentState(state).finally(() => {
+      if (state.connectionReadTask === task) state.connectionReadTask = undefined;
+    });
+    state.connectionReadTask = task;
   }
 
   private setStatus(state: RuntimeState, availability: Device['availability'], diagnostic?: DeviceRuntimeDiagnostic): void {

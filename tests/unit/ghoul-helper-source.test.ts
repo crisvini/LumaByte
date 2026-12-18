@@ -41,12 +41,13 @@ describe('Ghoul HID helper source', () => {
     expect(source).not.toContain('removalObserved_.store(false)');
   });
 
-  it('keeps the helper outside the static web root and the RGB engine out of production startup', () => {
+  it('keeps the helper outside the static web root and requires explicit peripheral mode for production startup', () => {
     const buildScript = readFileSync(resolve(process.cwd(), 'scripts/build-ghoul-hid.ps1'), 'utf8');
     const serverStartup = readFileSync(resolve(process.cwd(), 'src/server/index.ts'), 'utf8');
     expect(buildScript).toContain("'dist\\native\\ghoul-hid'");
     expect(buildScript).toContain("'dist\\web'");
-    expect(serverStartup).toContain("configuration.mode === 'development' && process.platform === 'win32'");
-    expect(serverStartup).not.toContain('continuousRgbConfiguration');
+    expect(serverStartup).toContain("peripheralMode !== 'disabled' && process.platform === 'win32'");
+    expect(serverStartup).toContain('boundedRgbProfile');
+    expect(serverStartup).toContain('configuration.peripheralMode');
   });
 });

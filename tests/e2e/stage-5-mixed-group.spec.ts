@@ -40,8 +40,9 @@ test('creates and controls a simulated mixed group responsively with independent
 
     await expect(page.getByRole('heading', { level: 2, name: 'SIMULATED Mixed setup' })).toBeVisible();
     const temporaryNotice = page.getByRole('alert').first();
-    await expect(temporaryNotice).toContainText('One temporary whole-board RGB frame');
-    await expect(temporaryNotice).toContainText('Visible duration is unqualified');
+    await expect(temporaryNotice).toContainText('Temporary whole-board RGB is sent');
+    await expect(temporaryNotice).toContainText('A qualified request uses at most two frames within 3,000 ms');
+    await expect(temporaryNotice).toContainText('indefinite RGB is not supported');
     await expect(page.locator('.mixed-rgb-state-value:visible')).toHaveText('Unknown');
     await expect(page.locator('.mixed-rgb-state:visible')).toContainText(/protocol acknowledgements do not establish a keyboard.s visible color/i);
 
@@ -52,7 +53,7 @@ test('creates and controls a simulated mixed group responsively with independent
     await presetResponse;
     const results = page.getByRole('list', { name: 'Individual operation results' }).first();
     await expect(results.getByRole('listitem', { name: /SIMULATED Studio keyboard, keyboard, acknowledged/ })).toBeVisible();
-    await expect(results.getByText('Protocol acknowledgements: 7 of 7.')).toBeVisible();
+    await expect(results.getByText('Protocol acknowledgements: 7.')).toBeVisible();
     await expect(results.getByText(/Protocol acknowledged; current keyboard color remains unobserved/)).toBeVisible();
     await expect(results.getByRole('listitem', { name: /Studio lamp, lamp, confirmed/ })).toBeVisible();
 

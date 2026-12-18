@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 
-if (-not $CompilerReady -and -not (Get-Command 'cl.exe' -ErrorAction SilentlyContinue)) {
+if (-not $CompilerReady -and ((-not (Get-Command 'cl.exe' -ErrorAction SilentlyContinue)) -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64')) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
         throw 'MSVC cl.exe is unavailable and vswhere.exe was not found.'
@@ -64,3 +64,26 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $binaryPath -PathType L
 }
 & $binaryPath
 if ($LASTEXITCODE -ne 0) { throw 'The Ghoul HID native lifecycle tests failed.' }
+
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$helperPath = Join-Path $repositoryRoot 'dist\native\ghoul-hid\ghoul-hid.exe'
+$staticWebRoot = [System.IO.Path]::GetFullPath((Join-Path $repositoryRoot 'dist\web'))
+& (Join-Path $PSScriptRoot 'build-ghoul-hid.ps1')
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
+    throw 'The packaged Ghoul HID helper was not built.'
+}
+if ([System.IO.Path]::GetFullPath($helperPath).StartsWith("$staticWebRoot$([System.IO.Path]::DirectorySeparatorChar)", [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The native helper was packaged inside the static web root.'
+}
+$helperStream = [IO.File]::OpenRead($helperPath)
+try {
+    $reader = [IO.BinaryReader]::new($helperStream)
+    $helperStream.Position = 0x3c
+    $peOffset = $reader.ReadInt32()
+    if ($peOffset -lt 0 -or $peOffset -gt ($helperStream.Length - 6)) { throw 'The packaged helper is not a valid PE image.' }
+    $helperStream.Position = $peOffset
+    if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'The packaged helper is not x64.' }
+} finally {
+    $helperStream.Dispose()
+}
+'Ghoul HID lifecycle and x64 package checks passed.'

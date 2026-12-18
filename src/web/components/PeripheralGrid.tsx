@@ -1,7 +1,7 @@
 import { UsbOutlined } from '@ant-design/icons';
-import { Badge, Button, Card, Empty, Skeleton, Tag, Typography } from 'antd';
+import { Alert, Badge, Button, Card, Empty, Skeleton, Tag, Typography } from 'antd';
 import { useRef, useState } from 'react';
-import type { PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration } from '../../shared/contracts.js';
+import type { PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, PeripheralSubsystemStatus } from '../../shared/contracts.js';
 import type { DeviceCreateRequest } from '../api.js';
 import { keyboardConnectionLabels, keyboardStatusLabels, type KeyboardActivity } from '../keyboard.js';
 import { formatHexColor } from '../lighting.js';
@@ -27,6 +27,7 @@ function CapabilityTags({ capabilities }: { readonly capabilities: PeripheralCap
 interface PeripheralGridProps {
   readonly loading: boolean;
   readonly ready: boolean;
+  readonly status: PeripheralSubsystemStatus;
   readonly blocked?: string;
   readonly keyboards: readonly PeripheralRegistration[];
   readonly candidates: readonly PeripheralDiscoveryCandidate[];
@@ -38,7 +39,7 @@ interface PeripheralGridProps {
   readonly onRemove: (id: string) => Promise<unknown>;
 }
 
-export function PeripheralGrid({ loading, ready, blocked, keyboards, candidates, activity, selectedId, onOpenControls, onRegister, onRename, onRemove }: PeripheralGridProps) {
+export function PeripheralGrid({ loading, ready, status, blocked, keyboards, candidates, activity, selectedId, onOpenControls, onRegister, onRename, onRemove }: PeripheralGridProps) {
   const [dialog, setDialog] = useState<{ readonly action: PeripheralDialogAction; readonly candidateId?: string } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const dialogTrigger = useRef<HTMLElement>(null);
@@ -47,9 +48,14 @@ export function PeripheralGrid({ loading, ready, blocked, keyboards, candidates,
     setDialog({ action, candidateId });
   };
   const candidateExpired = dialog?.candidateId !== undefined && !candidates.some(item => item.id === dialog.candidateId);
+  const alertType = status.state === 'hid-access-unavailable' || status.state === 'hardware-communication-failure' ? 'error'
+    : status.state === 'no-compatible-keyboard' || status.state === 'keyboard-registered-disconnected' ? 'warning'
+      : status.state === 'keyboard-discovered' || status.state === 'keyboard-registered-connected' ? 'success'
+        : status.state === 'disabled' ? 'info' : 'info';
 
   return (
     <div className="peripheral-stage">
+      {ready && <Alert className="peripheral-subsystem-status" showIcon type={alertType} title={status.message} />}
       <section aria-labelledby="registered-keyboards">
         <div className="stage-heading">
           <h2 id="registered-keyboards" ref={heading} tabIndex={-1} className="ant-typography">Registered keyboards</h2>

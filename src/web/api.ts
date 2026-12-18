@@ -9,6 +9,7 @@ import type {
   MixedCommandResult,
   PeripheralDiscoveryCandidate,
   PeripheralRegistration,
+  PeripheralSubsystemStatus,
   Preferences,
   Preset,
   RgbColor,
@@ -25,6 +26,7 @@ export interface StateResponse {
   readonly preferences: Preferences;
   readonly commands: readonly CommandResult[];
   readonly peripherals: readonly PeripheralRegistration[];
+  readonly peripheralSubsystem: PeripheralSubsystemStatus;
   readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
   readonly rgbPresets: readonly RgbPreset[];
   readonly peripheralCommands: readonly MixedCommandResult[];
@@ -233,6 +235,10 @@ export class LumabyteApi {
       if (signal.aborted) throw new ApiRequestError(0, 'request_timeout', 'The command request timed out. Check the latest result before trying again.');
       throw error;
     }
+  }
+
+  cancelKeyboardCommand(operationId: string): Promise<{ readonly cancelled: true }> {
+    return this.jsonRequest(`/api/v1/keyboard-commands/${encodeURIComponent(operationId)}/cancel`, 'POST', {});
   }
 
   private async request<T>(path: string, init: RequestInit): Promise<T> {

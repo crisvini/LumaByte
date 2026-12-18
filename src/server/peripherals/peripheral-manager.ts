@@ -133,6 +133,11 @@ export interface ApplyTemporaryRgbOptions {
   readonly onProgress?: (result: KeyboardRgbOperationResult) => void;
 }
 
+export interface ApplyContinuousRgbOptions {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (result: ContinuousRgbOperationResult) => void;
+}
+
 interface PendingContinuousRgbOperation {
   readonly id: string;
   readonly configuration: ContinuousRgbSafetyConfiguration;
@@ -154,6 +159,7 @@ interface PendingContinuousRgbOperation {
   errorCode: ContinuousRgbOperationResult['errorCode'];
   controller: AbortController | undefined;
   externalSignal: AbortSignal | undefined;
+  onProgress: ((result: ContinuousRgbOperationResult) => void) | undefined;
   externalAbort: (() => void) | undefined;
   transmissionEndMonotonic: number | undefined;
   transmissionEndedAt: string | undefined;
@@ -372,7 +378,7 @@ export class PeripheralManager {
 
   applyContinuousRgb(
     value: unknown,
-    options: ApplyTemporaryRgbOptions = {},
+    options: ApplyContinuousRgbOptions = {},
   ): Promise<ContinuousRgbOperationResult> {
     const id = this.idFactory?.() ?? `ghoul-rgb-${this.nextOperationId++}`;
     let requestedRgb: GhoulMk2Rgb;
@@ -458,6 +464,7 @@ export class PeripheralManager {
       errorCode: null,
       controller: undefined,
       externalSignal: options.signal,
+      onProgress: options.onProgress,
       externalAbort: undefined,
       transmissionEndMonotonic: undefined,
       transmissionEndedAt: undefined,
@@ -810,23 +817,14 @@ export class PeripheralManager {
           break;
         }
         if (operation.framesAttempted >= operation.configuration.maxFrames) {
-          operation.stopReason = 'frame-limit';
-          // Keep the session cancellable and monitored through the duration boundary without sending more reports.
-          const disconnectCheckAt = Math.min(
-            operation.deadlineAt,
-            this.now() + Math.max(1, this.pollIntervalMs),
-          );
-          await this.waitUntil(disconnectCheckAt, controller.signal);
+          // No further output is possible after the frame cap. Keep cancellation active
+          // through the configured duration without a deadline-starved HID poll.
+          this.markContinuousTransmissionEnded(operation);
+          await this.waitUntil(operation.deadlineAt, controller.signal);
           if (controller.signal.aborted) throw operationFailure('cancelled');
-          if (this.now() < operation.deadlineAt) {
-            if (!await this.transport.isConnected(operation.deadlineAt, controller.signal)) {
-              throw operationFailure('disconnected');
-            }
-            if (operation.generation !== this.generation || this.currentState !== 'connected') {
-              throw operationFailure('stale-generation');
-            }
-          }
-          continue;
+          if (this.now() < operation.deadlineAt) throw operationFailure('overall-timeout');
+          operation.stopReason = 'duration-limit';
+          break;
         }
 
         if (scheduledStartAt !== undefined) {
@@ -1074,8 +1072,14 @@ export class PeripheralManager {
   }
 
   private notifyContinuousOperation(operation: PendingContinuousRgbOperation): void {
+    const result = this.continuousSnapshot(operation);
     try {
-      this.onContinuousRgbOperationChange?.(this.continuousSnapshot(operation));
+      this.onContinuousRgbOperationChange?.(result);
+    } catch {
+      // Observers cannot change frame scheduling, USB output, or operation results.
+    }
+    try {
+      operation.onProgress?.(result);
     } catch {
       // Observers cannot change frame scheduling, USB output, or operation results.
     }

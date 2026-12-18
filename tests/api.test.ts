@@ -15,7 +15,7 @@ import type { KeyboardRgbOperationResult } from '../src/server/peripherals/perip
 const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
 const mutationHeaders = { host: 'localhost:4781', origin: 'http://localhost:4781', 'content-type': 'application/json' };
 
-async function createApiContext(options: { readonly peripheralEnabled?: boolean; readonly keyboardConnected?: boolean } = {}) {
+async function createApiContext(options: { readonly peripheralEnabled?: boolean; readonly peripheralWritesEnabled?: boolean; readonly keyboardConnected?: boolean; readonly holdKeyboard?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-api-'));
   const store = await StateStore.open({ directory, server: serverSettings });
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
@@ -102,11 +102,12 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
   };
   const peripheralService: PeripheralExecutionPort = {
     get enabled() { return peripheralEnabled; },
+    get writesEnabled() { return options.peripheralWritesEnabled ?? true; },
     currentGeneration: () => peripheralGeneration,
     listCandidates: () => [candidate],
     getConnectionState: () => options.keyboardConnected ? 'connected' : 'disconnected',
     supportsColor: (_id, color: RgbColor) => peripheralSupportsRgb(ghoulMk2Capabilities.rgb, color),
-    applyTemporaryRgb: async (id, color, onProgress) => {
+    applyTemporaryRgb: async (id, color, onProgress, _operationId, signal) => {
       keyboardCalls.push({ id, color });
       const progress: KeyboardRgbOperationResult = {
         id: 'manager-private-id', generation: peripheralGeneration, state: 'transmitting', requestedRgb: { r: color.red, g: color.green, b: color.blue },
@@ -114,6 +115,11 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
         reportsSubmitted: 0, acknowledgedReports: 0, delivery: 'not-sent', acknowledgement: 'none', observedRgb: null, errorCode: null,
       };
       onProgress?.(progress);
+      if (options.holdKeyboard) {
+        return await new Promise<KeyboardRgbOperationResult>(resolve => {
+          signal?.addEventListener('abort', () => resolve({ ...progress, state: 'cancelled', errorCode: 'cancelled' }), { once: true });
+        });
+      }
       return {
         ...progress,
         state: 'acknowledged',
@@ -168,6 +174,10 @@ test('returns normalized state and safe discovery candidates without private ide
       groups: [],
       presets: [],
       peripherals: [],
+      peripheralSubsystem: {
+        state: 'disabled', writesEnabled: false, boundedContinuousRgb: false,
+        message: 'Keyboard support is disabled. Enable keyboard discovery in the local LumaByte settings to continue.',
+      },
       peripheralCandidates: [],
       rgbPresets: [],
       peripheralCommands: [],
@@ -182,6 +192,46 @@ test('returns normalized state and safe discovery candidates without private ide
       candidates: [{ id: 'candidate-opaque-1', alias: 'bulb-1', name: 'LED BULB W5K', model: 'LED BULB W5K', protocol: '3.5' }],
     });
     assert.doesNotMatch(discovered.body, /synthetic-device-1|deviceId|host|productKey|localKey/i);
+  } finally {
+    await context.close();
+  }
+});
+
+test('read-only peripheral qualification blocks keyboard lighting requests before dispatch', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, peripheralWritesEnabled: false, keyboardConnected: true });
+  try {
+    const candidate = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    const created = await context.server.inject({ method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: candidate.json().peripheralCandidates[0].id, name: 'Studio keyboard' } });
+    assert.equal(created.statusCode, 201);
+
+    const response = await context.server.inject({ method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId: created.json().id }, action: { type: 'color', color: { red: 254, green: 0, blue: 0 } } } });
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.json().error.code, 'peripheral_read_only');
+    assert.equal(context.keyboardCalls.length, 0);
+    assert.equal(context.collectiveCalls.length, 0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('cancels an active keyboard operation without affecting its mixed operation record', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true, holdKeyboard: true });
+  try {
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    const registered = await context.server.inject({ method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: state.json().peripheralCandidates[0].id, name: 'Studio keyboard' } });
+    const accepted = await context.server.inject({ method: 'POST', url: '/api/v1/commands', headers: mutationHeaders,
+      payload: { target: { type: 'keyboard', keyboardId: registered.json().id }, action: { type: 'color', color: { red: 254, green: 0, blue: 0 } } } });
+    assert.equal(accepted.statusCode, 202);
+
+    const cancelled = await context.server.inject({ method: 'POST', url: `/api/v1/keyboard-commands/${accepted.json().commandId}/cancel`, headers: mutationHeaders, payload: {} });
+    assert.equal(cancelled.statusCode, 200);
+    assert.deepEqual(cancelled.json(), { cancelled: true });
+    await new Promise(resolve => setImmediate(resolve));
+    const latest = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(latest.json().peripheralCommands[0].members[0].status, 'cancelled');
   } finally {
     await context.close();
   }
@@ -227,6 +277,8 @@ test('registers, renames, and removes peripherals using fresh opaque candidates'
       },
     });
     assert.doesNotMatch(created.body, /hmac-sha256|devicePath|serialNumber|rawReport|identityFingerprint/i);
+    const registeredState = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(registeredState.json().peripheralCandidates, []);
 
     const duplicate = await context.server.inject({
       method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
@@ -245,6 +297,8 @@ test('registers, renames, and removes peripherals using fresh opaque candidates'
       method: 'DELETE', url: `/api/v1/peripherals/${created.json().id}`, headers: mutationHeaders, payload: {},
     });
     assert.equal(removed.statusCode, 204);
+    const removedState = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(removedState.json().peripheralCandidates.length, 1);
     assert.deepEqual(context.keyboardCalls, []);
   } finally {
     await context.close();
@@ -318,6 +372,44 @@ test('disables keyboard dispatch without removing v2 data and re-enables without
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(context.keyboardCalls, []);
     assert.deepEqual(context.store.snapshot.peripherals[0], registration);
+  } finally {
+    await context.close();
+  }
+});
+
+test('preserves the latest v2 lamps, groups, favorites, RGB presets, and post-disable lamp edits', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true });
+  try {
+    const lampResponse = await context.server.inject({ method: 'POST', url: '/api/v1/devices', headers: mutationHeaders,
+      payload: { candidateId: 'candidate-opaque-1', name: 'Desk lamp' } });
+    const lampId = lampResponse.json().id as string;
+    const keyboardCandidate = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    const keyboardResponse = await context.server.inject({ method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: keyboardCandidate.json().peripheralCandidates[0].id, name: 'Studio keyboard' } });
+    const keyboardId = keyboardResponse.json().id as string;
+    const groupResponse = await context.server.inject({ method: 'POST', url: '/api/v1/groups', headers: mutationHeaders,
+      payload: { name: 'Desk setup', members: [{ type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId }] } });
+    const groupId = groupResponse.json().id as string;
+    await context.server.inject({ method: 'PATCH', url: '/api/v1/preferences', headers: mutationHeaders,
+      payload: { favoriteDeviceIds: [lampId] } });
+    await context.server.inject({ method: 'POST', url: '/api/v1/rgb-presets', headers: mutationHeaders,
+      payload: { name: 'Saved blue', color: { red: 1, green: 2, blue: 3 } } });
+
+    context.setPeripheralEnabled(false);
+    const lampEdit = await context.server.inject({ method: 'PATCH', url: `/api/v1/devices/${lampId}`, headers: mutationHeaders,
+      payload: { name: 'Desk lamp updated' } });
+    assert.equal(lampEdit.statusCode, 200);
+    context.setPeripheralEnabled(true);
+
+    const latest = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.equal(context.store.snapshot.schemaVersion, 2);
+    assert.equal(latest.json().devices[0].name, 'Desk lamp updated');
+    assert.deepEqual(latest.json().preferences.favoriteDeviceIds, [lampId]);
+    assert.deepEqual(latest.json().groups.find((group: { id: string }) => group.id === groupId).members, [
+      { type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId },
+    ]);
+    assert.equal(latest.json().rgbPresets.length, 1);
+    assert.equal(latest.json().peripherals.length, 1);
   } finally {
     await context.close();
   }

@@ -211,12 +211,13 @@ All stages require the common commit gate in section 23. Each Definition of Done
 
 ### Stage 7 — Stabilization and release
 
-- **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive Light Mode visuals. Existing files include `README.md`, `docs/project-structure.md`, and `docs/testing.md`. Add a sanitized release evidence record under `docs/research`.
-- **Dependencies and risks.** Stage 6, owner-approved production access, and verification of the active checkout. Keep the keyboard subsystem opt-in while qualifying Session 0 and rollback.
-- **Automated tests.** Run the full automated suites, native package smoke tests, security and accessibility review, and v2 disable/re-enable test.
-- **Physical tests.** Perform the authorized read-only production preflight and separate physical tests for keyboard RGB, approved continuous duration, cancellation, safe effect restoration, reconnect, shutdown, and normal typing. Confirm the Stage 2 continuous-RGB gate in the supported production context before describing the color control as an ongoing supported feature.
-- **Acceptance criteria and Definition of Done.** Record Session 0 acknowledgement and owner visual evidence, lamp and task regression results, and proof that disabling HID retains newer v2 lamp data. A supported ongoing RGB release requires the Stage 2 duration, cancellation, and safe-restoration gate to pass in the supported production context. Otherwise describe the available behavior as explicitly temporary. Require release review before any separately approved deployment, merge, or push.
-- **Proposed commit.** `test: stabilize Ghoul MK2 integration`
+- **Objective and deliverables.** Validate the packaged build in the actual production context, keyboard-disable recovery, task ownership, lamp regression, and responsive Light Mode visuals. Update `README.md`, `AGENTS.md`, `docs/project-structure.md`, and `docs/testing.md`; add the sanitized [Stage 7 release record](stage-7-release-validation.md).
+- **Dependencies and risks.** Stage 6, owner-authorized production access and deployment, and read-only verification of the active checkout. Keep the keyboard subsystem explicitly opt-in through `LUMABYTE_PERIPHERAL_MODE`.
+- **Automated tests.** Run `npm test`, `npm run test:e2e`, `npm run typecheck`, `npm run lint`, `npm run build`, and `git diff --check`, including PowerShell credential and management checks, native HID lifecycle and x64 package checks, security, accessibility, and v2 disable/re-enable regression.
+- **Physical tests.** Use the actual Password/AtLogon Session 0 task and packaged x64 helper. After an explicit READY and five-second countdown for each visual batch, test the existing bounded RGB profile, cancellation between frames, natural effect restoration, mixed-group outcomes, lamp-only White Mode/CCT restoration, production restart, read-only reconnect, and normal typing. Separate ACKs, lamp state/event confirmations, and owner observations. A three-second result does not imply indefinite RGB support.
+- **Acceptance criteria and Definition of Done.** Record Session 0 access, production browser and physical evidence, lamp/task regression, storage recovery, startup/reconnect no-replay, rollback, security, tests, current checkout, and deployed application health. Release only the physically qualified temporary profile; leave unsupported effects and indefinite RGB unavailable. The owner authorized local integration and deployment for this Stage 7 task; pushes remain separate.
+- **Completion record.** Session 0, production browser, physical keyboard, lamp regression, storage disable/re-enable, cancellation, and read-only restart gates passed in the [Stage 7 release record](stage-7-release-validation.md). The validated implementation commit and local integration/deployment check are recorded there when complete.
+
 ## 16. Stage dependencies
 
 Proceed in order from Stage 0 through Stage 7. Wait for owner review and authorization before starting the next stage. Qualify vendor handle access before lighting writes. Qualify RGB range, continuous duration, cancellation, and safe restoration before marking ongoing color control complete. Stabilize individual controls before adding mixed-group UI. Stage 5 shared-color completion depends on the Stage 2 continuous-RGB gate. Qualify effects independently before exposing them. Repeat the critical checks on the actual production installation before release.
@@ -227,7 +228,7 @@ Proceed in order from Stage 0 through Stage 7. Wait for owner review and authori
 - One saved mixed-group operation targets every compatible member independently. The UI shows pending, confirmed, acknowledged, unavailable, unsupported, failed, and superseded outcomes as applicable. A member failure leaves successful members applied.
 - Shared RGB and RGB presets preserve each keyboard’s effect configuration. Any qualified effect selector affects only its target keyboard.
 - Existing lamp execution, discovery, controls, selections, favorites, presets, White Mode, CCT, and background operation pass regression checks.
-- Feature rollback preserves v2 and ongoing lamp operation. Stage 5 shared-color control is complete only after continuous RGB, approved duration, cancellation, and safe restoration are physically validated. Until then, group color behavior remains explicitly temporary and must not be presented as continuous RGB control. The production keyboard release requires Session 0 access, secure packaging, and documented physical qualification.
+- Feature rollback preserves v2 and ongoing lamp operation. Stage 5 shared-color control is complete within its physically qualified, explicitly temporary profile; this does not imply indefinite RGB support. Production release requires Session 0 access, secure packaging, and documented physical qualification in the actual task context.
 
 ## 18. Automated testing strategy
 
@@ -276,9 +277,9 @@ Keep the in-box HID driver and normal typing path. Leave firewall configuration,
 |---|---|
 | Approved expansion and visual identity | Stage 0 authorizes the Ghoul MK2 expansion. The current owner requirement is exclusive Light Mode; Dark Mode and theme switching are prohibited. |
 | Full RGB range unqualified | Require verified identity encoding for the advertised range. Obtain owner approval before shipping a restricted range. |
-| Repeated RGB unqualified | The internal bounded sender requires explicit limits and remains disabled in the capability profile and production composition. It does not meet the supported continuous-RGB release gate or complete Stage 5 shared-color control until owner-approved physical validation and the production-context gate pass. |
-| Effects unqualified | Keep the selector unavailable. The approved release default is verified RGB with independent settings preserved, subject to the RGB and production release gates. |
-| Unknown production checkout or HID access | Resolve the documentation discrepancy with a read-only check during authorized release work. Keep production HID disabled until the Session 0 gate passes. |
+| Indefinite RGB unqualified | Production permits only explicit temporary operations of at most two frames within 3,000 ms. Indefinite RGB is unsupported and is not inferred from bounded physical tests. |
+| Effects unqualified | Keep the selector unavailable. The production release supports only explicit temporary RGB within the physically qualified bounded profile; effects and indefinite RGB remain unavailable. |
+| Unknown production checkout or HID access | Stage 7 records the task-owned production checkout, Password/AtLogon Session 0, loopback listener, protected storage, vendor HID access, and final deployment status in the release record. Do not weaken task identity or device access controls. |
 | Newer or unrecoverable storage | Preserve all snapshots and stop automatic writes. Use the current-format reader and HID disable switch for feature rollback. |
 
 ## 22. Complexity estimates

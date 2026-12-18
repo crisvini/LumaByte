@@ -134,6 +134,7 @@ function managerFor(
   options: {
     readonly onStateChange?: (state: string) => void;
     readonly onRgbOperationChange?: (state: string, id: string) => void;
+    readonly pollIntervalMs?: number;
     readonly now?: () => number;
     readonly timestampNow?: () => string;
     readonly continuousRgbConfiguration?: {
@@ -146,7 +147,7 @@ function managerFor(
 ) {
   return new PeripheralManager({
     transport,
-    pollIntervalMs: 60_000,
+    pollIntervalMs: options.pollIntervalMs ?? 60_000,
     onStateChange: options.onStateChange
       ? snapshot => options.onStateChange?.(snapshot.state) : undefined,
     onRgbOperationChange: options.onRgbOperationChange
@@ -839,6 +840,40 @@ describe('PeripheralManager', () => {
     expect(transport.reportsSent).toBe(14);
     expect(result.actualElapsedDurationMs).toBe(3_000);
     expect(result.transmissionElapsedDurationMs).toBe(1_207);
+    expect(transport.finishCount).toBe(1);
+    await manager.stop();
+  });
+
+  it('does not downgrade complete frames because the final no-output monitoring poll times out', async () => {
+    let now = 0;
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      if (transport.reportsSent === 14) transport.connectionError = 'helper-timeout';
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      pollIntervalMs: 1_500,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 3_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 1_200,
+      },
+      waitUntil: async (deadlineAt, signal) => {
+        if (signal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
+        now = deadlineAt;
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'succeeded', stopReason: 'duration-limit', framesAttempted: 2,
+      framesAcknowledged: 2, reportsAcknowledged: 14,
+    });
+    expect(transport.reportsSent).toBe(14);
     expect(transport.finishCount).toBe(1);
     await manager.stop();
   });

@@ -43,7 +43,9 @@ function KeyboardResult({ activity }: { readonly activity?: KeyboardActivity }) 
         {result?.message && <Typography.Text type="secondary">{result.message}</Typography.Text>}
         <dl>
           <dt>Requested RGB</dt><dd>{requested}</dd>
-          <dt>Protocol acknowledgement</dt><dd>{result?.status === 'acknowledged' ? 'Acknowledged' : 'None reported'}</dd>
+          <dt>Protocol acknowledgement</dt><dd>{result?.keyboardAcknowledgedReports !== undefined
+            ? `${result.keyboardAcknowledgedReports} report acknowledgements${result.keyboardFramesAcknowledged ? ` across ${result.keyboardFramesAcknowledged} frames` : ''}`
+            : result?.status === 'acknowledged' ? 'Acknowledged' : 'None reported'}</dd>
           <dt>Physically observed RGB</dt><dd>{observed ? formatHexColor(observed.value) : 'Current color unknown'}</dd>
         </dl>
       </div>
@@ -58,13 +60,16 @@ interface KeyboardControlsProps {
   readonly stale: boolean;
   readonly metadataBlocked?: string;
   readonly presets: readonly RgbPreset[];
+  readonly writesEnabled?: boolean;
+  readonly boundedContinuousRgb?: boolean;
   readonly onApply: (id: string, color: RgbColor) => Promise<void>;
+  readonly onCancel?: (id: string) => Promise<void>;
   readonly onSavePreset: (name: string, color: RgbColor) => Promise<unknown>;
   readonly onRenamePreset: (id: string, name: string) => Promise<unknown>;
   readonly onDeletePreset: (id: string) => Promise<unknown>;
 }
 
-export function KeyboardControls({ keyboard, activity, sending, stale, metadataBlocked, presets, onApply, onSavePreset, onRenamePreset, onDeletePreset }: KeyboardControlsProps) {
+export function KeyboardControls({ keyboard, activity, sending, stale, metadataBlocked, presets, writesEnabled = true, boundedContinuousRgb = false, onApply, onCancel, onSavePreset, onRenamePreset, onDeletePreset }: KeyboardControlsProps) {
   const id = useId();
   const [draft, setDraft] = useState(() => colorDraft(keyboard.capabilities.rgb.supportedColors[0] ?? { red: 254, green: 0, blue: 0 }));
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -76,7 +81,7 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
   const available = !stale && keyboardConnected(keyboard);
   const busy = sending || Boolean(activity?.active);
   const supported = keyboardSupportsColor(keyboard, draft.preview);
-  const canApply = available && !busy && !draft.invalid && supported;
+  const canApply = available && writesEnabled && !busy && !draft.invalid && supported;
   const supportedColors = keyboard.capabilities.rgb.supportedColors.filter(color => keyboardSupportsColor(keyboard, color)).map(formatHexColor);
   const supportedRange = keyboard.capabilities.rgb.supportedRange;
   const unsupportedDescription = supportedRange
@@ -127,8 +132,10 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
         <KeyboardConnection keyboard={keyboard} />
       </div>
       {!available && <Alert showIcon type="warning" title={stale ? 'Waiting for fresh keyboard state' : 'Temporary color requires a connected, supported keyboard.'} />}
+      {available && !writesEnabled && <Alert showIcon type="info" title="Keyboard lighting writes are disabled during read-only qualification." />}
       <section className="control-section" aria-labelledby={`${id}-color-title`}>
         <div className="control-section-heading"><h3 id={`${id}-color-title`}>Temporary color</h3><Tag variant="filled">Preview</Tag></div>
+        {boundedContinuousRgb && <p className="secondary-copy">Applying color sends up to two frames for no more than 3 seconds. You can cancel while it is active.</p>}
         <div className="color-picker-row">
           <ColorPicker
             value={formatHexColor(draft.preview)}
@@ -207,6 +214,7 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
               `${formatHexColor(draft.preview)} is supported for temporary RGB.`}
         </div>
         <Button type="primary" block disabled={!canApply} loading={sending} onClick={() => void apply()}>Apply temporary color</Button>
+        {boundedContinuousRgb && activity?.active && onCancel && <Button block danger onClick={() => void onCancel(keyboard.id)}>Cancel temporary color</Button>}
         {error && <Alert type="error" showIcon title="Color request failed" description={error} />}
       </section>
 

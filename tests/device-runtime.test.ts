@@ -73,6 +73,7 @@ class FakeClient implements RuntimeClient {
 async function createContext(options: {
   readonly credentialReader?: { read(alias: DeviceAlias): Promise<Buffer> };
   readonly scan?: ConstructorParameters<typeof DeviceRuntime>[0]['scan'];
+  readonly initialReadPoints?: RuntimeDataPoints;
   readonly commandIntervalMs?: number;
   readonly commandConfirmationTimeoutMs?: number;
   readonly maximumOutstandingCommands?: number;
@@ -93,7 +94,9 @@ async function createContext(options: {
     isAuthorizedNetworkActive: () => true,
     scan: options.scan ?? (async () => ({ accepted: new Map(), mismatches: new Map(), unverified: new Map() })),
     clientFactory: clientOptions => {
-      clients.push(new FakeClient());
+      const client = new FakeClient();
+      if (options.initialReadPoints) client.readBehavior = async () => ({ ...options.initialReadPoints });
+      clients.push(client);
       clientHosts.push(clientOptions.host);
       return clients.at(-1)!;
     },
@@ -178,6 +181,45 @@ test('uses one client per registered device and applies reports to normalized st
     assert.equal(typeof context.clients[0]?.writeDataPoints, 'function');
     await context.runtime.sync([registration]);
     assert.equal(context.clients.length, 1);
+  } finally {
+    await context.close();
+  }
+});
+
+test('reads lamp state on startup and reconnection without sending writes', async () => {
+  const startupPoints: RuntimeDataPoints = { '20': true, '21': 'white', '22': 400, '23': 650 };
+  const reconnectedPoints: RuntimeDataPoints = {
+    '20': true,
+    '21': 'colour',
+    '24': encodeColor({ hue: 0, saturation: 1000, value: 1000 }),
+  };
+  const context = await createContext({ initialReadPoints: startupPoints });
+  try {
+    await context.runtime.start();
+    const client = context.clients[0]!;
+    for (let attempt = 0; attempt < 100 && context.runtime.listDevices([registration])[0]?.state === null; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: true, mode: 'white', brightness: 400, temperature: 650,
+    });
+
+    client.connected = false;
+    for (let attempt = 0; attempt < 100 && context.runtime.listDevices([registration])[0]?.availability !== 'offline'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(context.runtime.listDevices([registration])[0]?.availability, 'offline');
+
+    client.readBehavior = async () => ({ ...reconnectedPoints });
+    client.connected = true;
+    for (let attempt = 0; attempt < 100 && context.runtime.listDevices([registration])[0]?.state?.mode !== 'colour'; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(context.runtime.listDevices([registration])[0]?.state, {
+      power: true, mode: 'colour', color: { red: 255, green: 0, blue: 0 }, brightness: 1000,
+    });
+    assert.equal(client.operations.filter(operation => operation === 'read').length, 2);
+    assert.deepEqual(client.writes, []);
   } finally {
     await context.close();
   }
