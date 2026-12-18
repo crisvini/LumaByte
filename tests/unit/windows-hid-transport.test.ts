@@ -580,3 +580,16 @@ describe('WindowsHidTransport', () => {
     expect(launches).toBe(0);
   });
 });
+
+describe('identity-bound reopen', () => {
+  it('fails before opening or sending a report when the rediscovered identity differs', async () => {
+    const channel = new FakeChannel();
+    channel.responses.set('IDENTITY', `IDENTITY ${'B'.repeat(64)}`);
+    const transport = createTransport(channel, { watchdogMs: 500 });
+    transport.setIdentityBinding(Buffer.alloc(32, 1), `hmac-sha256:${'a'.repeat(64)}`);
+    await expect(transport.prepareRgbOperation(deadlineAfter(1000))).rejects.toMatchObject({ code: 'disconnected' });
+    expect(channel.requests.some(line => line.endsWith(' OPEN'))).toBe(false);
+    expect(channel.requests.some(line => line.includes(' REPORT '))).toBe(false);
+    await transport.dispose();
+  });
+});

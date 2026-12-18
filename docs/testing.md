@@ -63,3 +63,5 @@ Device discovery and control use the local LAN. Internet disconnection is not a 
 ## Test data and secrets
 
 Fixtures use synthetic identities and values and show `SIMULATED` in the interface. Test keys are fictional. Phase 6 and Phase 7 screenshots use only simulated fixtures. Local Keys, cloud credentials, session secrets, full device IDs, and machine-specific device records must not appear in Git, frontend build output, logs, documentation, screenshots, or test reports.
+
+Integrated Ghoul follow-up on 2026-12-17: strict typecheck and lint passed; the single-worker Vitest suite passed 233 tests; the backend suite passed 84 tests with one platform-inapplicable skip; the credential-store, non-mutating management, and native removal lifecycle checks passed. Seven focused Chromium scenarios passed using simulated fixtures. The read-only hardware checks, actual keyboard registration, failed individual RGB request with undetermined delivery, and confirmed lamp-only CCT results are recorded separately in the Stage 4 and Stage 5 research records. Mixed physical RGB validation and the ongoing RGB and Session 0 release gates remain open.

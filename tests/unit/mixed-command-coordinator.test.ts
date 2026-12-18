@@ -222,3 +222,20 @@ test('rejects stale and duplicate registration candidates and keeps fingerprints
   expect(context.coordinator.validateRegistrationCandidate(candidateId, [])).toEqual({ status: 'stale' });
   expect(JSON.stringify(context.coordinator.listPublicCandidates())).not.toContain(fingerprint);
 });
+
+test('preserves uncertain keyboard delivery as a terminal failure without exposing transport details', async () => {
+  const context = harness({ applyKeyboard: async () => ({ ...keyboardResult('uncertain'), errorCode: 'disconnected' }) });
+  context.coordinator.submit('uncertain', { type: 'keyboard', keyboardId: keyboard }, { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  await viWaitForTerminal(context.coordinator);
+  const member = context.coordinator.operationResults()[0]?.members[0];
+  expect(member?.status).toBe('failed');
+  expect(member?.message).toBe('Keyboard delivery is uncertain; do not retry this frame.');
+  expect(context.keyboardCalls).toHaveLength(1);
+});
+
+async function viWaitForTerminal(coordinator: MixedCommandCoordinator): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (coordinator.operationResults()[0]?.members[0]?.status === 'failed') return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}

@@ -11,12 +11,21 @@ import { createRotatingLogger, type LocalLogger } from './local-logger.js';
 import { importPocRegistration } from './poc-import.js';
 import { loadServerConfiguration } from './runtime-config.js';
 import { StateStore } from './state-store.js';
-import { MixedCommandCoordinator } from './mixed-command-coordinator.js';
+import { MixedCommandCoordinator, type PeripheralExecutionPort } from './mixed-command-coordinator.js';
+import { readKeyboardIdentityKey } from './peripherals/identity-key.js';
+import { KeyboardExecutionAdapter } from './peripherals/keyboard-execution-adapter.js';
+import { PeripheralManager } from './peripherals/peripheral-manager.js';
+import { WindowsHidTransport } from './peripherals/windows-hid-transport.js';
 
 async function main(): Promise<void> {
   let store: StateStore | undefined;
   let devices: DeviceRuntime | undefined;
   let mixedCommands: MixedCommandCoordinator | undefined;
+  let keyboard: KeyboardExecutionAdapter | undefined;
+  let keyboardStarting: Promise<void> | undefined;
+  let keyboardRetry: NodeJS.Timeout | undefined;
+  let keyboardVersion = 0;
+  let keyboardStopping = false;
   let server: FastifyInstance | undefined;
   let managementPipe: Awaited<ReturnType<typeof startManagementPipe>>;
   let logger: LocalLogger | undefined;
@@ -72,12 +81,58 @@ async function main(): Promise<void> {
       onCommandResult: result => mixedCommands?.observeLampResult(result),
     });
     await devices.start();
-    mixedCommands = new MixedCommandCoordinator({ devices });
+    let peripheralPort: PeripheralExecutionPort | undefined;
+    if (configuration.mode === 'development' && process.platform === 'win32') {
+      const ensureKeyboard = (): Promise<void> => {
+        if (keyboardStopping || keyboard) return Promise.resolve();
+        if (keyboardStarting) return keyboardStarting;
+        keyboardStarting = (async () => {
+          let key: Buffer | undefined;
+          let nextKeyboard: KeyboardExecutionAdapter | undefined;
+          try {
+            key = await readKeyboardIdentityKey(store!.snapshot.peripherals.length === 0);
+            if (keyboardStopping) { key.fill(0); return; }
+            const transport = new WindowsHidTransport();
+            const manager = new PeripheralManager({ transport, onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot) });
+            nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals);
+            key = undefined;
+            await manager.start();
+            if (keyboardStopping) { await nextKeyboard.stop(); return; }
+            keyboard = nextKeyboard;
+            keyboardVersion += 1;
+            if (keyboardRetry) clearInterval(keyboardRetry);
+            keyboardRetry = undefined;
+          } catch {
+            key?.fill(0);
+            await nextKeyboard?.stop().catch(() => undefined);
+          }
+        })().finally(() => { keyboardStarting = undefined; });
+        return keyboardStarting;
+      };
+      peripheralPort = {
+        get enabled() { return keyboard !== undefined; },
+        get stateRevision() { return keyboardVersion + (keyboard?.stateRevision ?? 0); },
+        currentGeneration: () => keyboard?.currentGeneration() ?? 0,
+        listCandidates: () => keyboard?.listCandidates() ?? [],
+        getConnectionState: id => keyboard?.getConnectionState(id) ?? 'unavailable',
+        applyTemporaryRgb: (id, color) => keyboard ? keyboard.applyTemporaryRgb(id, color) : Promise.reject(new Error('Keyboard unavailable')),
+      };
+      await ensureKeyboard();
+      if (!keyboard && !keyboardStopping) {
+        keyboardRetry = setInterval(() => { void ensureKeyboard(); }, 5_000);
+        keyboardRetry.unref();
+      }
+    }
+    mixedCommands = new MixedCommandCoordinator({ devices, ...(peripheralPort && { peripherals: peripheralPort }) });
     server = buildServer({
       mode: configuration.mode,
       port: configuration.port,
       apiServices: { store, devices, mixedCommands, bootId: randomUUID() },
       onClose: async () => {
+        keyboardStopping = true;
+        if (keyboardRetry) clearInterval(keyboardRetry);
+        await keyboardStarting;
+        await keyboard?.stop();
         await devices?.close();
         await logger?.record({ code: 'server_stopped', mode });
         await logger?.close();
@@ -101,6 +156,7 @@ async function main(): Promise<void> {
             process.stderr.write('LumaByte could not close its local management channel cleanly.\n');
             process.exitCode = 1;
           }
+          if (configuration.mode === 'development' && process.connected) process.disconnect();
         }
       })();
     };
@@ -110,10 +166,17 @@ async function main(): Promise<void> {
     await logger?.record({ code: 'server_started', mode });
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
+    if (configuration.mode === 'development' && process.send) {
+      process.on('message', message => { if (message === 'shutdown') shutdown(); });
+    }
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code === 'EADDRINUSE') await logger?.record({ code: 'port_in_use', mode });
     await server?.close().catch(() => undefined);
+    keyboardStopping = true;
+    if (keyboardRetry) clearInterval(keyboardRetry);
+    await keyboardStarting?.catch(() => undefined);
+    await keyboard?.stop().catch(() => undefined);
     await devices?.close().catch(() => undefined);
     await logger?.close().catch(() => undefined);
     await store?.close().catch(() => undefined);

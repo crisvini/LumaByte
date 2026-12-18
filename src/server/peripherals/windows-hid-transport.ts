@@ -252,6 +252,8 @@ export class WindowsHidTransport implements HidPeripheralTransport {
   private closing: Promise<void> | undefined;
   private disposed = false;
   private disposePromise: Promise<void> | undefined;
+  private identityKey: Buffer | undefined;
+  private expectedIdentity: string | undefined;
 
   constructor(options: WindowsHidTransportOptions = {}) {
     this.helperPath = options.helperPath ?? DEFAULT_HELPER_PATH;
@@ -266,6 +268,26 @@ export class WindowsHidTransport implements HidPeripheralTransport {
 
   get processInfo(): HidHelperRuntimeInfo | undefined {
     return this.runtimeInfo;
+  }
+
+  setIdentityBinding(key: Buffer, expected?: string): void {
+    if (key.length !== 32 || (expected !== undefined && !/^hmac-sha256:[0-9a-f]{64}$/.test(expected))) throw new HidTransportError('protocol-error');
+    this.identityKey?.fill(0);
+    this.identityKey = Buffer.from(key);
+    this.expectedIdentity = expected;
+  }
+
+  async identityFingerprint(): Promise<string> {
+    if (!this.opened || !this.identityKey) throw new HidTransportError('disconnected');
+    return this.serialized(() => this.identityFingerprintInternal());
+  }
+
+  private async identityFingerprintInternal(deadline?: number, signal?: AbortSignal): Promise<string> {
+    if (!this.identityKey) throw new HidTransportError('protocol-error');
+    const command = `IDENTITY ${this.identityKey.toString('hex').toUpperCase()}`;
+    const response = deadline === undefined ? await this.commandInternal(command) : await this.commandInternalUntil(command, deadline, signal);
+    if (!/^IDENTITY [0-9A-F]{64}$/.test(response)) throw new HidTransportError('protocol-error');
+    return `hmac-sha256:${response.slice(9).toLowerCase()}`;
   }
 
   start(): Promise<HidHelperRuntimeInfo> {
@@ -337,6 +359,9 @@ export class WindowsHidTransport implements HidPeripheralTransport {
       const discovery = await this.commandInternalUntil('DISCOVER', deadlineAt, signal);
       if (discovery !== 'FOUND') {
         throw discovery === 'NONE' ? new HidTransportError('disconnected') : this.errorForResponse(discovery);
+      }
+      if (this.expectedIdentity && await this.identityFingerprintInternal(deadlineAt, signal) !== this.expectedIdentity) {
+        throw new HidTransportError('disconnected');
       }
       const opened = await this.commandInternalUntil('OPEN', deadlineAt, signal);
       if (opened !== 'OPENED') throw this.errorForResponse(opened);
@@ -438,6 +463,9 @@ export class WindowsHidTransport implements HidPeripheralTransport {
         // Terminating the helper deterministically releases any HID handle and mutex.
       } finally {
         this.disposed = true;
+        this.identityKey?.fill(0);
+        this.identityKey = undefined;
+        this.expectedIdentity = undefined;
       }
     });
     return this.disposePromise;

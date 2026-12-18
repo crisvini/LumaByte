@@ -22,3 +22,11 @@ No HID lighting report or lamp lighting command was sent during this Stage 4 and
 - Strict typecheck and lint passed. The web and server builds passed; Vite retained its existing large-chunk advisory.
 
 Fixture outcomes do not validate real-device registration, physical output, effect preservation, or visual appearance. The missing real adapter and its identity binding must be resolved before the requested end-to-end physical validation can be performed.
+
+## Integrated development application follow-up — 2026-12-17
+
+The development backend now connects the real keyboard manager to the coordinator with a DPAPI-protected keyed identity and rechecks the identity before each reopened frame. A read-only native preflight found the keyboard and produced a consistent keyed identity without Output reports. In a later real browser run, both lamps were online with readable state and the keyboard was discovered and registered through the application. One explicit individual temporary `#FE0000` request returned the normalized status `failed`. The then-current public result did not preserve enough detail to determine whether any report reached the keyboard; delivery is therefore treated as uncertain, and the frame was not retried. No owner visual observation was reported. Individual physical RGB validation remains incomplete.
+
+The coordinator now distinguishes an explicitly uncertain manager result with a fixed, sanitized message. That correction cannot recover the missing detail from the completed physical attempt. Continuous RGB remains disabled, and the Session 0 and ongoing RGB release gates remain open.
+
+A subsequent read-only check reopened the same keyed keyboard through the helper inside the existing one-second preparation budget (399 ms in that run). It sent no HID lighting reports and cannot establish the outcome of the earlier failed frame.

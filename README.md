@@ -200,3 +200,5 @@ docs/          Architecture, phase records, validation, and design evidence
 The MVP is integrated on `main`. See the [consolidated plan](docs/lumabyte-plan.md) for the scope and design history.
 
 The authorized network is selected from active physical Ethernet interfaces by its configured private subnet and prefix. LumaByte binds discovery and lamp TCP connections to the selected current IPv4 address, and closes and recreates clients after address changes. Ambiguous matching interfaces are rejected. Reconnection and rediscovery do not replay lighting commands.
+
+The real Ghoul MK2 adapter is enabled only in the Windows development backend. It stores a DPAPI CurrentUser-protected identity key in development data and exposes only a keyed fingerprint internally. Production keyboard enablement, continuous RGB, and the shared-color release gate remain pending their documented physical validation.

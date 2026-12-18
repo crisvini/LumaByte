@@ -102,6 +102,7 @@ function lampStatusMessage(status: MixedMemberStatus): string | undefined {
 }
 
 function keyboardStatus(result: KeyboardRgbOperationResult): MixedMemberStatus {
+  if (result.state === 'uncertain') return 'failed';
   if (result.errorCode === 'unsupported-rgb') return 'unsupported';
   if (result.errorCode === 'disconnected' || result.errorCode === 'busy') return 'unavailable';
   if (result.state === 'acknowledged' && (result.acknowledgement !== 'complete' ||
@@ -110,6 +111,7 @@ function keyboardStatus(result: KeyboardRgbOperationResult): MixedMemberStatus {
 }
 
 function keyboardStatusMessage(result: KeyboardRgbOperationResult): string | undefined {
+  if (result.state === 'uncertain') return 'Keyboard delivery is uncertain; do not retry this frame.';
   if (result.errorCode === 'unsupported-rgb') return 'The keyboard does not support the requested RGB value.';
   if (result.errorCode === 'disconnected') return 'The keyboard disconnected before the frame completed.';
   if (result.errorCode === 'busy') return 'The keyboard is busy with another lighting operation.';

@@ -46,6 +46,7 @@ describe('Ghoul HID helper source', () => {
     const serverStartup = readFileSync(resolve(process.cwd(), 'src/server/index.ts'), 'utf8');
     expect(buildScript).toContain("'dist\\native\\ghoul-hid'");
     expect(buildScript).toContain("'dist\\web'");
-    expect(serverStartup).not.toMatch(/PeripheralManager|WindowsHidTransport/);
+    expect(serverStartup).toContain("configuration.mode === 'development' && process.platform === 'win32'");
+    expect(serverStartup).not.toContain('continuousRgbConfiguration');
   });
 });

@@ -3,6 +3,7 @@
 #define _WIN32_WINNT 0x0A00
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <cfgmgr32.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -29,6 +30,7 @@
 #pragma comment(lib, "hid.lib")
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace {
 
@@ -381,6 +383,44 @@ class Helper final {
     if (result.kind == DiscoveryKind::kSupported) lastCandidate_ = result.candidate;
     else lastCandidate_.reset();
     return result.kind;
+  }
+
+  bool identityHmac(std::string_view encodedKey, std::string& digest) const {
+    if (!lastCandidate_ || encodedKey.size() != 64) return false;
+    std::array<UCHAR, 32> key{};
+    auto nibble = [](char c, UCHAR& value) {
+      if (c >= '0' && c <= '9') value = static_cast<UCHAR>(c - '0');
+      else if (c >= 'A' && c <= 'F') value = static_cast<UCHAR>(c - 'A' + 10);
+      else return false;
+      return true;
+    };
+    for (std::size_t i = 0; i < key.size(); ++i) {
+      UCHAR high = 0, low = 0;
+      if (!nibble(encodedKey[i * 2], high) || !nibble(encodedKey[i * 2 + 1], low)) {
+        SecureZeroMemory(key.data(), key.size());
+        return false;
+      }
+      key[i] = static_cast<UCHAR>((high << 4) | low);
+    }
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::array<UCHAR, 32> output{};
+    const std::wstring identity = upper(lastCandidate_->instanceId);
+    bool success = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0;
+    if (success) success = BCryptCreateHash(algorithm, &hash, nullptr, 0, key.data(), static_cast<ULONG>(key.size()), 0) >= 0;
+    if (success) success = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(identity.data())), static_cast<ULONG>(identity.size() * sizeof(wchar_t)), 0) >= 0;
+    if (success) success = BCryptFinishHash(hash, output.data(), static_cast<ULONG>(output.size()), 0) >= 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    SecureZeroMemory(key.data(), key.size());
+    if (!success) return false;
+    constexpr char hex[] = "0123456789ABCDEF";
+    digest.resize(output.size() * 2);
+    for (std::size_t i = 0; i < output.size(); ++i) {
+      digest[i * 2] = hex[output[i] >> 4];
+      digest[i * 2 + 1] = hex[output[i] & 15];
+    }
+    return true;
   }
 
   OpenResult open() {
@@ -802,6 +842,10 @@ int wmain() {
     std::string responsePayload;
     if (command == "DISCOVER") {
       result = discoveryCode(helper.discover());
+    } else if (command.starts_with("IDENTITY ")) {
+      if (helper.identityHmac(std::string_view(command).substr(9), responsePayload)) result = "IDENTITY";
+      SecureZeroMemory(command.data(), command.size());
+      SecureZeroMemory(line.data(), line.size());
     } else if (command == "OPEN") {
       result = openCode(helper.open());
     } else if (command == "POLL") {
