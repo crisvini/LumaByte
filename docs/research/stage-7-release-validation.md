@@ -2,7 +2,7 @@
 
 ## Status
 
-Production preflight, Stage 7 implementation, regression suites, real production browser validation, Session 0 physical qualification, storage recovery, keyboard disable/re-enable, and read-only restart checks passed. The validated implementation commit is ready for local integration. The final `main` build and deployment check will be recorded after integration; Stage 7 remains incomplete until that check passes.
+Stage 7 is complete. Production preflight, implementation, regression suites, real production browser validation, Session 0 physical qualification, storage recovery, keyboard disable/re-enable, read-only restart, local integration, final `main` build, and production deployment passed. The release implementation commit is `7f19bc6bc36b9cb62351a7bc24fd6d5382e29012`; a documentation-only closure commit records the final deployment checks.
 
 ## Production baseline and recovery
 
@@ -77,4 +77,16 @@ Do not restore the prequalification database snapshot over newer production data
 
 ## Integration and deployment
 
-The branch implementation and production acceptance checks are complete. Final local integration and deployment are pending. After the validated commit is fast-forwarded to `main`, record the deployed `main` commit, the current production checkout, task/port/health state, both lamp states, keyboard state, persisted registrations/groups/favorites/presets, and final application URL here. Stage 7 becomes complete only after those checks pass.
+The validated implementation commit `7f19bc6bc36b9cb62351a7bc24fd6d5382e29012` was fast-forwarded from `research/mancer-ghoul-mk2` to `main` without rewriting history. The production build was generated from that `main` commit and launched through the existing task manager. The documentation closure is a direct descendant on `main`; no application source changed after the deployed build.
+
+Final deployment verification:
+
+- Production checkout: the existing repository checkout on branch `main`; the installed task definition and credentials were unchanged.
+- Scheduled task: owned, Running, AtLogon/Password, Session 0, and owner of the only listener on `127.0.0.1:4780`.
+- Health and devices: health `ok`; both Tuya lamps online with known state, powered in color mode at `#FF0000`; registered Mancer Ghoul MK2 revision `0103` connected. The x64 native helper was alive in Session 0.
+- Keyboard mode: local ignored `.env.production` is set to `qualified-rgb`. The backend reports the registered keyboard connected, explicit writes enabled, and bounded RGB enabled.
+- Persisted configuration: two lamps, one keyboard, two groups, one full-state lamp preset, one color-only RGB preset, and one favorite remained after the final restart. The final real-browser read verified the keyboard controls, saved color, mixed group, and Favorites view. It issued zero mutating requests.
+- Competing processes: no development listener on port `4781` and no GHOUL, OpenRGB, or SignalRGB process remained. Only the production application listener was present on its configured application port.
+- URL: `http://127.0.0.1:4780`.
+
+The release commit and this documentation closure are committed locally. No remote push was performed.
