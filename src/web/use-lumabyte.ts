@@ -114,7 +114,7 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
   const submitKeyboardColor = useCallback(async (id: string, color: RgbColor): Promise<void> => {
     const current = snapshotRef.current;
     const keyboard = current?.peripherals.find(item => item.id === id);
-    if (keyboardLocks.current.has(id) || keyboardCommands.get(id)?.active) return;
+    if (keyboardLocks.current.has(id) || (keyboardCommands.get(id)?.active && !current?.peripheralSubsystem.sustainedRgb)) return;
     if (!current || keyboardStateStale || !keyboard || !keyboardConnected(keyboard)) {
       throw new ApiRequestError(0, 'peripheral_unavailable', 'Wait for the keyboard to reconnect before applying a color.');
     }

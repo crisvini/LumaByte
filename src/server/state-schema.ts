@@ -1,5 +1,5 @@
 import { isIPv4 } from 'node:net';
-import type { Group, GroupMember, LightingState, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
+import type { Group, GroupMember, KeyboardLightingSelection, LightingState, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
 import type { DeviceAlias } from '../shared/capabilities.js';
 import type { RuntimeMode } from './runtime-config.js';
 import { isPrivateOnSubnet } from './network.js';
@@ -42,7 +42,7 @@ export interface StoredPeripheralRegistration {
   readonly identityFingerprint: string;
 }
 
-export interface AppSnapshot {
+export interface V2AppSnapshot {
   readonly schemaVersion: 2;
   readonly revision: number;
   readonly registrations: readonly DeviceRegistration[];
@@ -53,6 +53,11 @@ export interface AppSnapshot {
   readonly preferences: Preferences;
   readonly network: AuthorizedNetwork | null;
   readonly server: ServerSettings;
+}
+
+export interface AppSnapshot extends Omit<V2AppSnapshot, 'schemaVersion'> {
+  readonly schemaVersion: 3;
+  readonly keyboardLighting: readonly KeyboardLightingSelection[];
 }
 
 export interface LegacyGroup {
@@ -290,9 +295,9 @@ export function validateV1Snapshot(value: unknown): LegacyAppSnapshot {
   return { schemaVersion: 1, ...common, groups: groups as LegacyGroup[] };
 }
 
-export function migrateV1ToV2(value: unknown): AppSnapshot {
+export function migrateV1ToV2(value: unknown): V2AppSnapshot {
   const legacy = validateV1Snapshot(value);
-  return validateSnapshot({
+  return validateV2Snapshot({
     schemaVersion: 2,
     revision: legacy.revision,
     registrations: legacy.registrations,
@@ -313,20 +318,21 @@ export function migrateV1ToV2(value: unknown): AppSnapshot {
 
 export function createEmptySnapshot(server: ServerSettings): AppSnapshot {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     revision: 0,
     registrations: [],
     peripherals: [],
     groups: [],
     presets: [],
     rgbPresets: [],
+    keyboardLighting: [],
     preferences: { favoriteDeviceIds: [] },
     network: null,
     server,
   };
 }
 
-export function validateSnapshot(value: unknown): AppSnapshot {
+export function validateV2Snapshot(value: unknown): V2AppSnapshot {
   const snapshot = object(value);
   if (!snapshot || !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'peripherals', 'groups', 'presets', 'rgbPresets', 'preferences', 'network', 'server']) ||
       snapshot.schemaVersion !== 2 || !Array.isArray(snapshot.peripherals) || !Array.isArray(snapshot.groups) || !Array.isArray(snapshot.rgbPresets)) {
@@ -356,4 +362,31 @@ export function validateSnapshot(value: unknown): AppSnapshot {
     groups: validGroups,
     rgbPresets: validRgbPresets,
   };
+}
+
+export function migrateV2ToV3(value: unknown): AppSnapshot {
+  const snapshot = validateV2Snapshot(value);
+  return { ...snapshot, schemaVersion: 3, keyboardLighting: [] };
+}
+
+export function validateSnapshot(value: unknown): AppSnapshot {
+  const snapshot = object(value);
+  if (!snapshot || snapshot.schemaVersion !== 3 || !Array.isArray(snapshot.keyboardLighting) ||
+      !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'peripherals', 'groups', 'presets', 'rgbPresets', 'preferences', 'network', 'server', 'keyboardLighting'])) {
+    throw new Error('Stored LumaByte data is invalid');
+  }
+  const { keyboardLighting, ...remaining } = snapshot;
+  const previous = validateV2Snapshot({ ...remaining, schemaVersion: 2 });
+  const validKeyboardIds = new Set(previous.peripherals.map(peripheral => peripheral.id));
+  const lighting: KeyboardLightingSelection[] = [];
+  for (const value of keyboardLighting as unknown[]) {
+    const entry = object(value);
+    if (!entry || !exactKeys(entry, ['keyboardId', 'color']) || typeof entry.keyboardId !== 'string' ||
+        !validKeyboardIds.has(entry.keyboardId) || !validColor(entry.color) ||
+        lighting.some(item => item.keyboardId === entry.keyboardId)) {
+      throw new Error('Stored LumaByte data is invalid');
+    }
+    lighting.push({ keyboardId: entry.keyboardId, color: entry.color });
+  }
+  return { ...previous, schemaVersion: 3, keyboardLighting: lighting };
 }

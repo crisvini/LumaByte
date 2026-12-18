@@ -68,6 +68,40 @@ describe('keyboard execution adapter', () => {
     expect(adapter.cancel('public-operation')).toBe(false);
   });
 
+  test('replaces a sustained color after the previous frame ends and coalesces queued requests', async () => {
+    const completions: Array<(value: unknown) => void> = [];
+    const continuous = vi.fn((_value: unknown) => new Promise(resolve => { completions.push(resolve); }));
+    const stopAfterFrame = vi.fn(() => {
+      completions[0]?.({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
+      return true;
+    });
+    const manager = {
+      snapshot, applyContinuousRgb: continuous, stopContinuousAfterFrame: stopAfterFrame,
+      waitForContinuousIdle: vi.fn(async () => undefined), pollNow: vi.fn(async () => undefined), stop: vi.fn(),
+    } as unknown as PeripheralManager;
+    const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => [
+      { id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint },
+    ], { writesEnabled: true, sustainedRgb: true });
+    adapter.onSnapshot(snapshot);
+    await vi.waitFor(() => expect(adapter.listCandidates()).toHaveLength(1));
+
+    const first = adapter.applyTemporaryRgb('one', { red: 254, green: 0, blue: 0 }, undefined, 'first');
+    await vi.waitFor(() => expect(continuous).toHaveBeenCalledTimes(1));
+    const second = adapter.applyTemporaryRgb('one', { red: 0, green: 254, blue: 0 }, undefined, 'second');
+    const secondResult = second.catch(error => error);
+    const third = adapter.applyTemporaryRgb('one', { red: 0, green: 0, blue: 254 }, undefined, 'third');
+
+    await expect(first).resolves.toMatchObject({ state: 'cancelled' });
+    expect(await secondResult).toBeInstanceOf(Error);
+    await vi.waitFor(() => expect(continuous).toHaveBeenCalledTimes(2));
+    expect(continuous.mock.calls[1]?.[0]).toEqual({ r: 0, g: 0, b: 254 });
+    expect(stopAfterFrame).toHaveBeenCalledOnce();
+    completions[1]?.({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
+    await third;
+    await adapter.stop();
+  });
+
   test('production composition forwards progress, operation identity, and cancellation to the keyboard adapter', async () => {
     let finish!: (result: ContinuousRgbOperationResult) => void;
     let adapterSignal: AbortSignal | undefined;

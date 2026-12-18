@@ -21,6 +21,7 @@ import type { PeripheralSubsystemStatus } from '../shared/contracts.js';
 import { toPeripheralErrorCode } from './peripherals/types.js';
 
 const boundedRgbProfile = Object.freeze({ maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 1_200 });
+const sustainedRgbProfile = Object.freeze({ maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 100, sustained: true });
 
 function peripheralFailureStatus(error: unknown, writesEnabled: boolean, boundedContinuousRgb: boolean): PeripheralSubsystemStatus {
   const code = toPeripheralErrorCode(error);
@@ -107,8 +108,9 @@ async function main(): Promise<void> {
     });
     await devices.start();
     const peripheralMode = configuration.peripheralMode;
-    const writesEnabled = peripheralMode === 'temporary-rgb' || peripheralMode === 'qualified-rgb';
+    const writesEnabled = peripheralMode === 'temporary-rgb' || peripheralMode === 'qualified-rgb' || peripheralMode === 'advanced-lighting';
     const boundedContinuousRgb = peripheralMode === 'qualified-rgb';
+    const sustainedRgb = peripheralMode === 'advanced-lighting';
     if (peripheralMode !== 'disabled') {
       peripheralStatus = {
         state: process.platform === 'win32' ? 'initializing' : 'hardware-communication-failure',
@@ -134,11 +136,19 @@ async function main(): Promise<void> {
               transport,
               rgbCapabilities: ghoulMk2Capabilities.rgb,
               ...(boundedContinuousRgb && { continuousRgbConfiguration: boundedRgbProfile }),
+              ...(sustainedRgb && { continuousRgbConfiguration: sustainedRgbProfile }),
               onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot),
             });
             nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals, {
               writesEnabled,
               boundedContinuousRgb,
+              sustainedRgb,
+              ...(sustainedRgb && { saveColor: async (keyboardId: string, color: import('../shared/contracts.js').RgbColor) => {
+                await store!.update(snapshot => {
+                  if (!snapshot.peripherals.some(item => item.id === keyboardId)) throw new Error('Keyboard unavailable');
+                  return { ...snapshot, keyboardLighting: [...snapshot.keyboardLighting.filter(item => item.keyboardId !== keyboardId), { keyboardId, color }] };
+                });
+              } }),
             });
             key = undefined;
             await manager.start();
@@ -162,6 +172,7 @@ async function main(): Promise<void> {
         enabled: true,
         writesEnabled,
         boundedContinuousRgb,
+        sustainedRgb,
         get stateRevision() { return keyboardVersion + (keyboard?.stateRevision ?? 0); },
         getSubsystemStatus: () => keyboard?.getSubsystemStatus() ?? (keyboardFailure
           ? peripheralFailureStatus(keyboardFailure, writesEnabled, boundedContinuousRgb)

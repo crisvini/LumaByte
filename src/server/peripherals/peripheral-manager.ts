@@ -73,6 +73,7 @@ export interface ContinuousRgbSafetyConfiguration {
   readonly maxOperationDurationMs: number;
   readonly maxFrames: number;
   readonly frameSchedulingIntervalMs: number;
+  readonly sustained?: boolean;
 }
 
 export type ContinuousRgbOperationState =
@@ -153,6 +154,8 @@ interface PendingContinuousRgbOperation {
   framesAcknowledged: number;
   reportsAcknowledged: number;
   currentFrameReportsSubmitted: number;
+  stopAfterFrame: boolean;
+  lastProgressAt: number;
   cancellationReason: 'requested' | 'shutdown' | null;
   disconnectOrShutdownReason: 'disconnect' | 'shutdown' | null;
   stopReason: ContinuousRgbStopReason | null;
@@ -268,6 +271,18 @@ export class PeripheralManager {
   async pollNow(): Promise<void> {
     if (!this.started || this.stopped || this.activeOperation || this.continuousOperation) return;
     await this.runCycle();
+  }
+
+  async waitForContinuousIdle(): Promise<void> {
+    await this.continuousTask;
+  }
+
+  stopContinuousAfterFrame(): boolean {
+    const operation = this.continuousOperation;
+    if (!operation || !operation.configuration.sustained) return false;
+    operation.stopAfterFrame = true;
+    if (operation.currentFrameReportsSubmitted === 0) operation.controller?.abort();
+    return true;
   }
 
   applyTemporaryRgb(
@@ -405,9 +420,12 @@ export class PeripheralManager {
       return Promise.resolve(rejectedContinuousResult(id, this.generation, 'invalid-configuration', requestedRgb));
     }
     const configuration = Object.freeze({
-      maxOperationDurationMs: this.continuousRgbConfiguration.maxOperationDurationMs,
-      maxFrames: this.continuousRgbConfiguration.maxFrames,
+      maxOperationDurationMs: this.continuousRgbConfiguration.sustained
+        ? Number.POSITIVE_INFINITY : this.continuousRgbConfiguration.maxOperationDurationMs,
+      maxFrames: this.continuousRgbConfiguration.sustained
+        ? Number.POSITIVE_INFINITY : this.continuousRgbConfiguration.maxFrames,
       frameSchedulingIntervalMs: this.continuousRgbConfiguration.frameSchedulingIntervalMs,
+      sustained: this.continuousRgbConfiguration.sustained,
     });
     if (this.stopped) {
       return Promise.resolve(rejectedContinuousResult(id, this.generation, 'shutdown', requestedRgb, {
@@ -435,7 +453,7 @@ export class PeripheralManager {
 
     const startMonotonic = this.now();
     const deadlineAt = startMonotonic + configuration.maxOperationDurationMs;
-    if (!Number.isFinite(deadlineAt)) {
+    if (!Number.isFinite(deadlineAt) && !configuration.sustained) {
       return Promise.resolve(rejectedContinuousResult(id, this.generation, 'invalid-configuration', requestedRgb));
     }
     const frame = buildGhoulMk2RgbFrame(requestedRgb);
@@ -458,6 +476,8 @@ export class PeripheralManager {
       framesAcknowledged: 0,
       reportsAcknowledged: 0,
       currentFrameReportsSubmitted: 0,
+      stopAfterFrame: false,
+      lastProgressAt: startMonotonic,
       cancellationReason: null,
       disconnectOrShutdownReason: null,
       stopReason: null,
@@ -896,7 +916,9 @@ export class PeripheralManager {
           }
           if (reportIndex === 0) {
             operation.framesAttempted += 1;
-            this.notifyContinuousOperation(operation);
+            if (!operation.configuration.sustained || operation.framesAttempted === 1) {
+              this.notifyContinuousOperation(operation);
+            }
           }
           const reportStartedAt = this.now();
           const remainingFrameMs = Math.min(frameDeadline, operation.deadlineAt) - reportStartedAt;
@@ -917,14 +939,19 @@ export class PeripheralManager {
           }
           replyValidator.accept(report, reply);
           operation.reportsAcknowledged += 1;
-          this.notifyContinuousOperation(operation);
+          if (!operation.configuration.sustained) this.notifyContinuousOperation(operation);
           reportIndex += 1;
         }
 
         if (!replyValidator.complete) throw operationFailure('protocol-error');
         operation.framesAcknowledged += 1;
         operation.currentFrameReportsSubmitted = 0;
-        this.notifyContinuousOperation(operation);
+        if (!operation.configuration.sustained || operation.framesAcknowledged === 1 ||
+            this.now() - operation.lastProgressAt >= 1_000) {
+          operation.lastProgressAt = this.now();
+          this.notifyContinuousOperation(operation);
+        }
+        if (operation.stopAfterFrame) throw operationFailure('cancelled');
         if (operation.framesAttempted >= operation.configuration.maxFrames) {
           operation.stopReason = 'frame-limit';
           this.markContinuousTransmissionEnded(operation);
@@ -1296,7 +1323,8 @@ function isDefinitelyNotSubmitted(error: unknown): boolean {
 }
 
 function isValidContinuousRgbConfiguration(value: ContinuousRgbSafetyConfiguration): boolean {
-  return Number.isSafeInteger(value.maxOperationDurationMs) && value.maxOperationDurationMs > 0
+  return (value.sustained === undefined || typeof value.sustained === 'boolean')
+    && Number.isSafeInteger(value.maxOperationDurationMs) && value.maxOperationDurationMs > 0
     && value.maxOperationDurationMs <= 2_147_483_647
     && Number.isSafeInteger(value.maxFrames) && value.maxFrames > 0
     && Number.isSafeInteger(value.frameSchedulingIntervalMs) && value.frameSchedulingIntervalMs > 0

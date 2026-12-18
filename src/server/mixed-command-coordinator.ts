@@ -32,6 +32,7 @@ export interface PeripheralExecutionPort {
   readonly enabled: boolean;
   readonly writesEnabled?: boolean;
   readonly boundedContinuousRgb?: boolean;
+  readonly sustainedRgb?: boolean;
   getSubsystemStatus?(): PeripheralSubsystemStatus;
   readonly stateRevision?: number;
   currentGeneration(): number;
@@ -71,12 +72,12 @@ function copyColor(color: RgbColor): RgbColor {
   return { red: color.red, green: color.green, blue: color.blue };
 }
 
-function validKeyboardAcknowledgementCount(value: number | undefined): value is number {
-  return value !== undefined && Number.isInteger(value) && value >= 0 && value <= 14;
+function validKeyboardAcknowledgementCount(value: number | undefined, sustained = false): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 && (sustained || value <= 14);
 }
 
-function validKeyboardFrameCount(value: number | undefined): value is number {
-  return value !== undefined && Number.isInteger(value) && value >= 0 && value <= 2;
+function validKeyboardFrameCount(value: number | undefined, sustained = false): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 && (sustained || value <= 2);
 }
 
 function isContinuousRgbResult(result: KeyboardRgbOperationResult | ContinuousRgbOperationResult): result is ContinuousRgbOperationResult {
@@ -142,8 +143,12 @@ function keyboardStatus(result: KeyboardRgbOperationResult | ContinuousRgbOperat
   return mapKeyboardStatus(result.state);
 }
 
-function keyboardStatusMessage(result: KeyboardRgbOperationResult | ContinuousRgbOperationResult): string | undefined {
+function keyboardStatusMessage(result: KeyboardRgbOperationResult | ContinuousRgbOperationResult, sustained = false): string | undefined {
   if (isContinuousRgbResult(result)) {
+    if (sustained && result.state === 'running') return result.framesAcknowledged > 0
+      ? 'Sustained color is running. The keyboard does not provide physical color readback.'
+      : 'Starting sustained color.';
+    if (sustained && result.state === 'cancelled') return 'Sustained color stopped.';
     if (result.state === 'running') return `Temporary RGB is active: ${result.framesAcknowledged} of 2 frames acknowledged.`;
     if (result.state === 'succeeded') return `Temporary RGB finished: ${result.framesAcknowledged} frames and ${result.reportsAcknowledged} protocol acknowledgements.`;
     if (result.state === 'cancelled') return `Temporary RGB was cancelled after ${result.framesAcknowledged} acknowledged frames.`;
@@ -219,7 +224,7 @@ function runtimeLampAction(action: MixedCommandAction): Parameters<NonNullable<L
   return action;
 }
 
-function normalizeOperation(result: MixedCommandResult): MixedCommandResult {
+function normalizeOperation(result: MixedCommandResult, sustained = false): MixedCommandResult {
   return {
     operationId: result.operationId,
     target: structuredClone(result.target),
@@ -229,9 +234,9 @@ function normalizeOperation(result: MixedCommandResult): MixedCommandResult {
       member: { ...item.member },
       status: item.status,
       ...(item.requestedColor && { requestedColor: copyColor(item.requestedColor) }),
-      ...(item.member.type === 'keyboard' && validKeyboardAcknowledgementCount(item.keyboardAcknowledgedReports)
+      ...(item.member.type === 'keyboard' && validKeyboardAcknowledgementCount(item.keyboardAcknowledgedReports, sustained)
         ? { keyboardAcknowledgedReports: item.keyboardAcknowledgedReports } : {}),
-      ...(item.member.type === 'keyboard' && validKeyboardFrameCount(item.keyboardFramesAcknowledged)
+      ...(item.member.type === 'keyboard' && validKeyboardFrameCount(item.keyboardFramesAcknowledged, sustained)
         ? { keyboardFramesAcknowledged: item.keyboardFramesAcknowledged } : {}),
       ...(item.message && { message: item.message }),
       observation: structuredClone(item.observation),
@@ -295,7 +300,7 @@ export class MixedCommandCoordinator {
     this.pruneSuppressedRuntimeIds();
     return this.operationOrder.flatMap(id => {
       const item = this.operations.get(id);
-      return item ? [normalizeOperation(item)] : [];
+      return item ? [normalizeOperation(item, this.options.peripherals?.sustainedRgb)] : [];
     });
   }
 
@@ -479,14 +484,14 @@ export class MixedCommandCoordinator {
     this.activeKeyboardOperations.set(operationId, controllers);
     void Promise.resolve().then(() => runtime.applyTemporaryRgb(member.id, color, progress => {
       const status = keyboardStatus(progress);
-      const message = keyboardStatusMessage(progress);
+      const message = keyboardStatusMessage(progress, runtime.sustainedRgb);
       if (!terminalMemberStatuses.has(status)) {
         const counts = acknowledgementCounts(progress);
         this.updateMember(operationId, member, status, message, counts.reports, counts.frames);
       }
     }, operationId, controller.signal)).then(result => {
       const counts = acknowledgementCounts(result);
-      this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result), counts.reports, counts.frames);
+      this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result, runtime.sustainedRgb), counts.reports, counts.frames);
     }).catch(() => {
       this.updateMember(operationId, member, 'failed', 'Keyboard RGB request failed');
     }).finally(() => {
@@ -513,9 +518,9 @@ export class MixedCommandCoordinator {
         ...item,
         status,
         ...(message && { message }),
-        ...(member.type === 'keyboard' && validKeyboardAcknowledgementCount(keyboardAcknowledgedReports)
+        ...(member.type === 'keyboard' && validKeyboardAcknowledgementCount(keyboardAcknowledgedReports, this.options.peripherals?.sustainedRgb)
           ? { keyboardAcknowledgedReports } : {}),
-        ...(member.type === 'keyboard' && validKeyboardFrameCount(keyboardFramesAcknowledged)
+        ...(member.type === 'keyboard' && validKeyboardFrameCount(keyboardFramesAcknowledged, this.options.peripherals?.sustainedRgb)
           ? { keyboardFramesAcknowledged } : {}),
       };
     });
@@ -524,14 +529,14 @@ export class MixedCommandCoordinator {
   }
 
   private replaceOperation(operation: MixedCommandResult): void {
-    this.operations.set(operation.operationId, normalizeOperation(operation));
+    this.operations.set(operation.operationId, normalizeOperation(operation, this.options.peripherals?.sustainedRgb));
     this.revision += 1;
   }
 
   private getOperation(id: string): MixedCommandResult {
     const operation = this.operations.get(id);
     if (!operation) throw new Error('Mixed operation was not recorded');
-    return normalizeOperation(operation);
+    return normalizeOperation(operation, this.options.peripherals?.sustainedRgb);
   }
 
   private makeRoom(): boolean {

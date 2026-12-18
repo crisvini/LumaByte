@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { AppSnapshot, LegacyAppSnapshot, ServerSettings } from './state-schema.js';
-import { createEmptySnapshot, migrateV1ToV2, validateSnapshot, validateV1Snapshot } from './state-schema.js';
+import type { AppSnapshot, LegacyAppSnapshot, ServerSettings, V2AppSnapshot } from './state-schema.js';
+import { createEmptySnapshot, migrateV1ToV2, migrateV2ToV3, validateSnapshot, validateV1Snapshot, validateV2Snapshot } from './state-schema.js';
 
 export interface StateStoreOptions {
   readonly directory: string;
@@ -12,7 +12,8 @@ export interface StateStoreOptions {
   readonly onMigrationStep?: (step: MigrationStep) => void | Promise<void>;
 }
 
-export type MigrationStep = 'before-checkpoint' | 'after-checkpoint' | 'before-backup' | 'after-backup' | 'before-primary' | 'after-primary';
+export type MigrationStep = 'before-checkpoint' | 'after-checkpoint' | 'before-backup' | 'after-backup' | 'before-primary' | 'after-primary'
+  | 'v2-before-checkpoint' | 'v2-after-checkpoint' | 'v2-before-backup' | 'v2-after-backup' | 'v2-before-primary' | 'v2-after-primary';
 
 export interface StorageHealth {
   readonly status: 'ok' | 'recovered' | 'degraded';
@@ -23,10 +24,12 @@ type SnapshotClassification =
   | { readonly kind: 'corrupt' }
   | { readonly kind: 'newer'; readonly version: number }
   | { readonly kind: 'v1'; readonly snapshot: LegacyAppSnapshot }
-  | { readonly kind: 'v2'; readonly snapshot: AppSnapshot };
+  | { readonly kind: 'v2'; readonly snapshot: V2AppSnapshot }
+  | { readonly kind: 'v3'; readonly snapshot: AppSnapshot };
 
 const maximumSnapshotBytes = 5 * 1024 * 1024;
 const v1CheckpointName = 'state.v1-checkpoint.json';
+const v2CheckpointName = 'state.v2-checkpoint.json';
 
 function errorCode(error: unknown): string | undefined {
   return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
@@ -49,7 +52,7 @@ async function classifySnapshot(path: string, expectedMode: ServerSettings['mode
     const value: unknown = JSON.parse(contents);
     if (typeof value !== 'object' || value === null || Array.isArray(value) || !('schemaVersion' in value)) return { kind: 'corrupt' };
     const schemaVersion = value.schemaVersion;
-    if (typeof schemaVersion === 'number' && Number.isSafeInteger(schemaVersion) && schemaVersion > 2) {
+    if (typeof schemaVersion === 'number' && Number.isSafeInteger(schemaVersion) && schemaVersion > 3) {
       return { kind: 'newer', version: schemaVersion };
     }
     if (schemaVersion === 1) {
@@ -57,8 +60,12 @@ async function classifySnapshot(path: string, expectedMode: ServerSettings['mode
       return snapshot.server.mode === expectedMode ? { kind: 'v1', snapshot } : { kind: 'corrupt' };
     }
     if (schemaVersion === 2) {
-      const snapshot = validateSnapshot(value);
+      const snapshot = validateV2Snapshot(value);
       return snapshot.server.mode === expectedMode ? { kind: 'v2', snapshot } : { kind: 'corrupt' };
+    }
+    if (schemaVersion === 3) {
+      const snapshot = validateSnapshot(value);
+      return snapshot.server.mode === expectedMode ? { kind: 'v3', snapshot } : { kind: 'corrupt' };
     }
   } catch {
     return { kind: 'corrupt' };
@@ -92,7 +99,7 @@ async function migrateV1(
   source: LegacyAppSnapshot,
   backup: SnapshotClassification,
   options: StateStoreOptions,
-): Promise<AppSnapshot> {
+): Promise<V2AppSnapshot> {
   const checkpointPath = join(directory, v1CheckpointName);
   const primaryPath = join(directory, 'state.json');
   const backupPath = join(directory, 'state.json.bak');
@@ -129,6 +136,47 @@ async function migrateV1(
   return migrated;
 }
 
+async function migrateV2(
+  directory: string,
+  source: V2AppSnapshot,
+  backup: SnapshotClassification,
+  options: StateStoreOptions,
+): Promise<AppSnapshot> {
+  const checkpointPath = join(directory, v2CheckpointName);
+  const primaryPath = join(directory, 'state.json');
+  const backupPath = join(directory, 'state.json.bak');
+  const checkpoint = await classifySnapshot(checkpointPath, options.server.mode);
+  if (checkpoint.kind === 'v2') {
+    if (!sameSnapshot(checkpoint.snapshot, source)) throw new Error('Existing v2 checkpoint differs from the migration source');
+  } else if (checkpoint.kind !== 'missing') {
+    throw new Error('Existing v2 checkpoint is unavailable');
+  } else {
+    await options.onMigrationStep?.('v2-before-checkpoint');
+    await writeAtomic(directory, checkpointPath, JSON.stringify(source, null, 2));
+    const verified = await classifySnapshot(checkpointPath, options.server.mode);
+    if (verified.kind !== 'v2' || !sameSnapshot(verified.snapshot, source)) throw new Error('V2 checkpoint failed verification');
+    await options.onMigrationStep?.('v2-after-checkpoint');
+  }
+
+  const migrated = migrateV2ToV3(source);
+  if (backup.kind === 'v3') {
+    if (!sameSnapshot(backup.snapshot, migrated)) throw new Error('Existing v3 backup differs from the migration source');
+  } else {
+    await options.onMigrationStep?.('v2-before-backup');
+    await writeAtomic(directory, backupPath, JSON.stringify(migrated, null, 2));
+    const verified = await classifySnapshot(backupPath, options.server.mode);
+    if (verified.kind !== 'v3' || !sameSnapshot(verified.snapshot, migrated)) throw new Error('V3 backup failed verification');
+    await options.onMigrationStep?.('v2-after-backup');
+  }
+
+  await options.onMigrationStep?.('v2-before-primary');
+  await writeAtomic(directory, primaryPath, JSON.stringify(migrated, null, 2));
+  const verified = await classifySnapshot(primaryPath, options.server.mode);
+  if (verified.kind !== 'v3' || !sameSnapshot(verified.snapshot, migrated)) throw new Error('V3 primary failed verification');
+  await options.onMigrationStep?.('v2-after-primary');
+  return migrated;
+}
+
 async function writeSnapshotFile(directory: string, snapshot: AppSnapshot, rotateBackup: boolean): Promise<void> {
   const primary = join(directory, 'state.json');
   const backup = join(directory, 'state.json.bak');
@@ -139,11 +187,11 @@ async function writeSnapshotFile(directory: string, snapshot: AppSnapshot, rotat
   if (rotateBackup) {
     const current = await classifySnapshot(primary, snapshot.server.mode);
     if (current.kind === 'newer') throw new Error('Storage is unavailable');
-    if (current.kind === 'v2') await writeAtomic(directory, backup, JSON.stringify(current.snapshot, null, 2));
+    if (current.kind === 'v3') await writeAtomic(directory, backup, JSON.stringify(current.snapshot, null, 2));
   }
   await writeAtomic(directory, primary, JSON.stringify(snapshot, null, 2));
   const verified = await classifySnapshot(primary, snapshot.server.mode);
-  if (verified.kind !== 'v2' || !sameSnapshot(verified.snapshot, snapshot)) throw new Error('Storage is unavailable');
+  if (verified.kind !== 'v3' || !sameSnapshot(verified.snapshot, snapshot)) throw new Error('Storage is unavailable');
 }
 
 export class StateStore {
@@ -166,32 +214,48 @@ export class StateStore {
     const primary = await classifySnapshot(primaryPath, options.server.mode);
     const backup = await classifySnapshot(backupPath, options.server.mode);
     if (primary.kind === 'newer' || backup.kind === 'newer') {
-      return new StateStore(options, primary.kind === 'v2' ? primary.snapshot : createEmptySnapshot(options.server), 'degraded');
+      const readable = primary.kind === 'v3' ? primary.snapshot
+        : primary.kind === 'v2' ? migrateV2ToV3(primary.snapshot) : createEmptySnapshot(options.server);
+      return new StateStore(options, readable, 'degraded');
     }
 
-    if (primary.kind === 'v2') {
-      if (backup.kind === 'v2' && (backup.snapshot.revision > primary.snapshot.revision ||
-          (backup.snapshot.revision === primary.snapshot.revision && !sameSnapshot(backup.snapshot, primary.snapshot)))) {
+    if (primary.kind === 'v3') {
+      const comparableBackup = backup.kind === 'v3' ? backup.snapshot
+        : backup.kind === 'v2' ? migrateV2ToV3(backup.snapshot) : undefined;
+      if (comparableBackup && (comparableBackup.revision > primary.snapshot.revision ||
+          (comparableBackup.revision === primary.snapshot.revision && !sameSnapshot(comparableBackup, primary.snapshot)))) {
         return new StateStore(options, primary.snapshot, 'degraded');
       }
       return new StateStore(options, primary.snapshot, 'ok');
+    }
+    if (primary.kind === 'v2') {
+      if (backup.kind === 'v2' && (backup.snapshot.revision > primary.snapshot.revision ||
+          (backup.snapshot.revision === primary.snapshot.revision && !sameSnapshot(backup.snapshot, primary.snapshot)))) {
+        return new StateStore(options, migrateV2ToV3(primary.snapshot), 'degraded');
+      }
+      try {
+        const migrated = await migrateV2(directory, primary.snapshot, backup, options);
+        return new StateStore(options, migrated, 'ok');
+      } catch {
+        return new StateStore(options, migrateV2ToV3(primary.snapshot), 'degraded');
+      }
     }
 
     if (primary.kind === 'v1') {
       try {
         const migrated = await migrateV1(directory, primary.snapshot, backup, options);
-        return new StateStore(options, migrated, 'ok');
+        return new StateStore(options, await migrateV2(directory, migrated, { kind: 'v2', snapshot: migrated }, options), 'ok');
       } catch {
-        return new StateStore(options, migrateV1ToV2(primary.snapshot), 'degraded');
+        return new StateStore(options, migrateV2ToV3(migrateV1ToV2(primary.snapshot)), 'degraded');
       }
     }
 
     if (primary.kind === 'missing' && backup.kind === 'v1') {
       try {
         const migrated = await migrateV1(directory, backup.snapshot, { kind: 'missing' }, options);
-        return new StateStore(options, migrated, 'recovered');
+        return new StateStore(options, await migrateV2(directory, migrated, { kind: 'v2', snapshot: migrated }, options), 'recovered');
       } catch {
-        return new StateStore(options, migrateV1ToV2(backup.snapshot), 'degraded');
+        return new StateStore(options, migrateV2ToV3(migrateV1ToV2(backup.snapshot)), 'degraded');
       }
     }
 
@@ -200,13 +264,26 @@ export class StateStore {
         const corruptPath = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
         await rename(primaryPath, corruptPath);
         const migrated = await migrateV1(directory, backup.snapshot, { kind: 'missing' }, options);
-        return new StateStore(options, migrated, 'recovered');
+        return new StateStore(options, await migrateV2(directory, migrated, { kind: 'v2', snapshot: migrated }, options), 'recovered');
       } catch {
-        return new StateStore(options, migrateV1ToV2(backup.snapshot), 'degraded');
+        return new StateStore(options, migrateV2ToV3(migrateV1ToV2(backup.snapshot)), 'degraded');
       }
     }
 
     if (backup.kind === 'v2') {
+      try {
+        if (primary.kind === 'corrupt') {
+          const corruptPath = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+          await rename(primaryPath, corruptPath);
+        }
+        const migrated = await migrateV2(directory, backup.snapshot, backup, options);
+        return new StateStore(options, migrated, 'recovered');
+      } catch {
+        return new StateStore(options, migrateV2ToV3(backup.snapshot), 'degraded');
+      }
+    }
+
+    if (backup.kind === 'v3') {
       try {
         if (primary.kind === 'corrupt') {
           const corruptPath = join(directory, `state.corrupt.${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
@@ -220,7 +297,7 @@ export class StateStore {
     }
 
     const entries = await readdir(directory).catch(() => [] as string[]);
-    const priorArtifacts = entries.some(name => name === v1CheckpointName || name.startsWith('state-') || name.startsWith('state.corrupt.'));
+    const priorArtifacts = entries.some(name => name === v1CheckpointName || name === v2CheckpointName || name.startsWith('state-') || name.startsWith('state.corrupt.'));
     if (primary.kind === 'missing' && backup.kind === 'missing' && !priorArtifacts) {
       const empty = createEmptySnapshot(options.server);
       const store = new StateStore(options, empty, 'ok');

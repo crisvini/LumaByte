@@ -62,6 +62,7 @@ interface KeyboardControlsProps {
   readonly presets: readonly RgbPreset[];
   readonly writesEnabled?: boolean;
   readonly boundedContinuousRgb?: boolean;
+  readonly sustainedRgb?: boolean;
   readonly onApply: (id: string, color: RgbColor) => Promise<void>;
   readonly onCancel?: (id: string) => Promise<void>;
   readonly onSavePreset: (name: string, color: RgbColor) => Promise<unknown>;
@@ -69,7 +70,7 @@ interface KeyboardControlsProps {
   readonly onDeletePreset: (id: string) => Promise<unknown>;
 }
 
-export function KeyboardControls({ keyboard, activity, sending, stale, metadataBlocked, presets, writesEnabled = true, boundedContinuousRgb = false, onApply, onCancel, onSavePreset, onRenamePreset, onDeletePreset }: KeyboardControlsProps) {
+export function KeyboardControls({ keyboard, activity, sending, stale, metadataBlocked, presets, writesEnabled = true, boundedContinuousRgb = false, sustainedRgb = false, onApply, onCancel, onSavePreset, onRenamePreset, onDeletePreset }: KeyboardControlsProps) {
   const id = useId();
   const [draft, setDraft] = useState(() => colorDraft(keyboard.capabilities.rgb.supportedColors[0] ?? { red: 254, green: 0, blue: 0 }));
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -79,15 +80,15 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
   const pickerButton = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLElement>(null);
   const available = !stale && keyboardConnected(keyboard);
-  const busy = sending || Boolean(activity?.active);
+  const busy = sending || (!sustainedRgb && Boolean(activity?.active));
   const supported = keyboardSupportsColor(keyboard, draft.preview);
   const canApply = available && writesEnabled && !busy && !draft.invalid && supported;
   const supportedColors = keyboard.capabilities.rgb.supportedColors.filter(color => keyboardSupportsColor(keyboard, color)).map(formatHexColor);
   const supportedRange = keyboard.capabilities.rgb.supportedRange;
   const unsupportedDescription = supportedRange
-    ? `Supported temporary RGB range: ${supportedRange.minimum}–${supportedRange.maximum} per channel${supportedRange.blackSupported ? '' : '; black is unavailable'}.`
+    ? `Supported ${sustainedRgb ? '' : 'temporary '}RGB range: ${supportedRange.minimum}–${supportedRange.maximum} per channel${supportedRange.blackSupported ? '' : '; black is unavailable'}.`
     : supportedColors.length
-      ? `Supported temporary color: ${supportedColors.join(', ')}.`
+      ? `Supported ${sustainedRgb ? '' : 'temporary '}color: ${supportedColors.join(', ')}.`
       : 'This keyboard has no qualified colors available.';
 
   const updateHex = (hex: string) => {
@@ -131,10 +132,11 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
         <h2>{keyboard.name}</h2>
         <KeyboardConnection keyboard={keyboard} />
       </div>
-      {!available && <Alert showIcon type="warning" title={stale ? 'Waiting for fresh keyboard state' : 'Temporary color requires a connected, supported keyboard.'} />}
+      {!available && <Alert showIcon type="warning" title={stale ? 'Waiting for fresh keyboard state' : 'Color requires a connected, supported keyboard.'} />}
       {available && !writesEnabled && <Alert showIcon type="info" title="Keyboard lighting writes are disabled during read-only qualification." />}
       <section className="control-section" aria-labelledby={`${id}-color-title`}>
-        <div className="control-section-heading"><h3 id={`${id}-color-title`}>Temporary color</h3><Tag variant="filled">Preview</Tag></div>
+        <div className="control-section-heading"><h3 id={`${id}-color-title`}>{sustainedRgb ? 'Static color' : 'Temporary color'}</h3><Tag variant="filled">Preview</Tag></div>
+        {sustainedRgb && <p className="secondary-copy">Color remains active while LumaByte is running and the keyboard stays connected.</p>}
         {boundedContinuousRgb && <p className="secondary-copy">Applying color sends up to two frames for no more than 3 seconds. You can cancel while it is active.</p>}
         <div className="color-picker-row">
           <ColorPicker
@@ -213,8 +215,8 @@ export function KeyboardControls({ keyboard, activity, sending, stale, metadataB
             !supported ? `Unsupported color. ${unsupportedDescription}` :
               `${formatHexColor(draft.preview)} is supported for temporary RGB.`}
         </div>
-        <Button type="primary" block disabled={!canApply} loading={sending} onClick={() => void apply()}>Apply temporary color</Button>
-        {boundedContinuousRgb && activity?.active && onCancel && <Button block danger onClick={() => void onCancel(keyboard.id)}>Cancel temporary color</Button>}
+        <Button type="primary" block disabled={!canApply} loading={sending} onClick={() => void apply()}>{sustainedRgb ? 'Apply color' : 'Apply temporary color'}</Button>
+        {(boundedContinuousRgb || sustainedRgb) && activity?.active && onCancel && <Button block danger onClick={() => void onCancel(keyboard.id)}>{sustainedRgb ? 'Stop color' : 'Cancel temporary color'}</Button>}
         {error && <Alert type="error" showIcon title="Color request failed" description={error} />}
       </section>
 

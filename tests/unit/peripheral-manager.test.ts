@@ -141,6 +141,7 @@ function managerFor(
       readonly maxOperationDurationMs: number;
       readonly maxFrames: number;
       readonly frameSchedulingIntervalMs: number;
+      readonly sustained?: boolean;
     };
     readonly waitUntil?: (deadlineAt: number, signal: AbortSignal) => Promise<void>;
   } = {},
@@ -801,6 +802,65 @@ describe('PeripheralManager', () => {
     expect(transport.operationEvents.filter(event => event === 'operation-open')).toHaveLength(1);
     expect(result.actualElapsedDurationMs).toBe(4_000);
     expect(result.transmissionElapsedDurationMs).toBe(2_007);
+    await manager.stop();
+  });
+
+  it('continues a sustained operation beyond the bounded limits until cancelled', async () => {
+    let now = 0;
+    const controller = new AbortController();
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 1_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 100,
+        sustained: true,
+      },
+      waitUntil: async deadlineAt => {
+        now = deadlineAt;
+        if (now >= 1_500) controller.abort();
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red, { signal: controller.signal });
+
+    expect(result.state).toBe('cancelled');
+    expect(result.framesAcknowledged).toBeGreaterThan(2);
+    expect(result.actualElapsedDurationMs).toBeGreaterThan(1_000);
+    expect(result.reportsAcknowledged).toBe(result.framesAcknowledged * 7);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('finishes the current sustained frame before stopping for replacement', async () => {
+    const transport = new FakeHidTransport();
+    let releaseReport!: () => void;
+    transport.reportGate = new Promise<void>(resolve => { releaseReport = resolve; });
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 3_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 100,
+        sustained: true,
+      },
+    });
+    await manager.start();
+    const operation = manager.applyContinuousRgb(red);
+    await vi.waitFor(() => expect(transport.reportsSent).toBe(1));
+
+    expect(manager.stopContinuousAfterFrame()).toBe(true);
+    releaseReport();
+    const result = await operation;
+    await manager.waitForContinuousIdle();
+
+    expect(result).toMatchObject({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
+    expect(transport.reportsSent).toBe(7);
     await manager.stop();
   });
 

@@ -347,6 +347,7 @@ export function App({ api }: AppProps) {
             keyboards={keyboards}
             presets={snapshot?.rgbPresets ?? []}
             operations={snapshot?.peripheralCommands ?? []}
+            sustainedRgb={snapshot?.peripheralSubsystem.sustainedRgb ?? false}
             stale={keyboardStateStale}
             onCommand={sendMixedGroupCommand}
           />
@@ -373,6 +374,7 @@ export function App({ api }: AppProps) {
           presets={snapshot?.rgbPresets ?? []}
             writesEnabled={snapshot?.peripheralSubsystem.writesEnabled ?? false}
             boundedContinuousRgb={snapshot?.peripheralSubsystem.boundedContinuousRgb ?? false}
+            sustainedRgb={snapshot?.peripheralSubsystem.sustainedRgb ?? false}
           onApply={submitKeyboardColor}
           onCancel={cancelKeyboardColor}
           onSavePreset={(name, color) => mutate(client => client.createRgbPreset({ name, color }))}

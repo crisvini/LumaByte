@@ -123,6 +123,7 @@ export interface PeripheralSubsystemStatus {
   readonly state: PeripheralSubsystemState;
   readonly writesEnabled: boolean;
   readonly boundedContinuousRgb: boolean;
+  readonly sustainedRgb?: boolean;
   readonly message: string;
 }
 
@@ -158,6 +159,11 @@ export interface PeripheralDiscoveryCandidate {
 export interface RgbPreset {
   readonly id: string;
   readonly name: string;
+  readonly color: RgbColor;
+}
+
+export interface KeyboardLightingSelection {
+  readonly keyboardId: string;
   readonly color: RgbColor;
 }
 

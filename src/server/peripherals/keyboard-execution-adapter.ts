@@ -12,6 +12,8 @@ import { WindowsHidTransport } from './windows-hid-transport.js';
 export interface KeyboardExecutionAdapterOptions {
   readonly writesEnabled?: boolean;
   readonly boundedContinuousRgb?: boolean;
+  readonly sustainedRgb?: boolean;
+  readonly saveColor?: (peripheralId: string, color: import('../../shared/contracts.js').RgbColor) => Promise<void>;
 }
 
 /** Private identity stays in this adapter and the native helper, never in public state. */
@@ -19,6 +21,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   readonly enabled = true;
   readonly writesEnabled: boolean;
   readonly boundedContinuousRgb: boolean;
+  readonly sustainedRgb: boolean;
   stateRevision = 0;
   private candidate: PrivatePeripheralCandidate | undefined;
   private snapshot: PeripheralSnapshot;
@@ -27,6 +30,10 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   private identifying = false;
   private identityError: PeripheralErrorCode | null = null;
   private readonly activeOperations = new Map<string, AbortController>();
+  private sustainedOperation: { readonly controller: AbortController; readonly result: Promise<KeyboardExecutionResult> } | undefined;
+  private sustainedRequest = 0;
+  private sustainedHandoff: Promise<void> = Promise.resolve();
+  private readonly saveColor: KeyboardExecutionAdapterOptions['saveColor'];
   private readonly retryTimer: NodeJS.Timeout;
 
   constructor(
@@ -38,6 +45,8 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   ) {
     this.writesEnabled = options.writesEnabled ?? true;
     this.boundedContinuousRgb = options.boundedContinuousRgb ?? false;
+    this.sustainedRgb = options.sustainedRgb ?? false;
+    this.saveColor = options.saveColor;
     this.snapshot = manager.snapshot;
     transport.setIdentityBinding(key);
     this.retryTimer = setInterval(() => this.refreshIdentity(), 1_500);
@@ -72,6 +81,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
       state,
       writesEnabled: this.writesEnabled,
       boundedContinuousRgb: this.boundedContinuousRgb,
+      ...(this.sustainedRgb && { sustainedRgb: true }),
       message: peripheralSubsystemMessage(state, this.writesEnabled),
     };
   }
@@ -79,7 +89,10 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   onSnapshot(snapshot: PeripheralSnapshot): void {
     if (this.closed) return;
     this.snapshot = snapshot;
-    this.candidate = undefined;
+    if (this.applying === 0) this.candidate = undefined;
+    else if (snapshot.state === 'connected' && this.candidate) {
+      this.candidate = { ...this.candidate, generation: snapshot.generation };
+    }
     this.identityError = null;
     this.stateRevision += 1;
     this.refreshIdentity();
@@ -127,6 +140,38 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     if (!registration || this.getConnectionState(peripheralId) !== 'connected' || !this.supportsColor(peripheralId, color)) {
       throw new Error('Keyboard unavailable');
     }
+    const request = this.sustainedRgb ? ++this.sustainedRequest : 0;
+    let releaseHandoff: (() => void) | undefined;
+    if (this.sustainedRgb) {
+      const previousHandoff = this.sustainedHandoff;
+      this.sustainedHandoff = new Promise<void>(resolve => { releaseHandoff = resolve; });
+      await previousHandoff;
+      try {
+        if (request !== this.sustainedRequest || this.closed || signal?.aborted) {
+          throw new Error('Keyboard request was superseded');
+        }
+        await this.saveColor?.(peripheralId, color);
+        if (request !== this.sustainedRequest || this.closed || signal?.aborted) {
+          throw new Error('Keyboard request was superseded');
+        }
+        if (this.sustainedOperation) {
+          const previous = this.sustainedOperation;
+          if (!this.manager.stopContinuousAfterFrame()) previous.controller.abort();
+          const previousResult = await previous.result;
+          await this.manager.waitForContinuousIdle();
+          if ('framesAcknowledged' in previousResult && previousResult.state === 'uncertain') {
+            throw new Error('Previous keyboard delivery is uncertain');
+          }
+          await this.manager.pollNow();
+        }
+        if (request !== this.sustainedRequest || this.closed || signal?.aborted) {
+          throw new Error('Keyboard request was superseded');
+        }
+      } catch (error) {
+        releaseHandoff?.();
+        throw error;
+      }
+    }
     this.transport.setIdentityBinding(this.key, registration.identityFingerprint.toLowerCase());
     this.applying += 1;
     const controller = new AbortController();
@@ -136,17 +181,23 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     if (operationId) this.activeOperations.set(operationId, controller);
     try {
       const rgb = { r: color.red, g: color.green, b: color.blue };
-      if (this.boundedContinuousRgb) {
-        return await this.manager.applyContinuousRgb(rgb, {
+      if (this.boundedContinuousRgb || this.sustainedRgb) {
+        const result = this.manager.applyContinuousRgb(rgb, {
           signal: controller.signal,
           onProgress: result => onProgress?.(result),
         });
+        if (this.sustainedRgb) this.sustainedOperation = { controller, result };
+        releaseHandoff?.();
+        releaseHandoff = undefined;
+        return await result;
       }
       return await this.manager.applyTemporaryRgb(rgb, {
         signal: controller.signal,
         onProgress: result => onProgress?.(result),
       });
     } finally {
+      releaseHandoff?.();
+      if (this.sustainedOperation?.controller === controller) this.sustainedOperation = undefined;
       if (signal) signal.removeEventListener('abort', abort);
       if (operationId && this.activeOperations.get(operationId) === controller) this.activeOperations.delete(operationId);
       this.applying -= 1;

@@ -23,6 +23,7 @@ export interface MixedGroupControlsProps {
   readonly presets: readonly RgbPreset[];
   readonly operations: readonly MixedCommandResult[];
   readonly stale: boolean;
+  readonly sustainedRgb?: boolean;
   readonly onCommand: (target: GroupTarget, action: MixedGroupCommandAction) => Promise<MixedCommandAcceptance>;
 }
 
@@ -95,7 +96,7 @@ function latestGroupOperation(
   return persisted;
 }
 
-export function MixedGroupControls({ group, devices, keyboards, presets, operations, stale, onCommand }: MixedGroupControlsProps) {
+export function MixedGroupControls({ group, devices, keyboards, presets, operations, stale, sustainedRgb = false, onCommand }: MixedGroupControlsProps) {
   const [hex, setHex] = useState('#FE0000');
   const [selectedPresetId, setSelectedPresetId] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -135,8 +136,8 @@ export function MixedGroupControls({ group, devices, keyboards, presets, operati
         className="mixed-temporary-note"
         type="info"
         showIcon
-        title="Temporary keyboard override"
-        description="Temporary whole-board RGB is sent to each compatible keyboard. A qualified request uses at most two frames within 3,000 ms; indefinite RGB is not supported. Each lamp keeps its native color behavior, and group color never selects a keyboard effect."
+        title={sustainedRgb ? 'Shared static color' : 'Temporary keyboard override'}
+        description={sustainedRgb ? 'The keyboard holds the shared color while connected and LumaByte is running. Each member reports its result independently.' : 'Temporary whole-board RGB is sent to each compatible keyboard. A qualified request uses at most two frames within 3,000 ms; indefinite RGB is not supported. Each lamp keeps its native color behavior, and group color never selects a keyboard effect.'}
       />
 
       <section className="mixed-rgb-state" aria-label="Shared RGB state">

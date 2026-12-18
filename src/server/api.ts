@@ -400,6 +400,7 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       peripheralSubsystem: mixedCommands.peripheralSubsystemStatus,
       peripheralCandidates: mixedCommands.listPublicCandidates(snapshot.peripherals),
       rgbPresets: snapshot.rgbPresets,
+      keyboardLighting: snapshot.keyboardLighting,
       peripheralCommands: mixedCommands.operationResults(),
       favorites: snapshot.preferences.favoriteDeviceIds,
       preferences: snapshot.preferences,
@@ -629,7 +630,8 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
           return { ...group, members, deviceIds: members.filter(member => member.type === 'lamp').map(member => member.id) };
         })
         .filter(group => group.members.length > 0);
-      return { ...snapshot, peripherals: snapshot.peripherals.filter(item => item.id !== id), groups };
+      return { ...snapshot, peripherals: snapshot.peripherals.filter(item => item.id !== id), groups,
+        keyboardLighting: snapshot.keyboardLighting.filter(item => item.keyboardId !== id) };
     });
     return reply.code(204).send();
   });
