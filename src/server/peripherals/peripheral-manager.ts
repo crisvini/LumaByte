@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { GhoulMk2EffectFrame } from './ghoul-mk2-effects.js';
 import { GhoulMk2RainbowFrame } from './ghoul-mk2-rainbow.js';
 import type { PeripheralCapabilities } from '../../shared/contracts.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
@@ -946,7 +947,7 @@ export class PeripheralManager {
         let frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
         try {
           const rendered = operation.renderFrame?.(Math.max(0, frameStartedAt - operation.startMonotonic)) ?? operation.requestedRgb;
-          if (rendered instanceof GhoulMk2RainbowFrame) {
+          if (rendered instanceof GhoulMk2RainbowFrame || rendered instanceof GhoulMk2EffectFrame) {
             for (const column of rendered.columns) this.validateSupportedRgb(column);
             frame = buildGhoulMk2RgbFrame(rendered.columns[1], rendered);
           } else {

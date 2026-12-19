@@ -1,7 +1,35 @@
 import type { KeyboardEffectConfiguration, KeyboardLightingConfiguration, KeyboardSoftwareEffect, RgbColor } from './contracts.js';
 
-export const keyboardSoftwareEffects = ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle'] as const satisfies readonly KeyboardSoftwareEffect[];
+export const lightingNames = {
+  rainbow: 'Rainbow', corrugated: 'Corrugated', cloud: 'Cloud', serpentine: 'Serpentine', spectrum: 'Spectrum',
+  breath: 'Breath', normal: 'Normal', stars: 'Stars', flowers: 'Flowers', roll: 'Roll', wave: 'Wave',
+  cartoon: 'Cartoon', rain: 'Rain',
+} as const;
+export type VisibleEffect = keyof typeof lightingNames;
+export function visibleEffect(name: KeyboardSoftwareEffect): name is VisibleEffect {
+  return Object.hasOwn(lightingNames, name);
+}
+
+export const directionLabels: Partial<Record<KeyboardSoftwareEffect, readonly [string, string]>> = {
+  rainbow: ['Left to right', 'Right to left'],
+  corrugated: ['Right to left', 'Left to right'],
+  cloud: ['Right to left', 'Left to right'],
+  serpentine: ['Forward', 'Reverse'],
+  flowers: ['Forward', 'Reverse'],
+  roll: ['Bottom to top', 'Top to bottom'],
+  rain: ['Top to bottom', 'Bottom to top'],
+};
+
+export function animationSpeed(settings: KeyboardEffectConfiguration): number {
+  return settings.speedMultiplier ?? (settings.effect === 'rainbow' ? 12_400 / (18_000 - (settings.speed - 1) * 1_400) : 1);
+}
+
+export const keyboardSoftwareEffects = [...Object.keys(lightingNames) as VisibleEffect[], 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle'] as const satisfies readonly KeyboardSoftwareEffect[];
 const effects = new Set<string>(keyboardSoftwareEffects);
+
+function integerInRange(value: unknown, minimum: number, maximum: number): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum;
+}
 
 function isColor(value: unknown): value is RgbColor {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -20,11 +48,19 @@ export function isKeyboardLightingConfiguration(value: unknown): value is Keyboa
   if (configuration.mode !== 'effect' || Object.keys(configuration).length !== 2 ||
       !configuration.effect || typeof configuration.effect !== 'object' || Array.isArray(configuration.effect)) return false;
   const effect = configuration.effect as Record<string, unknown>;
-  if (Object.keys(effect).length !== 4 || typeof effect.effect !== 'string' || !effects.has(effect.effect) ||
+  if (Object.keys(effect).some(key => !['effect', 'colors', 'brightnessPercent', 'speed', 'speedMultiplier', 'direction', 'patternSize', 'density', 'trailLength'].includes(key)) || typeof effect.effect !== 'string' || !effects.has(effect.effect) ||
       !Array.isArray(effect.colors) || effect.colors.length < 1 || effect.colors.length > 8 ||
       !effect.colors.every(isColor) || !Number.isInteger(effect.brightnessPercent) ||
       Number(effect.brightnessPercent) < 1 || Number(effect.brightnessPercent) > 100 ||
       !Number.isInteger(effect.speed) || Number(effect.speed) < 1 || Number(effect.speed) > 10) return false;
+  const name = effect.effect as KeyboardSoftwareEffect;
+  if (visibleEffect(name) && name !== 'rainbow' && effect.colors.length !== 1) return false;
+  if ('speedMultiplier' in effect && (!visibleEffect(name) || name === 'normal' || typeof effect.speedMultiplier !== 'number' ||
+      !Number.isInteger(effect.speedMultiplier * 4) || effect.speedMultiplier < 0.25 || effect.speedMultiplier > 5)) return false;
+  if ('direction' in effect && (!directionLabels[name] || (effect.direction !== 'forward' && effect.direction !== 'reverse'))) return false;
+  if ('patternSize' in effect && (name !== 'rainbow' || !integerInRange(effect.patternSize, 6, 18))) return false;
+  if ('density' in effect && (name !== 'stars' || !integerInRange(effect.density, 1, 24))) return false;
+  if ('trailLength' in effect && (!['wave', 'cartoon', 'stars'].includes(name) || !integerInRange(effect.trailLength, 2, 12))) return false;
   if ((effect.effect === 'color-cycle' || effect.effect === 'sequence') && effect.colors.length < 2) return false;
   if ((effect.effect === 'breathing' || effect.effect === 'pulse' || effect.effect === 'shimmer' || effect.effect === 'fire' || effect.effect === 'sparkle') && effect.colors.length !== 1) return false;
   return true;
@@ -37,8 +73,8 @@ export function keyboardLightingInitialColor(configuration: KeyboardLightingConf
 }
 
 export function renderRainbowColumn(settings: KeyboardEffectConfiguration, elapsedMs: number, column: number): RgbColor {
-  const period = 18_000 - (settings.speed - 1) * 1_400;
-  const phase = column / 18 - (elapsedMs % period) / period;
+  const period = 12_400 / animationSpeed(settings);
+  const phase = column / (settings.patternSize ?? 18) - (settings.direction === 'reverse' ? -1 : 1) * (elapsedMs % period) / period;
   return scaleNonblack(hsvToRgb(phase - Math.floor(phase)), settings.brightnessPercent / 100);
 }
 
@@ -54,6 +90,18 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
   switch (settings.effect) {
     case 'rainbow':
       return renderRainbowColumn(settings, elapsed, 0);
+    case 'normal':
+      color = settings.colors[0]!;
+      break;
+    case 'breath': {
+      const phase = (elapsed * animationSpeed(settings) / 2000) % 1;
+      level *= (1 - Math.abs(phase * 2 - 1)) ** 1.8;
+      color = settings.colors[0]!;
+      break;
+    }
+    case 'spectrum':
+      color = spectrumColor(elapsed * animationSpeed(settings) / 3000);
+      break;
     case 'breathing': {
       const phase = (elapsed / (10_000 - (speed - 1) * 750)) % 1;
       level *= 0.06 + 0.94 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
@@ -108,6 +156,8 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
       color = interpolate(settings.colors[index]!, settings.colors[(index + 1) % settings.colors.length]!, eased);
       break;
     }
+    default:
+      throw new Error('This effect requires the Ghoul spatial renderer');
   }
 
   return scaleNonblack(color, level);
@@ -118,7 +168,13 @@ function pseudoRandom(value: number): number {
   return result - Math.floor(result);
 }
 
-function scaleNonblack(color: RgbColor, level: number): RgbColor {
+export function spectrumColor(phase: number): RgbColor {
+  const color = hsvToRgb(phase - Math.floor(phase));
+  const gamma = (channel: number) => Math.round(254 * (channel / 255) ** 1.7);
+  return { red: gamma(color.red), green: gamma(color.green), blue: gamma(color.blue) };
+}
+
+export function scaleNonblack(color: RgbColor, level: number): RgbColor {
   const scaled = {
     red: Math.round(color.red * level),
     green: Math.round(color.green * level),

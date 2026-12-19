@@ -1,7 +1,7 @@
 ﻿import { randomUUID } from 'node:crypto';
-import { GhoulMk2RainbowFrame } from './ghoul-mk2-rainbow.js';
+import { LightingTimeline } from './ghoul-mk2-effects.js';
 import type { ActiveKeyboardLightingSession, KeyboardLightingConfiguration, PeripheralSubsystemStatus, RgbColor } from '../../shared/contracts.js';
-import { keyboardLightingInitialColor, isKeyboardLightingConfiguration, renderKeyboardLighting } from '../../shared/keyboard-lighting.js';
+import { keyboardLightingInitialColor, isKeyboardLightingConfiguration } from '../../shared/keyboard-lighting.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
 import type { PeripheralExecutionPort, PrivatePeripheralCandidate } from '../mixed-command-coordinator.js';
 import type { StoredPeripheralRegistration } from '../state-schema.js';
@@ -34,7 +34,13 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   private identityError: PeripheralErrorCode | null = null;
   private readonly activeOperations = new Map<string, AbortController>();
   private readonly activeSessions = new Map<string, ActiveKeyboardLightingSession>();
-  private sustainedOperation: { readonly controller: AbortController; readonly result: Promise<KeyboardExecutionResult> } | undefined;
+  private sustainedOperation: {
+    readonly timeline: LightingTimeline;
+    readonly adjustable: boolean;
+    readonly request: number;
+    readonly controller: AbortController;
+    readonly result: Promise<KeyboardExecutionResult>;
+  } | undefined;
   private sustainedRequest = 0;
   private sustainedHandoff: Promise<void> = Promise.resolve();
   private readonly saveColor: KeyboardExecutionAdapterOptions['saveColor'];
@@ -138,6 +144,22 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     return [...this.activeSessions.values()].map(session => structuredClone(session));
   }
 
+  updateLightingParameters(id: string, operationId: string, next: KeyboardLightingConfiguration): boolean {
+    const session = this.activeSessions.get(id);
+    const current = this.sustainedOperation;
+    if (!this.writesEnabled || this.closed || !current?.adjustable || current.request !== this.sustainedRequest ||
+        current.controller.signal.aborted || session?.operationId !== operationId || session.status !== 'active' ||
+        this.getConnectionState(id) !== 'connected' || !isKeyboardLightingConfiguration(next) ||
+        !this.supportsColor(id, keyboardLightingInitialColor(next))) return false;
+    const previous = current.timeline.configuration;
+    if (previous.mode !== next.mode || (previous.mode === 'effect' && next.mode === 'effect' &&
+        previous.effect.effect !== next.effect.effect)) return false;
+    current.timeline.configuration = structuredClone(next);
+    this.activeSessions.set(id, { ...session, configuration: structuredClone(next) });
+    this.stateRevision++;
+    return true;
+  }
+
   async applyTemporaryRgb(
     peripheralId: string,
     color: RgbColor,
@@ -155,7 +177,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     operationId?: string,
     signal?: AbortSignal,
   ): Promise<KeyboardExecutionResult> {
-    return this.applyLighting(peripheralId, configuration, onProgress, operationId, signal);
+    return this.applyLighting(peripheralId, configuration, onProgress, operationId, signal, true);
   }
 
   private async applyLighting(
@@ -164,6 +186,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     onProgress?: (result: KeyboardExecutionResult) => void,
     operationId?: string,
     signal?: AbortSignal,
+    adjustable = false,
   ): Promise<KeyboardExecutionResult> {
     if (!this.writesEnabled) throw new Error('Keyboard lighting writes are disabled');
     if (!isKeyboardLightingConfiguration(configuration)) throw new Error('Keyboard lighting configuration is invalid');
@@ -219,13 +242,14 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     try {
       const rgb = { r: color.red, g: color.green, b: color.blue };
       if (this.boundedContinuousRgb || this.sustainedRgb) {
+        const timeline = new LightingTimeline(configuration);
         const progress = (result: ContinuousRgbOperationResult) => {
           if (this.sustainedRgb) {
             if (result.state === 'running') {
               this.activeSessions.set(peripheralId, {
                 keyboardId: peripheralId,
                 operationId: sessionId,
-                configuration: structuredClone(configuration),
+                configuration: structuredClone(timeline.configuration),
                 status: result.framesAcknowledged > 0 ? 'active' : 'starting',
                 startedAt: result.startedAt ?? new Date().toISOString(),
                 currentColor: result.encodedRgb ? { red: result.encodedRgb.r, green: result.encodedRgb.g, blue: result.encodedRgb.b } : color,
@@ -242,22 +266,14 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
         const result = this.manager.applyContinuousRgb(rgb, {
           signal: controller.signal,
           onProgress: progress,
-          ...(configuration.mode === 'effect' && {
-            renderFrame: elapsedMs => {
-              if (configuration.effect.effect === 'rainbow') {
-                return new GhoulMk2RainbowFrame(configuration.effect, elapsedMs);
-              }
-              const rendered = renderKeyboardLighting(configuration, elapsedMs);
-              return { r: rendered.red, g: rendered.green, b: rendered.blue };
-            },
-          }),
+          ...(adjustable && this.sustainedRgb && { renderFrame: (elapsedMs: number) => timeline.render(elapsedMs) }),
         });
-        if (this.sustainedRgb) this.sustainedOperation = { controller, result };
+        if (this.sustainedRgb) this.sustainedOperation = { controller, result, timeline, request, adjustable };
         if (this.sustainedRgb) {
           this.activeSessions.set(peripheralId, {
             keyboardId: peripheralId,
             operationId: sessionId,
-            configuration: structuredClone(configuration),
+            configuration: structuredClone(timeline.configuration),
             status: 'starting',
             startedAt: new Date().toISOString(),
             currentColor: color,

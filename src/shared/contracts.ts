@@ -169,7 +169,9 @@ export interface RgbPreset {
   readonly color: RgbColor;
 }
 
-export type KeyboardSoftwareEffect = 'rainbow' | 'breathing' | 'pulse' | 'color-cycle' | 'sequence' | 'shimmer' | 'fire' | 'sparkle';
+export type MancerEffect = 'corrugated' | 'cloud' | 'serpentine' | 'spectrum' | 'breath' | 'normal'
+  | 'stars' | 'flowers' | 'roll' | 'wave' | 'cartoon' | 'rain';
+export type KeyboardSoftwareEffect = MancerEffect | 'rainbow' | 'breathing' | 'pulse' | 'color-cycle' | 'sequence' | 'shimmer' | 'fire' | 'sparkle';
 
 export interface KeyboardEffectConfiguration {
   readonly effect: KeyboardSoftwareEffect;
@@ -178,6 +180,11 @@ export interface KeyboardEffectConfiguration {
   readonly brightnessPercent: number;
   /** Relative animation speed, expressed as 1–10. */
   readonly speed: number;
+  readonly speedMultiplier?: number;
+  readonly direction?: 'forward' | 'reverse';
+  readonly patternSize?: number;
+  readonly density?: number;
+  readonly trailLength?: number;
 }
 
 export type KeyboardLightingConfiguration =
@@ -196,6 +203,8 @@ export interface KeyboardLightingSelection {
   readonly configuration: KeyboardLightingConfiguration;
   /** Last software effect retained when a shared group color temporarily selects static mode. */
   readonly previousEffect?: KeyboardEffectConfiguration;
+  readonly effectSettings?: readonly KeyboardEffectConfiguration[];
+  readonly staticColor?: RgbColor;
 }
 
 export interface KeyboardLightingSessionMetrics {

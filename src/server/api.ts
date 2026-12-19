@@ -669,6 +669,8 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       keyboardLighting: selectKeyboardLightingConfiguration(snapshot.keyboardLighting, keyboardId, configuration),
     }));
 
+    const updated = mixedCommands.updateLightingParameters(keyboardId, configuration);
+    if (updated) return reply.code(202).send({ commandId: updated.operationId, result: updated });
     const commandId = mixedCommands.createOperationId();
     const result = mixedCommands.submit(commandId, { type: 'keyboard', keyboardId },
       { type: 'keyboard-lighting', configuration }, [{ type: 'keyboard', id: keyboardId }]);

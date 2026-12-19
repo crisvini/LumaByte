@@ -607,7 +607,8 @@ test('persists software effect configurations, favorites, and active sessions in
   try {
     const candidateResponse = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.deepEqual(candidateResponse.json().peripheralCandidates[0].capabilities.softwareEffects, [
-      'rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle',
+      'rainbow', 'corrugated', 'cloud', 'serpentine', 'spectrum', 'breath', 'normal', 'stars', 'flowers', 'roll', 'wave', 'cartoon', 'rain',
+      'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle',
     ]);
     assert.equal(candidateResponse.json().peripheralCandidates[0].capabilities.rgb.sustained, true);
     const keyboardResponse = await context.server.inject({ method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,

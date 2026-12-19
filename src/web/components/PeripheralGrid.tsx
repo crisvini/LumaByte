@@ -3,7 +3,7 @@ import { Alert, Badge, Button, Card, Empty, Skeleton, Tag, Typography } from 'an
 import { useRef, useState } from 'react';
 import type { PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, PeripheralSubsystemStatus } from '../../shared/contracts.js';
 import type { DeviceCreateRequest } from '../api.js';
-import { keyboardConnectionLabels, keyboardStatusLabels, type KeyboardActivity } from '../keyboard.js';
+import { keyboardConnectionLabels, type KeyboardActivity } from '../keyboard.js';
 import { formatHexColor } from '../lighting.js';
 import { PeripheralDialog, type PeripheralDialogAction } from './PeripheralDialog.js';
 
@@ -39,7 +39,7 @@ interface PeripheralGridProps {
   readonly onRemove: (id: string) => Promise<unknown>;
 }
 
-export function PeripheralGrid({ loading, ready, status, blocked, keyboards, candidates, activity, selectedId, onOpenControls, onRegister, onRename, onRemove }: PeripheralGridProps) {
+export function PeripheralGrid({ loading, ready, status, blocked, keyboards, candidates, selectedId, onOpenControls, onRegister, onRename, onRemove }: PeripheralGridProps) {
   const [dialog, setDialog] = useState<{ readonly action: PeripheralDialogAction; readonly candidateId?: string } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const dialogTrigger = useRef<HTMLElement>(null);
@@ -55,7 +55,7 @@ export function PeripheralGrid({ loading, ready, status, blocked, keyboards, can
 
   return (
     <div className="peripheral-stage">
-      {ready && <Alert className="peripheral-subsystem-status" showIcon type={alertType} title={status.message} />}
+      {ready && alertType !== 'success' && <Alert className="peripheral-subsystem-status" showIcon type={alertType} title={status.message} />}
       <section aria-labelledby="registered-keyboards">
         <div className="stage-heading">
           <h2 id="registered-keyboards" ref={heading} tabIndex={-1} className="ant-typography">Registered keyboards</h2>
@@ -67,7 +67,6 @@ export function PeripheralGrid({ loading, ready, status, blocked, keyboards, can
         ) : (
           <div className="device-grid">
             {keyboards.map(keyboard => {
-              const last = activity.get(keyboard.id);
               return (
                 <article key={keyboard.id} className={`device-card-shell${selectedId === keyboard.id ? ' is-selected' : ''}`} aria-label={keyboard.name}>
                   <Card className="device-card peripheral-card">
@@ -79,11 +78,6 @@ export function PeripheralGrid({ loading, ready, status, blocked, keyboards, can
                       </div>
                     </div>
                     <KeyboardConnection keyboard={keyboard} />
-                    <CapabilityTags capabilities={keyboard.capabilities} />
-                    <div className="peripheral-card-result">
-                      <Typography.Text type="secondary">Last command</Typography.Text>
-                      <span>{last ? keyboardStatusLabels[last.result.status] : 'No commands yet'}</span>
-                    </div>
                     <div className="peripheral-actions">
                       <Button type="primary" aria-label={`Open controls for ${keyboard.name}`} onClick={() => onOpenControls(keyboard.id)}>Controls</Button>
                       <Button disabled={Boolean(blocked)} aria-label={`Rename ${keyboard.name}`} onClick={event => openDialog(event.currentTarget, {

@@ -6,7 +6,7 @@ import type { GhoulMk2Rgb } from './ghoul-mk2-protocol.js';
 // 23 distinct blue intensity traces over 1,006 frames. Pairs with rounded
 // RMS difference 34 form one path. These are phase positions, not key IDs.
 // -1 marks the nine inactive slots in the independent WholeRed mask.
-const positions = [
+export const positions = [
    2,  1,  1,  1,  1,  1, 19,  0,
    3,  2,  2,  2,  2,  2, 20,  0,
    4,  3,  3,  3,  3,  4, 21,  0,

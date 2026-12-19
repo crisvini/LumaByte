@@ -188,6 +188,8 @@ async function main(): Promise<void> {
         getConnectionState: id => keyboard?.getConnectionState(id) ?? 'unavailable',
         supportsColor: (id, color) => keyboard?.supportsColor(id, color) ?? false,
         activeLightingSessions: () => keyboard?.activeLightingSessions() ?? [],
+        updateLightingParameters: (id, operationId, settings) =>
+          keyboard?.updateLightingParameters(id, operationId, settings) ?? false,
         applyTemporaryRgb: createKeyboardExecutionBinding(() => keyboard),
         applyLightingConfiguration: (id, configuration, onProgress, operationId, signal) =>
           keyboard?.applyLightingConfiguration(id, configuration, onProgress, operationId, signal)

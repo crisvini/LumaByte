@@ -152,9 +152,26 @@ describe('keyboard execution adapter', () => {
     }]);
     expect(continuous.mock.calls[0]?.[1]).not.toHaveProperty('renderFrame');
 
+    expect(adapter.updateLightingParameters('one', 'shared-group-color', { mode: 'static', color })).toBe(false);
     expect(adapter.cancel('shared-group-color')).toBe(true);
     await expect(request).resolves.toMatchObject({ state: 'cancelled' });
     expect(adapter.activeLightingSessions()).toEqual([]);
+
+    const coordinator = new MixedCommandCoordinator({ peripherals: adapter, devices: {} });
+    const configuration = { mode: 'effect' as const, effect: {
+      effect: 'cloud' as const, colors: [color], speed: 5, brightnessPercent: 80,
+    } };
+    coordinator.submit('cloud', { type: 'keyboard', keyboardId: 'one' }, { type: 'keyboard-lighting', configuration },
+      [{ type: 'keyboard', id: 'one' }]);
+    await vi.waitFor(() => expect(continuous).toHaveBeenCalledTimes(2));
+    progressCallback?.(progress);
+    const adjusted = { ...configuration, effect: { ...configuration.effect, speedMultiplier: 2, direction: 'reverse' as const } };
+    expect(coordinator.updateLightingParameters('one', adjusted)).toMatchObject({ operationId: 'cloud', action: { configuration: adjusted } });
+    expect(adapter.activeLightingSessions()[0]?.configuration).toEqual(adjusted);
+    expect(coordinator.updateLightingParameters('one', { mode: 'static', color })).toBeUndefined();
+    expect(continuous).toHaveBeenCalledTimes(2);
+    expect(coordinator.cancelKeyboardOperation('cloud')).toBe(true);
+    await vi.waitFor(() => expect(adapter.activeLightingSessions()).toEqual([]));
     await adapter.stop();
   });
 

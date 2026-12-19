@@ -68,12 +68,20 @@ export function selectKeyboardLightingConfiguration(
   configuration: import('../shared/contracts.js').KeyboardLightingConfiguration,
 ): readonly KeyboardLightingSelection[] {
   const previous = selections.find(item => item.keyboardId === keyboardId);
+  const settings = new Map((previous?.effectSettings ?? []).map(item => [item.effect, item]));
+  const last = previous?.configuration.mode === 'effect' ? previous.configuration.effect : previous?.previousEffect;
+  if (last) settings.set(last.effect, last);
+  if (configuration.mode === 'effect') settings.delete(configuration.effect.effect);
+  const staticColor = configuration.mode === 'static' ? configuration.color
+    : previous?.configuration.mode === 'static' ? previous.configuration.color : previous?.staticColor;
   const previousEffect = configuration.mode === 'static'
     ? previous?.configuration.mode === 'effect' ? previous.configuration.effect : previous?.previousEffect
     : undefined;
   return [
     ...selections.filter(item => item.keyboardId !== keyboardId),
-    { keyboardId, configuration, ...(previousEffect && { previousEffect: copyKeyboardEffect(previousEffect) }) },
+    { keyboardId, configuration, ...(previousEffect && { previousEffect: copyKeyboardEffect(previousEffect) }),
+      ...(settings.size && { effectSettings: [...settings.values()].map(copyKeyboardEffect) }),
+      ...(configuration.mode === 'effect' && staticColor && { staticColor: { ...staticColor } }) },
   ];
 }
 
@@ -400,8 +408,12 @@ export function validateSnapshot(value: unknown): AppSnapshot {
   const lighting: KeyboardLightingSelection[] = [];
   for (const value of keyboardLighting as unknown[]) {
     const entry = object(value);
-    if (!entry || !exactKeys(entry, ['keyboardId', 'configuration', 'previousEffect']) || typeof entry.keyboardId !== 'string' ||
+    if (!entry || !exactKeys(entry, ['keyboardId', 'configuration', 'previousEffect', 'effectSettings', 'staticColor']) || typeof entry.keyboardId !== 'string' ||
         !validKeyboardIds.has(entry.keyboardId) || !isKeyboardLightingConfiguration(entry.configuration) ||
+        (entry.staticColor !== undefined && !isKeyboardLightingConfiguration({ mode: 'static', color: entry.staticColor })) ||
+        (entry.effectSettings !== undefined && (!Array.isArray(entry.effectSettings) ||
+          !entry.effectSettings.every(effect => isKeyboardLightingConfiguration({ mode: 'effect', effect })) ||
+          new Set(entry.effectSettings.map(effect => effect.effect)).size !== entry.effectSettings.length)) ||
         (entry.previousEffect !== undefined && !isKeyboardLightingConfiguration({ mode: 'effect', effect: entry.previousEffect })) ||
         lighting.some(item => item.keyboardId === entry.keyboardId)) {
       throw new Error('Stored LumaByte data is invalid');
@@ -409,6 +421,8 @@ export function validateSnapshot(value: unknown): AppSnapshot {
     lighting.push({
       keyboardId: entry.keyboardId,
       configuration: entry.configuration,
+      ...(entry.staticColor !== undefined && { staticColor: { ...entry.staticColor as RgbColor } }),
+      ...(Array.isArray(entry.effectSettings) && { effectSettings: entry.effectSettings.map(copyKeyboardEffect) }),
       ...(entry.previousEffect !== undefined ? { previousEffect: copyKeyboardEffect(entry.previousEffect as KeyboardEffectConfiguration) } : {}),
     });
   }

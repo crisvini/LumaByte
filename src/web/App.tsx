@@ -13,7 +13,6 @@ import { Alert, App as AntApp, Badge, Button, Card, ConfigProvider, Empty, Selec
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CommandResult, CommandTarget, Device, Group, LightingCommandRequest } from '../shared/contracts.js';
 import { ApiRequestError, type DiscoveryCandidate, type GroupCreateRequest, type LumabyteApi, type MixedGroupCommandAction, type PresetCreateRequest } from './api.js';
-import { keyboardConnected } from './keyboard.js';
 import { resolveTargetDevices } from './lighting.js';
 import { DeviceGrid } from './components/DeviceGrid.js';
 import { GroupGrid } from './components/GroupGrid.js';
@@ -572,12 +571,10 @@ export function App({ api }: AppProps) {
 
           <aside className="control-column" aria-label={peripheralSection ? 'Keyboard controls' : 'Lighting controls'}>
             <div className="control-scroll control-column-scroll">
-              <div className="control-column-heading">
+              {!peripheralSection && <div className="control-column-heading">
                 <span className="section-eyebrow">CONTEXTUAL CONTROL</span>
-                {peripheralSection ? (
-                  <Tag variant="filled"><UsbOutlined aria-hidden="true" /> {!keyboard ? 'Awaiting keyboard' : !keyboardStateStale && keyboardConnected(keyboard) ? 'Keyboard ready' : 'Keyboard unavailable'}</Tag>
-                ) : <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>}
-              </div>
+                <Tag variant="filled"><BulbOutlined aria-hidden="true" /> {target === null ? 'Awaiting target' : targetHasOnlineMember ? 'Target ready' : 'No online lights'}</Tag>
+              </div>}
               {peripheralSection ? !compact && keyboardControlContent : renderControlContent('desktop-control')}
             </div>
           </aside>

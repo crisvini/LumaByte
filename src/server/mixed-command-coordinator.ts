@@ -42,6 +42,7 @@ export interface PeripheralExecutionPort {
   listCandidates(): readonly PrivatePeripheralCandidate[];
   getConnectionState(peripheralId: string): 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
   supportsColor(peripheralId: string, color: RgbColor): boolean;
+  updateLightingParameters?(id: string, operationId: string, next: KeyboardLightingConfiguration): boolean;
   activeLightingSessions?(): readonly ActiveKeyboardLightingSession[];
   applyTemporaryRgb(
     peripheralId: string,
@@ -324,6 +325,17 @@ export class MixedCommandCoordinator {
 
   activeLightingSessions(): readonly ActiveKeyboardLightingSession[] {
     return (this.options.peripherals?.activeLightingSessions?.() ?? []).map(session => structuredClone(session));
+  }
+
+  updateLightingParameters(id: string, configuration: KeyboardLightingConfiguration): MixedCommandResult | undefined {
+    const session = this.activeLightingSessions().find(item => item.keyboardId === id);
+    if (!session) return undefined;
+    const operation = this.operations.get(session.operationId);
+    if (!operation || operation.target.type !== 'keyboard' || operation.target.keyboardId !== id ||
+        operation.action.type !== 'keyboard-lighting' ||
+        !this.options.peripherals?.updateLightingParameters?.(id, session.operationId, configuration)) return undefined;
+    this.replaceOperation({ ...operation, action: { type: 'keyboard-lighting', configuration: structuredClone(configuration) } });
+    return this.getOperation(session.operationId);
   }
 
   createOperationId(): string {

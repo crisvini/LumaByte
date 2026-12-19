@@ -124,9 +124,9 @@ test('presents discovery candidates and explicitly registers, renames and remove
   await register.getByRole('button', { name: 'Register keyboard' }).click();
   const card = page.getByRole('article', { name: 'Desk keyboard', exact: true });
   await expect(card.getByText('Connected')).toBeVisible();
-  await expect(card.getByText('Temporary RGB')).toBeVisible();
-  await expect(card.getByText(/0–255 per channel; black unavailable/)).toBeVisible();
-  await expect(card.getByText('No commands yet')).toBeVisible();
+  await expect(card.getByText('Temporary RGB')).toHaveCount(0);
+  await expect(card.getByText(/0–255 per channel; black unavailable/)).toHaveCount(0);
+  await expect(card.getByText('No commands yet')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Registered keyboards' })).toBeFocused();
   expect(api.metadata).toEqual([{ candidateId: candidate.id, name: 'Desk keyboard' }]);
 
@@ -146,7 +146,7 @@ test('presents discovery candidates and explicitly registers, renames and remove
   expect(api.commands).toEqual([]);
 });
 
-test('labels development keyboard capability as sustained RGB when qualified', async ({ page }) => {
+test('keeps the registered keyboard card free of transport details', async ({ page }) => {
   const sustainedKeyboard = {
     ...keyboard,
     capabilities: { ...capabilities, rgb: { ...capabilities.rgb, sustained: true } },
@@ -154,17 +154,17 @@ test('labels development keyboard capability as sustained RGB when qualified', a
   await fixture(page, { peripherals: [sustainedKeyboard] });
   await openPeripherals(page);
   const card = page.getByRole('article', { name: keyboard.name, exact: true });
-  await expect(card.getByText('Sustained RGB')).toBeVisible();
+  await expect(card.getByText('Sustained RGB')).toHaveCount(0);
   await expect(card.getByText('Temporary RGB')).toHaveCount(0);
 });
 
-test('keeps Stage 8 effect previews passive and exposes the complete responsive software controls', async ({ page }) => {
+test('keeps the compact lighting selector passive until user interaction', async ({ page }) => {
   const lightingKeyboard = {
     ...keyboard,
     capabilities: {
       ...capabilities,
       rgb: { ...capabilities.rgb, sustained: true },
-      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'],
+      softwareEffects: ['rainbow', 'cloud', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'],
       softwareBrightness: true,
       softwareSpeed: true,
     },
@@ -183,35 +183,19 @@ test('keeps Stage 8 effect previews passive and exposes the complete responsive 
   const panel = page.getByRole('complementary', { name: 'Keyboard controls' });
   await expect(panel).toBeVisible();
   await panel.getByText('Effects', { exact: true }).click();
-  await expect(panel.getByText('LumaByte software effects')).toBeVisible();
-  await expect(panel.getByRole('img', { name: /passive whole-board color preview; no device command sent/ })).toBeVisible();
+  await expect(panel.getByRole('combobox', { name: 'Lighting effect' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Stop lighting' })).toHaveCount(0);
   const sliders = panel.getByRole('slider');
-  await expect(sliders).toHaveCount(2);
-  await expect(sliders.nth(0)).toHaveAttribute('aria-valuemin', '1');
-  await expect(sliders.nth(0)).toHaveAttribute('aria-valuemax', '100');
-  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemin', '1');
-  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemax', '10');
-
-  const gallery = panel.getByRole('group', { name: 'Software effects' });
-  for (const effect of ['Rainbow', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence', 'Shimmer']) {
-    await expect(gallery.getByRole('button', { name: effect })).toBeVisible();
-  }
-  await gallery.getByRole('button', { name: 'Custom Sequence' }).click();
-  const colors = panel.locator('[aria-label="Effect colors"] .keyboard-effect-color');
-  await expect(colors).toHaveCount(2);
-  for (let count = 2; count < 8; count += 1) await panel.getByRole('button', { name: 'Add current color' }).click();
-  await expect(colors).toHaveCount(8);
-  await expect(panel.getByRole('button', { name: 'Add current color' })).toHaveCount(0);
-  for (let count = 8; count > 2; count -= 1) await panel.getByRole('button', { name: 'Remove color 1' }).click();
-  await expect(colors).toHaveCount(2);
-  await expect(panel.getByRole('button', { name: 'Remove color 1' })).toHaveCount(0);
-
+  await expect(sliders).toHaveCount(3);
+  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemin', '0.25');
+  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemax', '5');
+  await expect.poll(() => api.commands.length).toBe(1);
   await page.setViewportSize({ width: 320, height: 600 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'Controls', exact: true }).click();
   const mobilePanel = page.getByRole('dialog', { name: 'Keyboard controls' });
   await mobilePanel.getByText('Effects', { exact: true }).click();
-  await expect(mobilePanel.getByRole('group', { name: 'Software effects' })).toBeVisible();
+  await expect(mobilePanel.getByRole('combobox', { name: 'Lighting effect' })).toBeVisible();
   expect(api.metadata).toEqual([]);
 });
 
@@ -301,15 +285,13 @@ test('edits picker, HEX and integer RGB, saves color only, and sends one explici
   await expect(apply).toBeDisabled();
   await apply.evaluate((button: HTMLButtonElement) => button.click());
   accept?.();
-  const results = panel.getByRole('region', { name: 'Last keyboard command' });
-  await expect(results.getByText('Requested', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Last command')).toHaveCount(0);
   await expect(apply).toBeDisabled();
   expect(api.commands).toEqual([{ target: { type: 'keyboard', keyboardId: keyboard.id }, action: { type: 'color', color: bluePreset.color } }]);
   api.setCommandStatus('transmitting');
-  await expect(results.getByText('Transmitting')).toBeVisible();
+  await expect(apply).toBeDisabled();
   api.setCommandStatus('acknowledged');
-  await expect(results.getByText('Acknowledged', { exact: true })).toHaveCount(2);
-  await expect(results.getByText('Current color unknown')).toBeVisible();
+  await expect(panel.getByText('Current color unknown')).toHaveCount(0);
   await expect(apply).toBeEnabled();
   await page.screenshot({ path: testInfo.outputPath('peripherals-light-desktop.png'), fullPage: true });
 });
