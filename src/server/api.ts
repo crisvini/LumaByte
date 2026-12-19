@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
-import type { CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, GroupMember, LightingCommand, LightingState, MixedCommandResult, OperationTarget, PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
+import type { ActiveKeyboardLightingSession, CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, GroupMember, KeyboardLightingPreset, LightingCommand, LightingState, MixedCommandResult, OperationTarget, PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
 import { ghoulMk2Capabilities, verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
 import { ApiError } from './api-errors.js';
 import {
@@ -10,6 +10,9 @@ import {
   parseDevicePatch,
   parseGroupCreate,
   parseGroupPatch,
+  parseKeyboardLightingConfiguration,
+  parseKeyboardLightingPresetCreate,
+  parseKeyboardLightingPresetPatch,
   parseLightingCommandRequest,
   parsePeripheralCreate,
   parsePeripheralPatch,
@@ -22,7 +25,7 @@ import {
   type PublicDiscoveryCandidate,
 } from './api-validation.js';
 import type { AppSnapshot, DeviceIdentity, DeviceRegistration, TuyaProtocolVersion } from './state-schema.js';
-import { isValidLightingState } from './state-schema.js';
+import { isValidLightingState, selectKeyboardLightingConfiguration } from './state-schema.js';
 import { StateStore } from './state-store.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from './mixed-command-coordinator.js';
 import type { StoredPeripheralRegistration } from './state-schema.js';
@@ -70,6 +73,9 @@ interface NormalizedStateResponse {
   readonly peripheralSubsystem: import('../shared/contracts.js').PeripheralSubsystemStatus;
   readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
   readonly rgbPresets: readonly RgbPreset[];
+  readonly keyboardLighting: AppSnapshot['keyboardLighting'];
+  readonly keyboardLightingPresets: readonly KeyboardLightingPreset[];
+  readonly activeKeyboardLightingSessions: readonly ActiveKeyboardLightingSession[];
   readonly peripheralCommands: readonly MixedCommandResult[];
   readonly favorites: readonly string[];
   readonly preferences: Preferences;
@@ -250,14 +256,23 @@ function normalizedDevices(services: ApiServices, snapshot: AppSnapshot): readon
   return snapshot.registrations.map(registration => normalizeDevice(registration, byId.get(registration.publicId)));
 }
 
-function publicPeripheralCapabilities(): PeripheralCapabilities {
-  return ghoulMk2Capabilities;
+function publicPeripheralCapabilities(softwareEffectsAvailable: boolean): PeripheralCapabilities {
+  return {
+    ...ghoulMk2Capabilities,
+    ...(softwareEffectsAvailable && {
+      rgb: { ...ghoulMk2Capabilities.rgb, sustained: true },
+      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'],
+      softwareBrightness: true,
+      softwareSpeed: true,
+    }),
+  };
 }
 
 function normalizedPeripherals(
   snapshot: AppSnapshot,
   coordinator: MixedCommandCoordinator,
 ): readonly PeripheralRegistration[] {
+  const softwareEffectsAvailable = coordinator.peripheralSubsystemStatus.sustainedRgb === true;
   return snapshot.peripherals.map(peripheral => {
     const connectionState = coordinator.peripheralConnectionState(peripheral.id);
     return {
@@ -266,7 +281,7 @@ function normalizedPeripherals(
       model: peripheral.model,
       availability: connectionState === 'connected' ? 'online' : connectionState === 'discovering' ? 'unknown' : 'offline',
       connectionState,
-      capabilities: publicPeripheralCapabilities(),
+      capabilities: publicPeripheralCapabilities(softwareEffectsAvailable),
     };
   });
 }
@@ -401,6 +416,8 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
       peripheralCandidates: mixedCommands.listPublicCandidates(snapshot.peripherals),
       rgbPresets: snapshot.rgbPresets,
       keyboardLighting: snapshot.keyboardLighting,
+      keyboardLightingPresets: snapshot.keyboardLightingPresets,
+      activeKeyboardLightingSessions: mixedCommands.activeLightingSessions(),
       peripheralCommands: mixedCommands.operationResults(),
       favorites: snapshot.preferences.favoriteDeviceIds,
       preferences: snapshot.preferences,
@@ -636,6 +653,28 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     return reply.code(204).send();
   });
 
+  server.post<{ Params: RouteIdParams }>('/api/v1/peripherals/:id/lighting', async (request, reply) => {
+    const keyboardId = resourceId(request);
+    const configuration = parseKeyboardLightingConfiguration(request.body);
+    if (!configuration) failValidation();
+    if (!services.store.snapshot.peripherals.some(item => item.id === keyboardId)) {
+      throw new ApiError(404, 'not_found', 'Keyboard not found');
+    }
+    if (configuration.mode === 'effect' && mixedCommands.peripheralSubsystemStatus.sustainedRgb !== true) {
+      throw new ApiError(409, 'lighting_unavailable', 'Software lighting effects are unavailable in this runtime');
+    }
+    await updateSnapshot(services.store, snapshot => ({
+      ...snapshot,
+      keyboardLighting: selectKeyboardLightingConfiguration(snapshot.keyboardLighting, keyboardId, configuration),
+    }));
+
+    const commandId = mixedCommands.createOperationId();
+    const result = mixedCommands.submit(commandId, { type: 'keyboard', keyboardId },
+      { type: 'keyboard-lighting', configuration }, [{ type: 'keyboard', id: keyboardId }]);
+    if (!result) throw serviceUnavailable('command_unavailable', 'Keyboard lighting command could not be accepted');
+    return reply.code(202).send({ commandId, result });
+  });
+
   server.post('/api/v1/groups', async (request, reply) => {
     const body = parseGroupCreate(request.body);
     if (!body) failValidation();
@@ -750,6 +789,42 @@ export function registerApi(server: FastifyInstance, services: ApiServices): voi
     await updateSnapshot(services.store, snapshot => {
       if (!snapshot.rgbPresets.some(preset => preset.id === id)) throw new ApiError(404, 'not_found', 'RGB preset not found');
       return { ...snapshot, rgbPresets: snapshot.rgbPresets.filter(preset => preset.id !== id) };
+    });
+    return reply.code(204).send();
+  });
+
+  server.post('/api/v1/keyboard-lighting-presets', async (request, reply) => {
+    const body = parseKeyboardLightingPresetCreate(request.body);
+    if (!body) failValidation();
+    const updated = await updateSnapshot(services.store, snapshot => ({
+      ...snapshot,
+      keyboardLightingPresets: [...snapshot.keyboardLightingPresets, { id: randomUUID(), ...body }],
+    }));
+    return reply.code(201).send(updated.keyboardLightingPresets.at(-1));
+  });
+
+  server.patch<{ Params: RouteIdParams }>('/api/v1/keyboard-lighting-presets/:id', async request => {
+    const id = resourceId(request);
+    const body = parseKeyboardLightingPresetPatch(request.body);
+    if (!body) failValidation();
+    const updated = await updateSnapshot(services.store, snapshot => {
+      if (!snapshot.keyboardLightingPresets.some(preset => preset.id === id)) {
+        throw new ApiError(404, 'not_found', 'Keyboard lighting preset not found');
+      }
+      return { ...snapshot, keyboardLightingPresets: snapshot.keyboardLightingPresets.map(preset =>
+        preset.id === id ? { ...preset, ...body } : preset) };
+    });
+    return updated.keyboardLightingPresets.find(preset => preset.id === id);
+  });
+
+  server.delete<{ Params: RouteIdParams }>('/api/v1/keyboard-lighting-presets/:id', async (request, reply) => {
+    const id = resourceId(request);
+    ensureEmptyBody(request.body);
+    await updateSnapshot(services.store, snapshot => {
+      if (!snapshot.keyboardLightingPresets.some(preset => preset.id === id)) {
+        throw new ApiError(404, 'not_found', 'Keyboard lighting preset not found');
+      }
+      return { ...snapshot, keyboardLightingPresets: snapshot.keyboardLightingPresets.filter(preset => preset.id !== id) };
     });
     return reply.code(204).send();
   });

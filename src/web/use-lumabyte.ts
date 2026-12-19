@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MixedCommandResult, RgbColor } from '../shared/contracts.js';
+import type { KeyboardLightingConfiguration, MixedCommandResult, RgbColor } from '../shared/contracts.js';
 import { ApiRequestError, lumabyteApi, type HealthResponse, type LumabyteApi, type StateResponse } from './api.js';
 import { keyboardActivity, keyboardConnected, keyboardSupportsColor, type KeyboardActivity } from './keyboard.js';
 
@@ -14,6 +14,7 @@ export interface LumabyteViewState {
   readonly keyboardStateStale: boolean;
   readonly submittingKeyboards: ReadonlySet<string>;
   readonly submitKeyboardColor: (id: string, color: RgbColor) => Promise<void>;
+  readonly submitKeyboardLighting: (id: string, configuration: KeyboardLightingConfiguration) => Promise<void>;
   readonly cancelKeyboardColor: (id: string) => Promise<void>;
 }
 
@@ -147,9 +148,42 @@ export function useLumabyte(api: LumabyteApi = lumabyteApi): LumabyteViewState {
 
   const cancelKeyboardColor = useCallback(async (id: string): Promise<void> => {
     const activity = keyboardCommands.get(id);
-    if (!activity?.active) return;
-    await mutate(client => client.cancelKeyboardCommand(activity.operation.operationId));
+    const session = snapshotRef.current?.activeKeyboardLightingSessions.find(item => item.keyboardId === id);
+    const operationId = session?.operationId ?? (activity?.active ? activity.operation.operationId : undefined);
+    if (!operationId) return;
+    await mutate(client => client.cancelKeyboardCommand(operationId));
   }, [keyboardCommands, mutate]);
 
-  return { snapshot, health, loading, error, refresh, mutate, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, cancelKeyboardColor };
+  const submitKeyboardLighting = useCallback(async (id: string, configuration: KeyboardLightingConfiguration): Promise<void> => {
+    const current = snapshotRef.current;
+    const keyboard = current?.peripherals.find(item => item.id === id);
+    if (keyboardLocks.current.has(id)) return;
+    if (!current || keyboardStateStale || !keyboard || !keyboardConnected(keyboard) ||
+        !current.peripheralSubsystem.sustainedRgb || keyboard.capabilities.softwareEffects === undefined) {
+      throw new ApiRequestError(0, 'peripheral_unavailable', 'Software lighting effects require a connected, qualified keyboard.');
+    }
+
+    keyboardLocks.current.add(id);
+    setSubmittingKeyboards(new Set(keyboardLocks.current));
+    try {
+      await mutate(async client => {
+        const { result } = await client.applyKeyboardLighting(id, configuration);
+        const latest = snapshotRef.current;
+        if (latest?.bootId === current.bootId) {
+          setAcceptances(previous => new Map(previous).set(id, {
+            bootId: current.bootId, revision: latest.revision, operation: result,
+          }));
+        }
+      });
+    } catch (requestError) {
+      await inFlight.current;
+      await refresh();
+      throw requestError;
+    } finally {
+      keyboardLocks.current.delete(id);
+      setSubmittingKeyboards(new Set(keyboardLocks.current));
+    }
+  }, [keyboardStateStale, mutate, refresh]);
+
+  return { snapshot, health, loading, error, refresh, mutate, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, submitKeyboardLighting, cancelKeyboardColor };
 }

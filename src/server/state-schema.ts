@@ -1,5 +1,6 @@
 import { isIPv4 } from 'node:net';
-import type { Group, GroupMember, KeyboardLightingSelection, LightingState, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
+import type { Group, GroupMember, KeyboardEffectConfiguration, KeyboardLightingPreset, KeyboardLightingSelection, LightingState, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
+import { copyKeyboardEffect, isKeyboardLightingConfiguration } from '../shared/keyboard-lighting.js';
 import type { DeviceAlias } from '../shared/capabilities.js';
 import type { RuntimeMode } from './runtime-config.js';
 import { isPrivateOnSubnet } from './network.js';
@@ -58,6 +59,22 @@ export interface V2AppSnapshot {
 export interface AppSnapshot extends Omit<V2AppSnapshot, 'schemaVersion'> {
   readonly schemaVersion: 3;
   readonly keyboardLighting: readonly KeyboardLightingSelection[];
+  readonly keyboardLightingPresets: readonly KeyboardLightingPreset[];
+}
+
+export function selectKeyboardLightingConfiguration(
+  selections: readonly KeyboardLightingSelection[],
+  keyboardId: string,
+  configuration: import('../shared/contracts.js').KeyboardLightingConfiguration,
+): readonly KeyboardLightingSelection[] {
+  const previous = selections.find(item => item.keyboardId === keyboardId);
+  const previousEffect = configuration.mode === 'static'
+    ? previous?.configuration.mode === 'effect' ? previous.configuration.effect : previous?.previousEffect
+    : undefined;
+  return [
+    ...selections.filter(item => item.keyboardId !== keyboardId),
+    { keyboardId, configuration, ...(previousEffect && { previousEffect: copyKeyboardEffect(previousEffect) }) },
+  ];
 }
 
 export interface LegacyGroup {
@@ -326,6 +343,7 @@ export function createEmptySnapshot(server: ServerSettings): AppSnapshot {
     presets: [],
     rgbPresets: [],
     keyboardLighting: [],
+    keyboardLightingPresets: [],
     preferences: { favoriteDeviceIds: [] },
     network: null,
     server,
@@ -366,27 +384,60 @@ export function validateV2Snapshot(value: unknown): V2AppSnapshot {
 
 export function migrateV2ToV3(value: unknown): AppSnapshot {
   const snapshot = validateV2Snapshot(value);
-  return { ...snapshot, schemaVersion: 3, keyboardLighting: [] };
+  return { ...snapshot, schemaVersion: 3, keyboardLighting: [], keyboardLightingPresets: [] };
 }
 
 export function validateSnapshot(value: unknown): AppSnapshot {
   const snapshot = object(value);
   if (!snapshot || snapshot.schemaVersion !== 3 || !Array.isArray(snapshot.keyboardLighting) ||
-      !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'peripherals', 'groups', 'presets', 'rgbPresets', 'preferences', 'network', 'server', 'keyboardLighting'])) {
+      !Array.isArray(snapshot.keyboardLightingPresets) ||
+      !exactKeys(snapshot, ['schemaVersion', 'revision', 'registrations', 'peripherals', 'groups', 'presets', 'rgbPresets', 'preferences', 'network', 'server', 'keyboardLighting', 'keyboardLightingPresets'])) {
     throw new Error('Stored LumaByte data is invalid');
   }
-  const { keyboardLighting, ...remaining } = snapshot;
+  const { keyboardLighting, keyboardLightingPresets, ...remaining } = snapshot;
   const previous = validateV2Snapshot({ ...remaining, schemaVersion: 2 });
   const validKeyboardIds = new Set(previous.peripherals.map(peripheral => peripheral.id));
   const lighting: KeyboardLightingSelection[] = [];
   for (const value of keyboardLighting as unknown[]) {
     const entry = object(value);
-    if (!entry || !exactKeys(entry, ['keyboardId', 'color']) || typeof entry.keyboardId !== 'string' ||
-        !validKeyboardIds.has(entry.keyboardId) || !validColor(entry.color) ||
+    if (!entry || !exactKeys(entry, ['keyboardId', 'configuration', 'previousEffect']) || typeof entry.keyboardId !== 'string' ||
+        !validKeyboardIds.has(entry.keyboardId) || !isKeyboardLightingConfiguration(entry.configuration) ||
+        (entry.previousEffect !== undefined && !isKeyboardLightingConfiguration({ mode: 'effect', effect: entry.previousEffect })) ||
         lighting.some(item => item.keyboardId === entry.keyboardId)) {
       throw new Error('Stored LumaByte data is invalid');
     }
-    lighting.push({ keyboardId: entry.keyboardId, color: entry.color });
+    lighting.push({
+      keyboardId: entry.keyboardId,
+      configuration: entry.configuration,
+      ...(entry.previousEffect !== undefined ? { previousEffect: copyKeyboardEffect(entry.previousEffect as KeyboardEffectConfiguration) } : {}),
+    });
   }
-  return { ...previous, schemaVersion: 3, keyboardLighting: lighting };
+  const presets: KeyboardLightingPreset[] = [];
+  for (const value of keyboardLightingPresets as unknown[]) {
+    const preset = object(value);
+    if (!preset || !exactKeys(preset, ['id', 'name', 'category', 'configuration']) || typeof preset.id !== 'string' ||
+        !uuidPattern.test(preset.id) || !validName(preset.name) || (preset.category !== 'favorite' && preset.category !== 'preset') ||
+        !isKeyboardLightingConfiguration(preset.configuration) || presets.some(item => item.id === preset.id)) {
+      throw new Error('Stored LumaByte data is invalid');
+    }
+    presets.push({ id: preset.id, name: preset.name, category: preset.category, configuration: preset.configuration });
+  }
+  return { ...previous, schemaVersion: 3, keyboardLighting: lighting, keyboardLightingPresets: presets };
+}
+
+/** Remove Stage 8-only metadata while preserving every Stage 7 field for an offline rollback package. */
+export function createV2RollbackSnapshot(value: unknown): V2AppSnapshot {
+  const snapshot = validateSnapshot(value);
+  return validateV2Snapshot({
+    schemaVersion: 2,
+    revision: snapshot.revision,
+    registrations: snapshot.registrations,
+    peripherals: snapshot.peripherals,
+    groups: snapshot.groups,
+    presets: snapshot.presets,
+    rgbPresets: snapshot.rgbPresets,
+    preferences: snapshot.preferences,
+    network: snapshot.network,
+    server: snapshot.server,
+  });
 }

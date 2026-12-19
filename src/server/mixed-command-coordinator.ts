@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type {
   CommandResult,
   CommandTarget,
+  ActiveKeyboardLightingSession,
   GroupMember,
+  KeyboardLightingConfiguration,
   MixedCommandAction,
   MixedCommandResult,
   MixedMemberResult,
@@ -39,9 +41,17 @@ export interface PeripheralExecutionPort {
   listCandidates(): readonly PrivatePeripheralCandidate[];
   getConnectionState(peripheralId: string): 'connected' | 'disconnected' | 'discovering' | 'unavailable' | 'unsupported';
   supportsColor(peripheralId: string, color: RgbColor): boolean;
+  activeLightingSessions?(): readonly ActiveKeyboardLightingSession[];
   applyTemporaryRgb(
     peripheralId: string,
     color: RgbColor,
+    onProgress?: (result: KeyboardRgbOperationResult | ContinuousRgbOperationResult) => void,
+    operationId?: string,
+    signal?: AbortSignal,
+  ): Promise<KeyboardRgbOperationResult | ContinuousRgbOperationResult>;
+  applyLightingConfiguration?(
+    peripheralId: string,
+    configuration: KeyboardLightingConfiguration,
     onProgress?: (result: KeyboardRgbOperationResult | ContinuousRgbOperationResult) => void,
     operationId?: string,
     signal?: AbortSignal,
@@ -145,19 +155,20 @@ function keyboardStatus(result: KeyboardRgbOperationResult | ContinuousRgbOperat
 
 function keyboardStatusMessage(result: KeyboardRgbOperationResult | ContinuousRgbOperationResult, sustained = false): string | undefined {
   if (isContinuousRgbResult(result)) {
+    const rgbName = sustained ? 'Sustained RGB' : 'Temporary RGB';
     if (sustained && result.state === 'running') return result.framesAcknowledged > 0
       ? 'Sustained color is running. The keyboard does not provide physical color readback.'
       : 'Starting sustained color.';
     if (sustained && result.state === 'cancelled') return 'Sustained color stopped.';
     if (result.state === 'running') return `Temporary RGB is active: ${result.framesAcknowledged} of 2 frames acknowledged.`;
-    if (result.state === 'succeeded') return `Temporary RGB finished: ${result.framesAcknowledged} frames and ${result.reportsAcknowledged} protocol acknowledgements.`;
-    if (result.state === 'cancelled') return `Temporary RGB was cancelled after ${result.framesAcknowledged} acknowledged frames.`;
-    if (result.state === 'uncertain' || result.stopReason === 'uncertain-delivery') return 'Temporary RGB stopped with uncertain delivery. Do not retry this operation automatically.';
+    if (result.state === 'succeeded') return `${rgbName} finished: ${result.framesAcknowledged} frames and ${result.reportsAcknowledged} protocol acknowledgements.`;
+    if (result.state === 'cancelled') return `${rgbName} was cancelled after ${result.framesAcknowledged} acknowledged frames.`;
+    if (result.state === 'uncertain' || result.stopReason === 'uncertain-delivery') return `${rgbName} stopped with uncertain delivery. Do not retry this operation automatically.`;
     const failureReason = continuousRgbFailureReason(result.errorCode);
     if (failureReason) {
-      return `Temporary RGB stopped after ${result.framesAcknowledged} acknowledged frames and ${result.reportsAcknowledged} protocol acknowledgements: ${failureReason} No further reports were sent.`;
+      return `${rgbName} stopped after ${result.framesAcknowledged} acknowledged frames and ${result.reportsAcknowledged} protocol acknowledgements: ${failureReason} No further reports were sent.`;
     }
-    return `Temporary RGB stopped after ${result.framesAcknowledged} acknowledged frames; no further reports were sent.`;
+    return `${rgbName} stopped after ${result.framesAcknowledged} acknowledged frames; no further reports were sent.`;
   }
   if (result.errorCode === 'unsupported-rgb') return 'The keyboard does not support the requested RGB value.';
   if (result.state === 'superseded') return 'A newer keyboard color request replaced this pending frame.';
@@ -186,8 +197,8 @@ function keyboardStatusMessage(result: KeyboardRgbOperationResult | ContinuousRg
 
 function continuousRgbFailureReason(errorCode: ContinuousRgbOperationResult['errorCode']): string | undefined {
   switch (errorCode) {
-    case 'helper-timeout': return 'the HID helper timed out during the bounded operation.';
-    case 'overall-timeout': return 'the bounded operation exceeded its deadline.';
+    case 'helper-timeout': return 'the HID helper timed out during the operation.';
+    case 'overall-timeout': return 'the operation exceeded its deadline.';
     case 'report-timeout': return 'a HID report acknowledgement exceeded its deadline.';
     case 'disconnected': return 'the keyboard disconnected during the operation.';
     case 'helper-crashed': return 'the HID helper stopped unexpectedly.';
@@ -215,10 +226,15 @@ function isRgbAction(action: MixedCommandAction): action is Extract<MixedCommand
 }
 
 function requestedRgb(action: MixedCommandAction): RgbColor | undefined {
-  return isRgbAction(action) ? action.color : undefined;
+  if (isRgbAction(action)) return action.color;
+  if (action.type === 'keyboard-lighting') {
+    return action.configuration.mode === 'static' ? action.configuration.color : action.configuration.effect.colors[0];
+  }
+  return undefined;
 }
 
 function runtimeLampAction(action: MixedCommandAction): Parameters<NonNullable<LampRuntimePort['submitCollectiveCommand']>>[3] | undefined {
+  if (action.type === 'keyboard-lighting') return undefined;
   if (action.type === 'rgb-preset') return undefined;
   if (action.type === 'preset') return undefined;
   return action;
@@ -285,6 +301,7 @@ export class MixedCommandCoordinator {
     return {
       state: 'initializing', writesEnabled: runtime.writesEnabled !== false,
       boundedContinuousRgb: runtime.boundedContinuousRgb ?? false,
+      ...(runtime.sustainedRgb && { sustainedRgb: true }),
       message: 'The keyboard subsystem is starting. Discovery will update shortly.',
     };
   }
@@ -302,6 +319,10 @@ export class MixedCommandCoordinator {
       const item = this.operations.get(id);
       return item ? [normalizeOperation(item, this.options.peripherals?.sustainedRgb)] : [];
     });
+  }
+
+  activeLightingSessions(): readonly ActiveKeyboardLightingSession[] {
+    return (this.options.peripherals?.activeLightingSessions?.() ?? []).map(session => structuredClone(session));
   }
 
   createOperationId(): string {
@@ -415,9 +436,15 @@ export class MixedCommandCoordinator {
           rgb: {
             supportedColors: candidate.supportedColors.map(copyColor),
             temporary: true as const,
+            ...(runtime.sustainedRgb && { sustained: true as const }),
             ...(candidate.supportedRange && { supportedRange: { ...candidate.supportedRange } }),
           },
           effects: false as const,
+          ...(runtime.sustainedRgb && {
+            softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'] as const,
+            softwareBrightness: true,
+            softwareSpeed: true,
+          }),
           brightness: false as const,
           speed: false as const,
           direction: false as const,
@@ -465,8 +492,13 @@ export class MixedCommandCoordinator {
       this.updateMember(operationId, member, 'unavailable', 'Keyboard lighting writes are disabled during read-only qualification');
       return;
     }
-    if (action.type !== 'color' && action.type !== 'rgb-preset') {
+    const lightingConfiguration = action.type === 'keyboard-lighting' ? action.configuration : undefined;
+    if (action.type !== 'color' && action.type !== 'rgb-preset' && !lightingConfiguration) {
       this.updateMember(operationId, member, 'unsupported', 'Keyboard action is not supported');
+      return;
+    }
+    if (lightingConfiguration?.mode === 'effect' && !runtime.applyLightingConfiguration) {
+      this.updateMember(operationId, member, 'unsupported', 'Software lighting effects are unavailable');
       return;
     }
     if (!color || !runtime.supportsColor(member.id, color)) {
@@ -482,14 +514,23 @@ export class MixedCommandCoordinator {
     const controllers = this.activeKeyboardOperations.get(operationId) ?? new Set<AbortController>();
     controllers.add(controller);
     this.activeKeyboardOperations.set(operationId, controllers);
-    void Promise.resolve().then(() => runtime.applyTemporaryRgb(member.id, color, progress => {
+    void Promise.resolve().then(() => lightingConfiguration && runtime.applyLightingConfiguration
+      ? runtime.applyLightingConfiguration!(member.id, lightingConfiguration, progress => {
+        const status = keyboardStatus(progress);
+        const message = keyboardStatusMessage(progress, runtime.sustainedRgb);
+        if (!terminalMemberStatuses.has(status)) {
+          const counts = acknowledgementCounts(progress);
+          this.updateMember(operationId, member, status, message, counts.reports, counts.frames);
+        }
+      }, operationId, controller.signal)
+      : runtime.applyTemporaryRgb(member.id, color, progress => {
       const status = keyboardStatus(progress);
       const message = keyboardStatusMessage(progress, runtime.sustainedRgb);
       if (!terminalMemberStatuses.has(status)) {
         const counts = acknowledgementCounts(progress);
         this.updateMember(operationId, member, status, message, counts.reports, counts.frames);
       }
-    }, operationId, controller.signal)).then(result => {
+      }, operationId, controller.signal)).then(result => {
       const counts = acknowledgementCounts(result);
       this.updateMember(operationId, member, keyboardStatus(result), keyboardStatusMessage(result, runtime.sustainedRgb), counts.reports, counts.frames);
     }).catch(() => {

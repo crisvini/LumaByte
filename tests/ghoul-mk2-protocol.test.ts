@@ -133,7 +133,7 @@ describe('Ghoul MK2 RGB protocol', () => {
       qualifiedSampleColors: ['#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001'],
       capturedTransportColors: ['#FE0000', '#00FE00', '#0000FE'],
       visuallyObservedColors: ['#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001'],
-      continuousTransmissionEnabled: false,
+      continuousTransmissionEnabled: true,
     });
     expect(parseGhoulMk2HexRgb('#fe0000')).toEqual({ r: 0xfe, g: 0, b: 0 });
     expect(validateGhoulMk2Rgb({ r: 254, g: 0, b: 0 })).toEqual({ r: 254, g: 0, b: 0 });

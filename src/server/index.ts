@@ -12,6 +12,7 @@ import { createRotatingLogger, type LocalLogger } from './local-logger.js';
 import { importPocRegistration } from './poc-import.js';
 import { loadServerConfiguration } from './runtime-config.js';
 import { StateStore } from './state-store.js';
+import { selectKeyboardLightingConfiguration } from './state-schema.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from './mixed-command-coordinator.js';
 import { readKeyboardIdentityKey } from './peripherals/identity-key.js';
 import { createKeyboardExecutionBinding, KeyboardExecutionAdapter } from './peripherals/keyboard-execution-adapter.js';
@@ -146,7 +147,9 @@ async function main(): Promise<void> {
               ...(sustainedRgb && { saveColor: async (keyboardId: string, color: import('../shared/contracts.js').RgbColor) => {
                 await store!.update(snapshot => {
                   if (!snapshot.peripherals.some(item => item.id === keyboardId)) throw new Error('Keyboard unavailable');
-                  return { ...snapshot, keyboardLighting: [...snapshot.keyboardLighting.filter(item => item.keyboardId !== keyboardId), { keyboardId, color }] };
+                  return { ...snapshot, keyboardLighting: selectKeyboardLightingConfiguration(
+                    snapshot.keyboardLighting, keyboardId, { mode: 'static', color },
+                  ) };
                 });
               } }),
             });
@@ -181,7 +184,11 @@ async function main(): Promise<void> {
         listCandidates: () => keyboard?.listCandidates() ?? [],
         getConnectionState: id => keyboard?.getConnectionState(id) ?? 'unavailable',
         supportsColor: (id, color) => keyboard?.supportsColor(id, color) ?? false,
+        activeLightingSessions: () => keyboard?.activeLightingSessions() ?? [],
         applyTemporaryRgb: createKeyboardExecutionBinding(() => keyboard),
+        applyLightingConfiguration: (id, configuration, onProgress, operationId, signal) =>
+          keyboard?.applyLightingConfiguration(id, configuration, onProgress, operationId, signal)
+            ?? Promise.reject(new Error('Keyboard unavailable')),
       };
     }
     mixedCommands = new MixedCommandCoordinator({ devices, ...(peripheralPort && { peripherals: peripheralPort }) });

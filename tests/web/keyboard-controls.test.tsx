@@ -20,6 +20,10 @@ const rangedKeyboard: PeripheralRegistration = {
     },
   },
 };
+const softwareKeyboard: PeripheralRegistration = {
+  ...rangedKeyboard,
+  capabilities: { ...rangedKeyboard.capabilities, softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'], softwareBrightness: true, softwareSpeed: true },
+};
 const action = { type: 'color', color } as const;
 const target = { type: 'keyboard', keyboardId: keyboard.id } as const;
 const member = { type: 'keyboard', id: keyboard.id } as const;
@@ -34,6 +38,11 @@ function operation(status: MixedMemberStatus, observation: PhysicalObservation<R
 const callbacks = {
   onApply: vi.fn(async () => {}), onSavePreset: vi.fn(async () => {}),
   onRenamePreset: vi.fn(async () => {}), onDeletePreset: vi.fn(async () => {}),
+  lightingPresets: [],
+  onApplyLighting: vi.fn(async () => {}),
+  onSaveLightingPreset: vi.fn(async () => {}),
+  onRenameLightingPreset: vi.fn(async () => {}),
+  onDeleteLightingPreset: vi.fn(async () => {}),
 };
 
 test.each([
@@ -105,4 +114,52 @@ test('uses the advertised RGB range, keeps preview passive, and excludes unquali
   expect(screen.queryByLabelText('Lighting effect')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Effect speed')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Brightness')).not.toBeInTheDocument();
+});
+
+test('offers passive software effect previews and sends only after an explicit apply', () => {
+  const onApplyLighting = vi.fn(async () => {});
+  render(<KeyboardControls keyboard={softwareKeyboard} activity={undefined} presets={[]} sending={false} stale={false}
+    writesEnabled sustainedRgb {...callbacks} onApplyLighting={onApplyLighting} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Effects' }));
+  expect(screen.getByRole('img', { name: /passive whole-board color preview; no device command sent/i })).toBeVisible();
+  expect(screen.getByText(/Effects change color across the whole board/)).toBeVisible();
+  expect(onApplyLighting).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Apply effect' }));
+  expect(onApplyLighting).toHaveBeenCalledWith(keyboard.id, {
+    mode: 'effect', effect: { effect: 'rainbow', colors: [color, { red: 0, green: 88, blue: 255 }], brightnessPercent: 100, speed: 5 },
+  });
+});
+
+test('shows persisted effect settings without treating them as a hardware observation', () => {
+  const configuration = { mode: 'effect' as const, effect: { effect: 'breathing' as const, colors: [color], brightnessPercent: 60, speed: 3 } };
+  render(<KeyboardControls keyboard={softwareKeyboard} lightingSelection={{ keyboardId: keyboard.id, configuration }}
+    activity={undefined} presets={[]} sending={false} stale={false} writesEnabled sustainedRgb {...callbacks} />);
+  expect(screen.getByText('LumaByte software effects')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Apply effect' })).toBeVisible();
+  expect(screen.getByText(/Saved configuration is available/)).toBeVisible();
+  expect(screen.getByText('Current color unknown')).toBeVisible();
+  expect(callbacks.onApplyLighting).not.toHaveBeenCalled();
+});
+
+test('does not apply an effect while a custom color field is invalid', () => {
+  const onApplyLighting = vi.fn(async () => {});
+  const lightingSelection = { keyboardId: keyboard.id, configuration: {
+    mode: 'effect' as const, effect: { effect: 'breathing' as const, colors: [color], brightnessPercent: 100, speed: 5 },
+  } };
+  render(<KeyboardControls keyboard={softwareKeyboard} lightingSelection={lightingSelection} activity={undefined} presets={[]} sending={false} stale={false}
+    writesEnabled sustainedRgb {...callbacks} onApplyLighting={onApplyLighting} />);
+  fireEvent.change(screen.getByLabelText('Effect color HEX'), { target: { value: '#12' } });
+  expect(screen.getByRole('button', { name: 'Apply effect' })).toBeDisabled();
+  expect(onApplyLighting).not.toHaveBeenCalled();
+});
+
+test('can stop a running software effect from the Effects view', () => {
+  const onCancel = vi.fn(async () => {});
+  const configuration = { mode: 'effect' as const, effect: { effect: 'rainbow' as const, colors: [color], brightnessPercent: 100, speed: 5 } };
+  render(<KeyboardControls keyboard={softwareKeyboard} lightingSelection={{ keyboardId: keyboard.id, configuration }}
+    activeSession={{ keyboardId: keyboard.id, operationId: 'active-effect', configuration, status: 'active',
+      startedAt: '2026-12-18T12:00:00.000Z', currentColor: color, framesAcknowledged: 3, reportsAcknowledged: 21 }}
+    activity={undefined} presets={[]} sending={false} stale={false} writesEnabled sustainedRgb {...callbacks} onCancel={onCancel} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Stop lighting' }));
+  expect(onCancel).toHaveBeenCalledWith(keyboard.id);
 });

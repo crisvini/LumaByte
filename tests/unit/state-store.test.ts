@@ -2,19 +2,22 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { StateStore, type MigrationStep } from '../../src/server/state-store.js';
+import { activateV2Rollback, StateStore, type MigrationStep } from '../../src/server/state-store.js';
 import type { AppSnapshot } from '../../src/server/state-schema.js';
+import { migrateV1ToV2 } from '../../src/server/state-schema.js';
 
 const directories: string[] = [];
 const server = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
 const emptySnapshot: AppSnapshot = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   revision: 0,
   registrations: [],
   peripherals: [],
   groups: [],
   presets: [],
   rgbPresets: [],
+  keyboardLighting: [],
+  keyboardLightingPresets: [],
   preferences: { favoriteDeviceIds: [] },
   network: null,
   server,
@@ -38,7 +41,7 @@ test('creates a versioned empty snapshot and persists independent of other mode 
     expect(store.snapshot).toEqual(emptySnapshot);
     expect(store.health.status).toBe('ok');
     const file = JSON.parse(await readFile(join(development, 'state.json'), 'utf8')) as AppSnapshot;
-    expect(file.schemaVersion).toBe(2);
+    expect(file.schemaVersion).toBe(3);
     expect(await readdir(production)).toEqual([]);
   } finally {
     await store.close();
@@ -137,14 +140,14 @@ function legacySnapshot() {
   } as const;
 }
 
-test('migrates v1 through a verified checkpoint and matching v2 backup without changing revisions', async () => {
+test('migrates v1 through verified checkpoints to v3 without changing revisions', async () => {
   const directory = await temporaryDirectory();
   const source = legacySnapshot();
   await writeFile(join(directory, 'state.json'), JSON.stringify(source), 'utf8');
   const store = await StateStore.open({ directory, server });
   try {
     expect(store.health.status).toBe('ok');
-    expect(store.snapshot.schemaVersion).toBe(2);
+    expect(store.snapshot.schemaVersion).toBe(3);
     expect(store.snapshot.revision).toBe(source.revision);
     expect(store.snapshot.registrations.map(item => [item.publicId, item.name])).toEqual(source.registrations.map(item => [item.publicId, item.name]));
     expect(store.snapshot.groups.map(item => [item.id, item.name, item.deviceIds])).toEqual(source.groups.map(item => [item.id, item.name, item.deviceIds]));
@@ -154,8 +157,45 @@ test('migrates v1 through a verified checkpoint and matching v2 backup without c
     expect(store.snapshot.network).toEqual(source.network);
     expect(JSON.parse(await readFile(join(directory, 'state.json.bak'), 'utf8'))).toEqual(store.snapshot);
     expect(JSON.parse(await readFile(join(directory, 'state.v1-checkpoint.json'), 'utf8'))).toEqual(source);
+    expect(JSON.parse(await readFile(join(directory, 'state.v2-checkpoint.json'), 'utf8')).schemaVersion).toBe(2);
   } finally {
     await store.close();
+  }
+});
+
+test.each<MigrationStep>([
+  'v2-before-checkpoint', 'v2-after-checkpoint', 'v2-before-backup', 'v2-after-backup', 'v2-before-primary', 'v2-after-primary',
+])('recovers an interrupted v2 to v3 migration at %s without losing v2 data', async step => {
+  const directory = await temporaryDirectory();
+  const source = migrateV1ToV2(legacySnapshot());
+  await writeFile(join(directory, 'state.json'), JSON.stringify(source), 'utf8');
+  let interrupted = false;
+  const firstOpen = await StateStore.open({
+    directory,
+    server,
+    onMigrationStep: current => {
+      if (!interrupted && current === step) {
+        interrupted = true;
+        throw new Error('synthetic v2 migration interruption');
+      }
+    },
+  });
+  expect(firstOpen.health.status).toBe('degraded');
+  expect(firstOpen.snapshot.registrations).toEqual(source.registrations);
+  await firstOpen.close();
+
+  const recovered = await StateStore.open({ directory, server });
+  try {
+    expect(recovered.health.status).toBe('ok');
+    expect(recovered.snapshot.schemaVersion).toBe(3);
+    expect(recovered.snapshot.revision).toBe(source.revision);
+    expect(recovered.snapshot.registrations).toEqual(source.registrations);
+    expect(recovered.snapshot.groups).toEqual(source.groups);
+    expect(recovered.snapshot.keyboardLighting).toEqual([]);
+    expect(recovered.snapshot.keyboardLightingPresets).toEqual([]);
+    expect(JSON.parse(await readFile(join(directory, 'state.v2-checkpoint.json'), 'utf8'))).toEqual(source);
+  } finally {
+    await recovered.close();
   }
 });
 
@@ -181,7 +221,7 @@ test.each<MigrationStep>([
   const recovered = await StateStore.open({ directory, server });
   try {
     expect(recovered.health.status).toBe('ok');
-    expect(recovered.snapshot.schemaVersion).toBe(2);
+    expect(recovered.snapshot.schemaVersion).toBe(3);
     expect(recovered.snapshot.revision).toBe(source.revision);
     expect(recovered.snapshot.groups.map(group => group.id)).toEqual(source.groups.map(group => group.id));
     expect(JSON.parse(await readFile(join(directory, 'state.v1-checkpoint.json'), 'utf8'))).toEqual(source);
@@ -192,7 +232,7 @@ test.each<MigrationStep>([
 
 test('never recovers over an unsupported newer primary or backup', async () => {
   const newerPrimaryDirectory = await temporaryDirectory();
-  const newerPrimary = '{"schemaVersion":3,"preserve":"primary"}';
+  const newerPrimary = '{"schemaVersion":4,"preserve":"primary"}';
   await writeFile(join(newerPrimaryDirectory, 'state.json'), newerPrimary, 'utf8');
   await writeFile(join(newerPrimaryDirectory, 'state.json.bak'), JSON.stringify(emptySnapshot), 'utf8');
   const blockedPrimary = await StateStore.open({ directory: newerPrimaryDirectory, server });
@@ -263,7 +303,7 @@ test('reopens an already migrated snapshot without converting it again', async (
   }
 });
 
-test('preserves v2 mixed data and later lamp edits across disable and re-enable restarts', async () => {
+test('preserves v3 lighting settings, mixed data, and lamp edits across backend restarts', async () => {
   const directory = await temporaryDirectory();
   const store = await StateStore.open({ directory, server });
   const lampId = '00000000-0000-4000-8000-000000000021';
@@ -275,6 +315,10 @@ test('preserves v2 mixed data and later lamp edits across disable and re-enable 
       peripherals: [{ id: keyboardId, name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: `hmac-sha256:${'b'.repeat(64)}` }],
       groups: [{ id: '00000000-0000-4000-8000-000000000023', name: 'Mixed room', members: [{ type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId }], deviceIds: [lampId] }],
       rgbPresets: [{ id: '00000000-0000-4000-8000-000000000024', name: 'Qualified red', color: { red: 254, green: 0, blue: 0 } }],
+      keyboardLighting: [{ keyboardId, configuration: { mode: 'static', color: { red: 18, green: 52, blue: 86 } },
+        previousEffect: { effect: 'breathing', colors: [{ red: 254, green: 0, blue: 0 }], brightnessPercent: 75, speed: 4 } }],
+      keyboardLightingPresets: [{ id: '00000000-0000-4000-8000-000000000025', name: 'Blue breathing', category: 'favorite',
+        configuration: { mode: 'effect', effect: { effect: 'breathing', colors: [{ red: 18, green: 52, blue: 86 }], brightnessPercent: 75, speed: 4 } } }],
     }));
     await store.update(snapshot => ({
       ...snapshot,
@@ -291,8 +335,43 @@ test('preserves v2 mixed data and later lamp edits across disable and re-enable 
     expect(reopened.snapshot.peripherals[0]?.id).toBe(keyboardId);
     expect(reopened.snapshot.groups[0]?.members).toEqual([{ type: 'lamp', id: lampId }, { type: 'keyboard', id: keyboardId }]);
     expect(reopened.snapshot.rgbPresets[0]?.color).toEqual({ red: 254, green: 0, blue: 0 });
+    expect(reopened.snapshot.keyboardLighting[0]?.configuration).toEqual({ mode: 'static', color: { red: 18, green: 52, blue: 86 } });
+    expect(reopened.snapshot.keyboardLighting[0]?.previousEffect?.effect).toBe('breathing');
+    expect(reopened.snapshot.keyboardLightingPresets[0]?.configuration.mode).toBe('effect');
     expect(reopened.snapshot.preferences.favoriteDeviceIds).toEqual([lampId]);
   } finally {
     await reopened.close();
   }
+});
+
+test('prepares an idempotent offline v2 rollback while preserving the full v3 lighting snapshot', async () => {
+  const directory = await temporaryDirectory();
+  const store = await StateStore.open({ directory, server });
+  const keyboardId = '00000000-0000-4000-8000-000000000031';
+  try {
+    await store.update(snapshot => ({
+      ...snapshot,
+      peripherals: [{ id: keyboardId, name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: `hmac-sha256:${'c'.repeat(64)}` }],
+      keyboardLighting: [{ keyboardId, configuration: { mode: 'static', color: { red: 18, green: 52, blue: 86 } } }],
+      keyboardLightingPresets: [{ id: '00000000-0000-4000-8000-000000000032', name: 'Breathing', category: 'preset',
+        configuration: { mode: 'effect', effect: { effect: 'breathing', colors: [{ red: 18, green: 52, blue: 86 }], brightnessPercent: 75, speed: 4 } } }],
+    }));
+  } finally {
+    await store.close();
+  }
+
+  const stage8 = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')) as AppSnapshot;
+  await activateV2Rollback(directory);
+  // Simulate interruption after the rollback backup was committed but before the primary snapshot swap.
+  await writeFile(join(directory, 'state.json'), JSON.stringify(stage8, null, 2));
+  await activateV2Rollback(directory);
+  const rolledBack = JSON.parse(await readFile(join(directory, 'state.json'), 'utf8')) as { schemaVersion: number; peripherals: unknown[]; keyboardLighting?: unknown };
+  const preserved = JSON.parse(await readFile(join(directory, 'state.stage8-preserved.json'), 'utf8')) as AppSnapshot;
+  const backup = JSON.parse(await readFile(join(directory, 'state.json.bak'), 'utf8')) as { schemaVersion: number; peripherals: unknown[] };
+
+  expect(rolledBack.schemaVersion).toBe(2);
+  expect(rolledBack.peripherals).toEqual(stage8.peripherals);
+  expect(rolledBack).not.toHaveProperty('keyboardLighting');
+  expect(backup).toEqual(rolledBack);
+  expect(preserved).toEqual(stage8);
 });

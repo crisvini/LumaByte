@@ -43,6 +43,7 @@ function harness(options: {
   readonly connection?: 'connected' | 'disconnected' | 'unavailable';
   readonly historyLimit?: number;
   readonly supportedRange?: RgbChannelRange;
+  readonly sustainedRgb?: boolean;
   readonly submitLamp?: (id: string, commandId: string, action: DeviceCommand) => CommandResult | undefined;
   readonly applyKeyboard?: PeripheralExecutionPort['applyTemporaryRgb'];
 } = {}) {
@@ -62,6 +63,7 @@ function harness(options: {
   };
   const peripherals: PeripheralExecutionPort = {
     enabled: options.enabled ?? true,
+    sustainedRgb: options.sustainedRgb,
     currentGeneration: () => currentGeneration,
     listCandidates: () => [{
       id: '00000000-0000-4000-8000-000000000005',
@@ -239,9 +241,31 @@ test('explains bounded RGB helper failures using only the normalized error categ
     status: 'failed',
     keyboardAcknowledgedReports: 14,
     keyboardFramesAcknowledged: 2,
-    message: 'Temporary RGB stopped after 2 acknowledged frames and 14 protocol acknowledgements: the HID helper timed out during the bounded operation. No further reports were sent.',
+    message: 'Temporary RGB stopped after 2 acknowledged frames and 14 protocol acknowledgements: the HID helper timed out during the operation. No further reports were sent.',
     observation: { status: 'unknown' },
   });
+});
+
+test('uses sustained RGB wording for advanced-lighting failures', async () => {
+  const context = harness({
+    sustainedRgb: true,
+    applyKeyboard: async () => ({
+      id: 'private-manager-operation', generation: 1, state: 'failed', requestedRgb: { r: 254, g: 0, b: 0 },
+      encodedRgb: { r: 254, g: 0, b: 0 }, framesAttempted: 2, framesAcknowledged: 1, reportsAcknowledged: 7,
+      startedAt: '2026-12-18T14:00:00.000Z', endedAt: '2026-12-18T14:00:03.000Z',
+      transmissionEndedAt: '2026-12-18T14:00:01.200Z', cleanupCompletedAt: '2026-12-18T14:00:03.100Z',
+      actualElapsedDurationMs: 3_100, transmissionElapsedDurationMs: 1_200,
+      cancellationReason: null, disconnectOrShutdownReason: null, stopReason: 'failure',
+      physicalObservation: null, errorCode: 'helper-timeout',
+    }),
+  });
+  context.coordinator.submit('sustained-failure', { type: 'keyboard', keyboardId: keyboard },
+    { type: 'color', color: red }, [{ type: 'keyboard', id: keyboard }]);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const message = context.coordinator.operationResults()[0]?.members[0]?.message;
+  expect(message).toContain('Sustained RGB stopped');
+  expect(message).not.toContain('Temporary RGB');
 });
 
 test('keeps accepted membership stable when the saved group changes after acceptance', () => {

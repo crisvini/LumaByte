@@ -1,5 +1,6 @@
 ﻿import { randomUUID } from 'node:crypto';
-import type { PeripheralSubsystemStatus, RgbColor } from '../../shared/contracts.js';
+import type { ActiveKeyboardLightingSession, KeyboardLightingConfiguration, PeripheralSubsystemStatus, RgbColor } from '../../shared/contracts.js';
+import { keyboardLightingInitialColor, isKeyboardLightingConfiguration, renderKeyboardLighting } from '../../shared/keyboard-lighting.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
 import type { PeripheralExecutionPort, PrivatePeripheralCandidate } from '../mixed-command-coordinator.js';
 import type { StoredPeripheralRegistration } from '../state-schema.js';
@@ -30,6 +31,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   private identifying = false;
   private identityError: PeripheralErrorCode | null = null;
   private readonly activeOperations = new Map<string, AbortController>();
+  private readonly activeSessions = new Map<string, ActiveKeyboardLightingSession>();
   private sustainedOperation: { readonly controller: AbortController; readonly result: Promise<KeyboardExecutionResult> } | undefined;
   private sustainedRequest = 0;
   private sustainedHandoff: Promise<void> = Promise.resolve();
@@ -128,6 +130,10 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
       peripheralSupportsRgb(ghoulMk2Capabilities.rgb, color);
   }
 
+  activeLightingSessions(): readonly ActiveKeyboardLightingSession[] {
+    return [...this.activeSessions.values()].map(session => structuredClone(session));
+  }
+
   async applyTemporaryRgb(
     peripheralId: string,
     color: RgbColor,
@@ -135,12 +141,36 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     operationId?: string,
     signal?: AbortSignal,
   ): Promise<KeyboardExecutionResult> {
+    return this.applyLighting(peripheralId, { mode: 'static', color }, onProgress, operationId, signal);
+  }
+
+  async applyLightingConfiguration(
+    peripheralId: string,
+    configuration: KeyboardLightingConfiguration,
+    onProgress?: (result: KeyboardExecutionResult) => void,
+    operationId?: string,
+    signal?: AbortSignal,
+  ): Promise<KeyboardExecutionResult> {
+    return this.applyLighting(peripheralId, configuration, onProgress, operationId, signal);
+  }
+
+  private async applyLighting(
+    peripheralId: string,
+    configuration: KeyboardLightingConfiguration,
+    onProgress?: (result: KeyboardExecutionResult) => void,
+    operationId?: string,
+    signal?: AbortSignal,
+  ): Promise<KeyboardExecutionResult> {
     if (!this.writesEnabled) throw new Error('Keyboard lighting writes are disabled');
+    if (!isKeyboardLightingConfiguration(configuration)) throw new Error('Keyboard lighting configuration is invalid');
+    if (configuration.mode === 'effect' && !this.sustainedRgb) throw new Error('Software lighting effects are unavailable');
+    const color = keyboardLightingInitialColor(configuration);
     const registration = this.registrations().find(item => item.id === peripheralId);
     if (!registration || this.getConnectionState(peripheralId) !== 'connected' || !this.supportsColor(peripheralId, color)) {
       throw new Error('Keyboard unavailable');
     }
     const request = this.sustainedRgb ? ++this.sustainedRequest : 0;
+    const sessionId = operationId ?? randomUUID();
     let releaseHandoff: (() => void) | undefined;
     if (this.sustainedRgb) {
       const previousHandoff = this.sustainedHandoff;
@@ -150,7 +180,10 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
         if (request !== this.sustainedRequest || this.closed || signal?.aborted) {
           throw new Error('Keyboard request was superseded');
         }
-        await this.saveColor?.(peripheralId, color);
+        if (configuration.mode === 'static') {
+          if (!this.saveColor) throw new Error('Persistent keyboard lighting storage is unavailable');
+          await this.saveColor(peripheralId, color);
+        }
         if (request !== this.sustainedRequest || this.closed || signal?.aborted) {
           throw new Error('Keyboard request was superseded');
         }
@@ -182,11 +215,48 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     try {
       const rgb = { r: color.red, g: color.green, b: color.blue };
       if (this.boundedContinuousRgb || this.sustainedRgb) {
+        const progress = (result: ContinuousRgbOperationResult) => {
+          if (this.sustainedRgb) {
+            if (result.state === 'running') {
+              this.activeSessions.set(peripheralId, {
+                keyboardId: peripheralId,
+                operationId: sessionId,
+                configuration: structuredClone(configuration),
+                status: result.framesAcknowledged > 0 ? 'active' : 'starting',
+                startedAt: result.startedAt ?? new Date().toISOString(),
+                currentColor: result.encodedRgb ? { red: result.encodedRgb.r, green: result.encodedRgb.g, blue: result.encodedRgb.b } : color,
+                framesAcknowledged: result.framesAcknowledged,
+                reportsAcknowledged: result.reportsAcknowledged,
+              });
+            } else if (this.activeSessions.get(peripheralId)?.operationId === sessionId) {
+              this.activeSessions.delete(peripheralId);
+            }
+          }
+          onProgress?.(result);
+        };
         const result = this.manager.applyContinuousRgb(rgb, {
           signal: controller.signal,
-          onProgress: result => onProgress?.(result),
+          onProgress: progress,
+          ...(configuration.mode === 'effect' && {
+            renderFrame: elapsedMs => {
+              const rendered = renderKeyboardLighting(configuration, elapsedMs);
+              return { r: rendered.red, g: rendered.green, b: rendered.blue };
+            },
+          }),
         });
         if (this.sustainedRgb) this.sustainedOperation = { controller, result };
+        if (this.sustainedRgb) {
+          this.activeSessions.set(peripheralId, {
+            keyboardId: peripheralId,
+            operationId: sessionId,
+            configuration: structuredClone(configuration),
+            status: 'starting',
+            startedAt: new Date().toISOString(),
+            currentColor: color,
+            framesAcknowledged: 0,
+            reportsAcknowledged: 0,
+          });
+        }
         releaseHandoff?.();
         releaseHandoff = undefined;
         return await result;
@@ -196,6 +266,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
         onProgress: result => onProgress?.(result),
       });
     } finally {
+      if (this.activeSessions.get(peripheralId)?.operationId === sessionId) this.activeSessions.delete(peripheralId);
       releaseHandoff?.();
       if (this.sustainedOperation?.controller === controller) this.sustainedOperation = undefined;
       if (signal) signal.removeEventListener('abort', abort);

@@ -6,16 +6,16 @@ import { test } from 'node:test';
 import { buildServer } from '../src/server/app.js';
 import { resolveCommandTarget } from '../src/server/api.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb, verifiedLampCapabilities } from '../src/shared/capabilities.js';
-import type { CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, LightingCommand, RgbColor } from '../src/shared/contracts.js';
+import type { ActiveKeyboardLightingSession, CommandMemberStatus, CommandResult, CommandTarget, DeviceCommand, KeyboardLightingConfiguration, LightingCommand, RgbColor } from '../src/shared/contracts.js';
 import { StateStore } from '../src/server/state-store.js';
 import type { AppSnapshot, DeviceRegistration } from '../src/server/state-schema.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort, type PrivatePeripheralCandidate } from '../src/server/mixed-command-coordinator.js';
-import type { KeyboardRgbOperationResult } from '../src/server/peripherals/peripheral-manager.js';
+import type { ContinuousRgbOperationResult, KeyboardRgbOperationResult } from '../src/server/peripherals/peripheral-manager.js';
 
 const serverSettings = { mode: 'development' as const, host: '127.0.0.1' as const, port: 4781 };
 const mutationHeaders = { host: 'localhost:4781', origin: 'http://localhost:4781', 'content-type': 'application/json' };
 
-async function createApiContext(options: { readonly peripheralEnabled?: boolean; readonly peripheralWritesEnabled?: boolean; readonly keyboardConnected?: boolean; readonly holdKeyboard?: boolean } = {}) {
+async function createApiContext(options: { readonly peripheralEnabled?: boolean; readonly peripheralWritesEnabled?: boolean; readonly keyboardConnected?: boolean; readonly holdKeyboard?: boolean; readonly sustainedRgb?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'lumabyte-api-'));
   const store = await StateStore.open({ directory, server: serverSettings });
   const seed = { alias: 'bulb-1' as const, identity: { deviceId: 'synthetic-device-1', version: '3.5' as const } };
@@ -25,6 +25,8 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
   const commandResults = new Map<string, CommandResult>();
   const collectiveCalls: Array<{ commandId: string; target: CommandTarget; deviceId: string; action: DeviceCommand }> = [];
   const keyboardCalls: Array<{ id: string; color: { readonly red: number; readonly green: number; readonly blue: number } }> = [];
+  const lightingConfigurationCalls: Array<{ id: string; configuration: KeyboardLightingConfiguration }> = [];
+  const activeLightingSessions: ActiveKeyboardLightingSession[] = [];
   let peripheralGeneration = 4;
   let peripheralEnabled = options.peripheralEnabled ?? false;
   const candidate: PrivatePeripheralCandidate = {
@@ -103,10 +105,12 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
   const peripheralService: PeripheralExecutionPort = {
     get enabled() { return peripheralEnabled; },
     get writesEnabled() { return options.peripheralWritesEnabled ?? true; },
+    get sustainedRgb() { return options.sustainedRgb ?? false; },
     currentGeneration: () => peripheralGeneration,
     listCandidates: () => [candidate],
     getConnectionState: () => options.keyboardConnected ? 'connected' : 'disconnected',
     supportsColor: (_id, color: RgbColor) => peripheralSupportsRgb(ghoulMk2Capabilities.rgb, color),
+    activeLightingSessions: () => activeLightingSessions,
     applyTemporaryRgb: async (id, color, onProgress, _operationId, signal) => {
       keyboardCalls.push({ id, color });
       const progress: KeyboardRgbOperationResult = {
@@ -131,6 +135,34 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
         acknowledgement: 'complete',
       };
     },
+    applyLightingConfiguration: async (id, configuration, onProgress, operationId, signal) => {
+      lightingConfigurationCalls.push({ id, configuration });
+      const color = configuration.mode === 'static' ? configuration.color
+        : configuration.effect.effect === 'rainbow' ? { red: 254, green: 0, blue: 0 } : configuration.effect.colors[0]!;
+      const progress: ContinuousRgbOperationResult = {
+        id: 'private-fixture-manager-id', generation: peripheralGeneration, state: 'running',
+        requestedRgb: { r: color.red, g: color.green, b: color.blue }, encodedRgb: { r: color.red, g: color.green, b: color.blue },
+        framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+        startedAt: '2026-12-18T12:00:00Z', endedAt: null, transmissionEndedAt: null, cleanupCompletedAt: null,
+        actualElapsedDurationMs: 100, transmissionElapsedDurationMs: 100, cancellationReason: null,
+        disconnectOrShutdownReason: null, stopReason: null, physicalObservation: null, errorCode: null,
+      };
+      if (operationId) activeLightingSessions.push({ keyboardId: id, operationId, configuration, status: 'active',
+        startedAt: progress.startedAt!, currentColor: color, framesAcknowledged: 1, reportsAcknowledged: 7 });
+      onProgress?.(progress);
+      if (options.holdKeyboard) {
+        return await new Promise<ContinuousRgbOperationResult>(resolve => {
+          signal?.addEventListener('abort', () => {
+            const index = activeLightingSessions.findIndex(session => session.keyboardId === id);
+            if (index >= 0) activeLightingSessions.splice(index, 1);
+            resolve({ ...progress, state: 'cancelled', errorCode: 'cancelled', stopReason: 'cancelled' });
+          }, { once: true });
+        });
+      }
+      activeLightingSessions.splice(0, activeLightingSessions.length,
+        ...activeLightingSessions.filter(session => session.keyboardId !== id));
+      return { ...progress, state: 'succeeded', endedAt: '2026-12-18T12:00:01Z', transmissionEndedAt: '2026-12-18T12:00:01Z', cleanupCompletedAt: '2026-12-18T12:00:01Z' };
+    },
   };
   const coordinator = new MixedCommandCoordinator({ devices: deviceService, peripherals: peripheralService });
   const serverOptions = {
@@ -145,6 +177,7 @@ async function createApiContext(options: { readonly peripheralEnabled?: boolean;
     devices: deviceService,
     collectiveCalls,
     keyboardCalls,
+    lightingConfigurationCalls,
     advancePeripheralGeneration() { peripheralGeneration += 1; },
     setPeripheralEnabled(value: boolean) { peripheralEnabled = value; },
     async close() {
@@ -174,12 +207,15 @@ test('returns normalized state and safe discovery candidates without private ide
       groups: [],
       presets: [],
       peripherals: [],
+      keyboardLighting: [],
+      keyboardLightingPresets: [],
       peripheralSubsystem: {
         state: 'disabled', writesEnabled: false, boundedContinuousRgb: false,
         message: 'Keyboard support is disabled. Enable keyboard discovery in the local LumaByte settings to continue.',
       },
       peripheralCandidates: [],
       rgbPresets: [],
+      activeKeyboardLightingSessions: [],
       peripheralCommands: [],
       favorites: [],
       preferences: { favoriteDeviceIds: [] },
@@ -402,7 +438,7 @@ test('preserves the latest v2 lamps, groups, favorites, RGB presets, and post-di
     context.setPeripheralEnabled(true);
 
     const latest = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
-    assert.equal(context.store.snapshot.schemaVersion, 2);
+    assert.equal(context.store.snapshot.schemaVersion, 3);
     assert.equal(latest.json().devices[0].name, 'Desk lamp updated');
     assert.deepEqual(latest.json().preferences.favoriteDeviceIds, [lampId]);
     assert.deepEqual(latest.json().groups.find((group: { id: string }) => group.id === groupId).members, [
@@ -561,6 +597,61 @@ test('supports typed mixed groups, RGB preset CRUD, independent command outcomes
     assert.equal(context.keyboardCalls.length, keyboardWritesBeforeRemoval);
     const remainingGroup = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
     assert.deepEqual(remainingGroup.json().groups[0].members, [{ type: 'lamp', id: lampId }]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('persists software effect configurations, favorites, and active sessions independently of hardware readback', async () => {
+  const context = await createApiContext({ peripheralEnabled: true, keyboardConnected: true, sustainedRgb: true, holdKeyboard: true });
+  try {
+    const candidateResponse = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(candidateResponse.json().peripheralCandidates[0].capabilities.softwareEffects, [
+      'rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence',
+    ]);
+    assert.equal(candidateResponse.json().peripheralCandidates[0].capabilities.rgb.sustained, true);
+    const keyboardResponse = await context.server.inject({ method: 'POST', url: '/api/v1/peripherals', headers: mutationHeaders,
+      payload: { candidateId: candidateResponse.json().peripheralCandidates[0].id, name: 'Studio keyboard' } });
+    const keyboardId = keyboardResponse.json().id as string;
+    const configuration: KeyboardLightingConfiguration = {
+      mode: 'effect',
+      effect: { effect: 'color-cycle', colors: [{ red: 254, green: 0, blue: 0 }, { red: 0, green: 0, blue: 254 }], brightnessPercent: 80, speed: 4 },
+    };
+    const favorite = await context.server.inject({ method: 'POST', url: '/api/v1/keyboard-lighting-presets', headers: mutationHeaders,
+      payload: { name: 'Slow cycle', category: 'favorite', configuration } });
+    assert.equal(favorite.statusCode, 201);
+    assert.deepEqual(favorite.json().configuration, configuration);
+    const renamed = await context.server.inject({ method: 'PATCH', url: `/api/v1/keyboard-lighting-presets/${favorite.json().id}`, headers: mutationHeaders,
+      payload: { name: 'Blue and red' } });
+    assert.equal(renamed.json().name, 'Blue and red');
+
+    const accepted = await context.server.inject({ method: 'POST', url: `/api/v1/peripherals/${keyboardId}/lighting`, headers: mutationHeaders,
+      payload: { configuration } });
+    assert.equal(accepted.statusCode, 202);
+    const operationId = accepted.json().commandId as string;
+    assert.equal(accepted.json().result.operationId, operationId);
+    await new Promise(resolve => setImmediate(resolve));
+
+    const state = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(state.json().keyboardLighting[0], { keyboardId, configuration });
+    assert.equal(state.json().keyboardLightingPresets[0].id, favorite.json().id);
+    assert.deepEqual(state.json().activeKeyboardLightingSessions[0], {
+      keyboardId, operationId, configuration, status: 'active', startedAt: '2026-12-18T12:00:00Z',
+      currentColor: { red: 254, green: 0, blue: 0 }, framesAcknowledged: 1, reportsAcknowledged: 7,
+    });
+    assert.equal(state.json().peripheralCommands.find((item: { operationId: string }) => item.operationId === operationId).members[0].observation.status, 'unknown');
+    assert.deepEqual(context.lightingConfigurationCalls, [{ id: keyboardId, configuration }]);
+    assert.doesNotMatch(state.body, /identityFingerprint|rawReport|serialNumber|devicePath/i);
+
+    const cancelled = await context.server.inject({ method: 'POST', url: `/api/v1/keyboard-commands/${operationId}/cancel`, headers: mutationHeaders, payload: {} });
+    assert.equal(cancelled.statusCode, 200);
+    await new Promise(resolve => setImmediate(resolve));
+    const afterCancel = await context.server.inject({ method: 'GET', url: '/api/v1/state', headers: { host: 'localhost:4781' } });
+    assert.deepEqual(afterCancel.json().activeKeyboardLightingSessions, []);
+    assert.equal(afterCancel.json().keyboardLighting[0].configuration.effect.effect, 'color-cycle');
+
+    const deleted = await context.server.inject({ method: 'DELETE', url: `/api/v1/keyboard-lighting-presets/${favorite.json().id}`, headers: mutationHeaders, payload: {} });
+    assert.equal(deleted.statusCode, 204);
   } finally {
     await context.close();
   }

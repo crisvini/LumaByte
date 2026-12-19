@@ -3,7 +3,7 @@ import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promis
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { AppSnapshot, LegacyAppSnapshot, ServerSettings, V2AppSnapshot } from './state-schema.js';
-import { createEmptySnapshot, migrateV1ToV2, migrateV2ToV3, validateSnapshot, validateV1Snapshot, validateV2Snapshot } from './state-schema.js';
+import { createEmptySnapshot, createV2RollbackSnapshot, migrateV1ToV2, migrateV2ToV3, validateSnapshot, validateV1Snapshot, validateV2Snapshot } from './state-schema.js';
 
 export interface StateStoreOptions {
   readonly directory: string;
@@ -192,6 +192,72 @@ async function writeSnapshotFile(directory: string, snapshot: AppSnapshot, rotat
   await writeAtomic(directory, primary, JSON.stringify(snapshot, null, 2));
   const verified = await classifySnapshot(primary, snapshot.server.mode);
   if (verified.kind !== 'v3' || !sameSnapshot(verified.snapshot, snapshot)) throw new Error('Storage is unavailable');
+}
+
+/** Explicit offline rollback: retain the complete v3 state, then publish a validated v2 projection. */
+export async function activateV2Rollback(directory: string): Promise<void> {
+  const primaryPath = join(directory, 'state.json');
+  const backupPath = join(directory, 'state.json.bak');
+  const preservedPath = join(directory, 'state.stage8-preserved.json');
+  const primaryContents = await readFile(primaryPath, 'utf8').catch(() => undefined);
+  if (!primaryContents) throw new Error('Stage 8 rollback requires an existing state snapshot');
+
+  let raw: unknown;
+  try { raw = JSON.parse(primaryContents) as unknown; }
+  catch { throw new Error('Stage 8 rollback source is invalid'); }
+  const record = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+  if (record?.schemaVersion === 2) {
+    const current = validateV2Snapshot(raw);
+    const preserved = await readFile(preservedPath, 'utf8').catch(() => undefined);
+    if (!preserved) throw new Error('Stage 8 rollback preservation copy is missing');
+    let preservedSnapshot: AppSnapshot;
+    try { preservedSnapshot = validateSnapshot(JSON.parse(preserved) as unknown); }
+    catch { throw new Error('Stage 8 rollback preservation copy is invalid'); }
+    if (!sameSnapshot(createV2RollbackSnapshot(preservedSnapshot), current)) {
+      throw new Error('Stage 8 rollback preservation copy does not match Stage 7 state');
+    }
+    const backup = await classifySnapshot(backupPath, current.server.mode);
+    if (backup.kind !== 'v2' || !sameSnapshot(backup.snapshot, current)) throw new Error('Stage 7 rollback files are inconsistent');
+    return;
+  }
+
+  const current = validateSnapshot(raw);
+  const rollback = createV2RollbackSnapshot(current);
+  const backup = await classifySnapshot(backupPath, current.server.mode);
+  if (backup.kind === 'newer' || backup.kind === 'corrupt' || backup.kind === 'v1') {
+    throw new Error('Stage 8 rollback backup cannot be verified');
+  }
+  if (backup.kind === 'v3' && (backup.snapshot.revision > current.revision ||
+      (backup.snapshot.revision === current.revision && !sameSnapshot(backup.snapshot, current)))) {
+    throw new Error('Stage 8 rollback backup conflicts with the current snapshot');
+  }
+  if (backup.kind === 'v2' && (backup.snapshot.revision > rollback.revision ||
+      (backup.snapshot.revision === rollback.revision && !sameSnapshot(backup.snapshot, rollback)))) {
+    throw new Error('Stage 8 rollback backup conflicts with Stage 7 data');
+  }
+
+  const preservedContents = await readFile(preservedPath, 'utf8').catch(() => undefined);
+  if (preservedContents) {
+    let preserved: AppSnapshot;
+    try { preserved = validateSnapshot(JSON.parse(preservedContents) as unknown); }
+    catch { throw new Error('Stage 8 rollback preservation copy is invalid'); }
+    if (!sameSnapshot(preserved, current)) throw new Error('Stage 8 rollback preservation copy differs from current state');
+  } else {
+    await writeAtomic(directory, preservedPath, JSON.stringify(current, null, 2));
+    const verified = validateSnapshot(JSON.parse(await readFile(preservedPath, 'utf8')) as unknown);
+    if (!sameSnapshot(verified, current)) throw new Error('Stage 8 rollback preservation copy failed verification');
+  }
+
+  await writeAtomic(directory, backupPath, JSON.stringify(rollback, null, 2));
+  const verifiedBackup = await classifySnapshot(backupPath, current.server.mode);
+  if (verifiedBackup.kind !== 'v2' || !sameSnapshot(verifiedBackup.snapshot, rollback)) {
+    throw new Error('Stage 7 rollback backup failed verification');
+  }
+  await writeAtomic(directory, primaryPath, JSON.stringify(rollback, null, 2));
+  const verifiedPrimary = await classifySnapshot(primaryPath, current.server.mode);
+  if (verifiedPrimary.kind !== 'v2' || !sameSnapshot(verifiedPrimary.snapshot, rollback)) {
+    throw new Error('Stage 7 rollback snapshot failed verification');
+  }
 }
 
 export class StateStore {

@@ -1,0 +1,122 @@
+import type { KeyboardEffectConfiguration, KeyboardLightingConfiguration, RgbColor } from './contracts.js';
+
+const effects = new Set(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence']);
+
+function isColor(value: unknown): value is RgbColor {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return Object.keys(candidate).length === 3 && ['red', 'green', 'blue'].every(key =>
+    Number.isInteger(candidate[key]) && Number(candidate[key]) >= 0 && Number(candidate[key]) <= 255) &&
+    (Number(candidate.red) !== 0 || Number(candidate.green) !== 0 || Number(candidate.blue) !== 0);
+}
+
+export function isKeyboardLightingConfiguration(value: unknown): value is KeyboardLightingConfiguration {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const configuration = value as Record<string, unknown>;
+  if (configuration.mode === 'static') {
+    return Object.keys(configuration).length === 2 && isColor(configuration.color);
+  }
+  if (configuration.mode !== 'effect' || Object.keys(configuration).length !== 2 ||
+      !configuration.effect || typeof configuration.effect !== 'object' || Array.isArray(configuration.effect)) return false;
+  const effect = configuration.effect as Record<string, unknown>;
+  if (Object.keys(effect).length !== 4 || typeof effect.effect !== 'string' || !effects.has(effect.effect) ||
+      !Array.isArray(effect.colors) || effect.colors.length < 1 || effect.colors.length > 8 ||
+      !effect.colors.every(isColor) || !Number.isInteger(effect.brightnessPercent) ||
+      Number(effect.brightnessPercent) < 1 || Number(effect.brightnessPercent) > 100 ||
+      !Number.isInteger(effect.speed) || Number(effect.speed) < 1 || Number(effect.speed) > 10) return false;
+  if ((effect.effect === 'color-cycle' || effect.effect === 'sequence') && effect.colors.length < 2) return false;
+  if ((effect.effect === 'breathing' || effect.effect === 'pulse') && effect.colors.length !== 1) return false;
+  return true;
+}
+
+export function keyboardLightingInitialColor(configuration: KeyboardLightingConfiguration): RgbColor {
+  if (configuration.mode === 'static') return configuration.color;
+  if (configuration.effect.effect === 'rainbow') return { red: 254, green: 0, blue: 0 };
+  return configuration.effect.colors[0] ?? { red: 254, green: 0, blue: 0 };
+}
+
+/** Render one whole-board RGB value. Call once for each measured 100 ms transport slot. */
+export function renderKeyboardLighting(configuration: KeyboardLightingConfiguration, elapsedMs: number): RgbColor {
+  if (configuration.mode === 'static') return configuration.color;
+  const settings = configuration.effect;
+  const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+  const speed = settings.speed;
+  let color: RgbColor;
+  let level = settings.brightnessPercent / 100;
+
+  switch (settings.effect) {
+    case 'rainbow': {
+      const hue = ((elapsed * speed / 24_000) % 1 + 1) % 1;
+      color = hsvToRgb(hue);
+      break;
+    }
+    case 'breathing': {
+      const phase = ((elapsed * speed / 4_000) % 1 + 1) % 1;
+      level *= 0.06 + 0.94 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+      color = settings.colors[0]!;
+      break;
+    }
+    case 'pulse': {
+      const phase = ((elapsed * speed / 2_000) % 1 + 1) % 1;
+      const wave = Math.max(0, Math.sin(phase * Math.PI * 2));
+      level *= 0.08 + 0.92 * wave ** 4;
+      color = settings.colors[0]!;
+      break;
+    }
+    case 'color-cycle': {
+      const phase = ((elapsed * speed / 8_000) % 1 + 1) % 1;
+      const scaled = phase * settings.colors.length;
+      const index = Math.floor(scaled);
+      color = interpolate(settings.colors[index % settings.colors.length]!, settings.colors[(index + 1) % settings.colors.length]!, scaled - index);
+      break;
+    }
+    case 'sequence': {
+      const stepMs = 1_500 / speed;
+      const index = Math.floor(elapsed / stepMs) % settings.colors.length;
+      color = settings.colors[index]!;
+      break;
+    }
+  }
+
+  return scaleNonblack(color, level);
+}
+
+function scaleNonblack(color: RgbColor, level: number): RgbColor {
+  const scaled = {
+    red: Math.round(color.red * level),
+    green: Math.round(color.green * level),
+    blue: Math.round(color.blue * level),
+  };
+  if (scaled.red !== 0 || scaled.green !== 0 || scaled.blue !== 0) return scaled;
+  const channel = color.red >= color.green && color.red >= color.blue ? 'red'
+    : color.green >= color.blue ? 'green' : 'blue';
+  return { ...scaled, [channel]: 1 };
+}
+
+function interpolate(from: RgbColor, to: RgbColor, position: number): RgbColor {
+  return {
+    red: Math.round(from.red + (to.red - from.red) * position),
+    green: Math.round(from.green + (to.green - from.green) * position),
+    blue: Math.round(from.blue + (to.blue - from.blue) * position),
+  };
+}
+
+function hsvToRgb(hue: number): RgbColor {
+  const sector = hue * 6;
+  const index = Math.floor(sector);
+  const fraction = sector - index;
+  const rising = Math.round(255 * fraction);
+  const falling = 255 - rising;
+  switch (index % 6) {
+    case 0: return { red: 255, green: rising, blue: 0 };
+    case 1: return { red: falling, green: 255, blue: 0 };
+    case 2: return { red: 0, green: 255, blue: rising };
+    case 3: return { red: 0, green: falling, blue: 255 };
+    case 4: return { red: rising, green: 0, blue: 255 };
+    default: return { red: 255, green: 0, blue: falling };
+  }
+}
+
+export function copyKeyboardEffect(effect: KeyboardEffectConfiguration): KeyboardEffectConfiguration {
+  return { ...effect, colors: effect.colors.map(color => ({ ...color })) };
+}

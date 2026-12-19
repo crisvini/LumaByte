@@ -135,6 +135,18 @@ test('presents discovery candidates and explicitly registers, renames and remove
   expect(api.commands).toEqual([]);
 });
 
+test('labels development keyboard capability as sustained RGB when qualified', async ({ page }) => {
+  const sustainedKeyboard = {
+    ...keyboard,
+    capabilities: { ...capabilities, rgb: { ...capabilities.rgb, sustained: true } },
+  } satisfies PeripheralRegistration;
+  await fixture(page, { peripherals: [sustainedKeyboard] });
+  await openPeripherals(page);
+  const card = page.getByRole('article', { name: keyboard.name, exact: true });
+  await expect(card.getByText('Sustained RGB')).toBeVisible();
+  await expect(card.getByText('Temporary RGB')).toHaveCount(0);
+});
+
 test('reports registration conflicts and disables an expired candidate', async ({ page }) => {
   const api = await fixture(page, { peripherals: [], peripheralCandidates: [candidate] });
   await openPeripherals(page);

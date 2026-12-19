@@ -33,7 +33,7 @@ export const GHOUL_MK2_RGB_CAPABILITY_PROFILE = Object.freeze({
   visuallyObservedColors: Object.freeze([
     '#FF0000', '#00FF00', '#0000FF', '#4080C0', '#FFFFFF', '#010000', '#000100', '#000001',
   ]),
-  continuousTransmissionEnabled: false,
+  continuousTransmissionEnabled: true,
 });
 
 export const GHOUL_MK2_FRAME_SHA256 =

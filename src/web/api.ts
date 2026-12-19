@@ -5,6 +5,10 @@ import type {
   DeviceCommand,
   Group,
   GroupMember,
+  ActiveKeyboardLightingSession,
+  KeyboardLightingConfiguration,
+  KeyboardLightingPreset,
+  KeyboardLightingSelection,
   LightingCommandRequest,
   MixedCommandResult,
   PeripheralDiscoveryCandidate,
@@ -29,6 +33,9 @@ export interface StateResponse {
   readonly peripheralSubsystem: PeripheralSubsystemStatus;
   readonly peripheralCandidates: readonly PeripheralDiscoveryCandidate[];
   readonly rgbPresets: readonly RgbPreset[];
+  readonly keyboardLighting: readonly KeyboardLightingSelection[];
+  readonly keyboardLightingPresets: readonly KeyboardLightingPreset[];
+  readonly activeKeyboardLightingSessions: readonly ActiveKeyboardLightingSession[];
   readonly peripheralCommands: readonly MixedCommandResult[];
 }
 
@@ -75,6 +82,7 @@ export interface KeyboardCommandAcceptance {
 }
 
 export type RgbPresetCreateRequest = Omit<RgbPreset, 'id'>;
+export type KeyboardLightingPresetCreateRequest = Omit<KeyboardLightingPreset, 'id'>;
 
 export interface DeviceCreateRequest {
   readonly candidateId: string;
@@ -208,6 +216,22 @@ export class LumabyteApi {
 
   deleteRgbPreset(id: string): Promise<void> {
     return this.jsonRequest(`/api/v1/rgb-presets/${encodeURIComponent(id)}`, 'DELETE', {});
+  }
+
+  applyKeyboardLighting(id: string, configuration: KeyboardLightingConfiguration): Promise<KeyboardCommandAcceptance> {
+    return this.jsonRequest(`/api/v1/peripherals/${encodeURIComponent(id)}/lighting`, 'POST', { configuration }, AbortSignal.timeout(10_000));
+  }
+
+  createKeyboardLightingPreset(body: KeyboardLightingPresetCreateRequest): Promise<KeyboardLightingPreset> {
+    return this.jsonRequest('/api/v1/keyboard-lighting-presets', 'POST', body);
+  }
+
+  updateKeyboardLightingPreset(id: string, body: Partial<KeyboardLightingPresetCreateRequest>): Promise<KeyboardLightingPreset> {
+    return this.jsonRequest(`/api/v1/keyboard-lighting-presets/${encodeURIComponent(id)}`, 'PATCH', body);
+  }
+
+  deleteKeyboardLightingPreset(id: string): Promise<void> {
+    return this.jsonRequest(`/api/v1/keyboard-lighting-presets/${encodeURIComponent(id)}`, 'DELETE', {});
   }
 
   updatePreferences(favoriteDeviceIds: readonly string[]): Promise<Preferences> {

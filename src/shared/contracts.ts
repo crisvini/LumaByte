@@ -132,8 +132,15 @@ export interface PeripheralCapabilities {
     readonly supportedColors: readonly RgbColor[];
     readonly supportedRange?: RgbChannelRange;
     readonly temporary: true;
+    /** Software maintained through the shared whole-board RGB frame transport. */
+    readonly sustained?: true;
   };
+  /** Native firmware effects are unknown unless an exact command is qualified. */
   readonly effects: false;
+  /** LumaByte-rendered effects using the qualified RGB frame transport. */
+  readonly softwareEffects?: readonly KeyboardSoftwareEffect[];
+  readonly softwareBrightness?: boolean;
+  readonly softwareSpeed?: boolean;
   readonly brightness: false;
   readonly speed: false;
   readonly direction: false;
@@ -162,9 +169,44 @@ export interface RgbPreset {
   readonly color: RgbColor;
 }
 
+export type KeyboardSoftwareEffect = 'rainbow' | 'breathing' | 'pulse' | 'color-cycle' | 'sequence';
+
+export interface KeyboardEffectConfiguration {
+  readonly effect: KeyboardSoftwareEffect;
+  readonly colors: readonly RgbColor[];
+  /** Software frame scaling, expressed as 1–100 percent. */
+  readonly brightnessPercent: number;
+  /** Relative animation speed, expressed as 1–10. */
+  readonly speed: number;
+}
+
+export type KeyboardLightingConfiguration =
+  | { readonly mode: 'static'; readonly color: RgbColor }
+  | { readonly mode: 'effect'; readonly effect: KeyboardEffectConfiguration };
+
+export interface KeyboardLightingPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly category: 'favorite' | 'preset';
+  readonly configuration: KeyboardLightingConfiguration;
+}
+
 export interface KeyboardLightingSelection {
   readonly keyboardId: string;
-  readonly color: RgbColor;
+  readonly configuration: KeyboardLightingConfiguration;
+  /** Last software effect retained when a shared group color temporarily selects static mode. */
+  readonly previousEffect?: KeyboardEffectConfiguration;
+}
+
+export interface ActiveKeyboardLightingSession {
+  readonly keyboardId: string;
+  readonly operationId: string;
+  readonly configuration: KeyboardLightingConfiguration;
+  readonly status: 'starting' | 'active';
+  readonly startedAt: string;
+  readonly currentColor: RgbColor;
+  readonly framesAcknowledged: number;
+  readonly reportsAcknowledged: number;
 }
 
 export type PhysicalObservation<T> =
@@ -239,7 +281,9 @@ export interface CommandResult {
   readonly results: readonly CommandMemberResult[];
 }
 
-export type MixedCommandAction = LightingCommandRequest | { readonly type: 'rgb-preset'; readonly presetId: string };
+export type MixedCommandAction = LightingCommandRequest
+  | { readonly type: 'rgb-preset'; readonly presetId: string }
+  | { readonly type: 'keyboard-lighting'; readonly configuration: KeyboardLightingConfiguration };
 
 export interface MixedCommandResult {
   readonly operationId: string;

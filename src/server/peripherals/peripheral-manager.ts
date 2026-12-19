@@ -137,6 +137,8 @@ export interface ApplyTemporaryRgbOptions {
 export interface ApplyContinuousRgbOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (result: ContinuousRgbOperationResult) => void;
+  /** Optional monotonic-time renderer; called only when the next serial frame is ready to start. */
+  readonly renderFrame?: (elapsedMs: number) => unknown;
 }
 
 interface PendingContinuousRgbOperation {
@@ -146,13 +148,14 @@ interface PendingContinuousRgbOperation {
   readonly startedAt: string;
   readonly startMonotonic: number;
   readonly requestedRgb: GhoulMk2Rgb;
-  readonly frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
+  readonly renderFrame: ApplyContinuousRgbOptions['renderFrame'];
   readonly resolve: (result: ContinuousRgbOperationResult) => void;
   generation: number;
   state: ContinuousRgbOperationState;
   framesAttempted: number;
   framesAcknowledged: number;
   reportsAcknowledged: number;
+  encodedRgb: GhoulMk2Rgb | null;
   currentFrameReportsSubmitted: number;
   stopAfterFrame: boolean;
   lastProgressAt: number;
@@ -456,7 +459,7 @@ export class PeripheralManager {
     if (!Number.isFinite(deadlineAt) && !configuration.sustained) {
       return Promise.resolve(rejectedContinuousResult(id, this.generation, 'invalid-configuration', requestedRgb));
     }
-    const frame = buildGhoulMk2RgbFrame(requestedRgb);
+    buildGhoulMk2RgbFrame(requestedRgb);
     let resolve!: (result: ContinuousRgbOperationResult) => void;
     const promise = new Promise<ContinuousRgbOperationResult>(resolveResult => {
       resolve = resolveResult;
@@ -468,13 +471,14 @@ export class PeripheralManager {
       startedAt: this.timestampNow(),
       startMonotonic,
       requestedRgb,
-      frame,
+      renderFrame: options.renderFrame,
       resolve,
       generation: this.generation,
       state: 'running',
       framesAttempted: 0,
       framesAcknowledged: 0,
       reportsAcknowledged: 0,
+      encodedRgb: null,
       currentFrameReportsSubmitted: 0,
       stopAfterFrame: false,
       lastProgressAt: startMonotonic,
@@ -905,11 +909,20 @@ export class PeripheralManager {
           frameStartedAt + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS,
           operation.deadlineAt,
         );
+        let frameColor: GhoulMk2Rgb;
+        try {
+          frameColor = normalizeGhoulMk2Rgb(operation.renderFrame?.(Math.max(0, frameStartedAt - operation.startMonotonic)) ?? operation.requestedRgb);
+          this.validateSupportedRgb(frameColor);
+        } catch (error) {
+          throw operationFailure(protocolOperationError(error));
+        }
+        const frame = buildGhoulMk2RgbFrame(frameColor);
+        operation.encodedRgb = frameColor;
         const replyValidator = new GhoulMk2FrameReplyValidator();
         operation.currentFrameReportsSubmitted = 0;
         frameReportsAcknowledgedBeforeStart = operation.reportsAcknowledged;
         let reportIndex = 0;
-        for (const report of operation.frame.reports) {
+        for (const report of frame.reports) {
           if (controller.signal.aborted) throw operationFailure('cancelled');
           if (operation.generation !== this.generation || this.currentState !== 'connected') {
             throw operationFailure('stale-generation');
@@ -1078,7 +1091,7 @@ export class PeripheralManager {
       generation: operation.generation,
       state: operation.state,
       requestedRgb: operation.requestedRgb,
-      encodedRgb: operation.requestedRgb,
+      encodedRgb: operation.encodedRgb,
       framesAttempted: operation.framesAttempted,
       framesAcknowledged: operation.framesAcknowledged,
       reportsAcknowledged: operation.reportsAcknowledged,

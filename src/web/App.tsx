@@ -149,7 +149,7 @@ export interface AppProps {
 }
 
 export function App({ api }: AppProps) {
-  const { snapshot, health, loading, error, mutate, refresh, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, cancelKeyboardColor } = useLumabyte(api);
+  const { snapshot, health, loading, error, mutate, refresh, keyboardCommands, keyboardStateStale, submittingKeyboards, submitKeyboardColor, submitKeyboardLighting, cancelKeyboardColor } = useLumabyte(api);
   const [section, setSection] = useState<Section>('all');
   const [keyboardId, setKeyboardId] = useState<string | null>(null);
   const compact = useSyncExternalStore(subscribeToCompactControls, compactControls, () => false);
@@ -368,18 +368,25 @@ export function App({ api }: AppProps) {
           key={`${snapshot?.bootId}:${keyboard.id}`}
           keyboard={keyboard}
           activity={keyboardCommands.get(keyboard.id)}
+          activeSession={snapshot?.activeKeyboardLightingSessions.find(item => item.keyboardId === keyboard.id)}
+          lightingSelection={snapshot?.keyboardLighting.find(item => item.keyboardId === keyboard.id)}
           sending={submittingKeyboards.has(keyboard.id)}
           stale={keyboardStateStale}
           metadataBlocked={peripheralMetadataBlocked}
           presets={snapshot?.rgbPresets ?? []}
+          lightingPresets={snapshot?.keyboardLightingPresets ?? []}
             writesEnabled={snapshot?.peripheralSubsystem.writesEnabled ?? false}
             boundedContinuousRgb={snapshot?.peripheralSubsystem.boundedContinuousRgb ?? false}
             sustainedRgb={snapshot?.peripheralSubsystem.sustainedRgb ?? false}
           onApply={submitKeyboardColor}
+          onApplyLighting={submitKeyboardLighting}
           onCancel={cancelKeyboardColor}
           onSavePreset={(name, color) => mutate(client => client.createRgbPreset({ name, color }))}
           onRenamePreset={(id, name) => mutate(client => client.updateRgbPreset(id, { name }))}
           onDeletePreset={id => mutate(client => client.deleteRgbPreset(id))}
+          onSaveLightingPreset={(name, category, configuration) => mutate(client => client.createKeyboardLightingPreset({ name, category, configuration }))}
+          onRenameLightingPreset={(id, name) => mutate(client => client.updateKeyboardLightingPreset(id, { name }))}
+          onDeleteLightingPreset={id => mutate(client => client.deleteKeyboardLightingPreset(id))}
         />
       </Suspense>
     </LazyLoadBoundary>

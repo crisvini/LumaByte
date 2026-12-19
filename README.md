@@ -26,7 +26,7 @@ The application is designed for one Windows user profile and one authorized Ethe
 - Keep per-device command order, coalesce unsent slider updates, reconcile uncertain writes through state reads, and report each member's result independently.
 - Import existing PoC registrations into production without copying credential material.
 
-Mixed groups share RGB color while keeping keyboard effects independent. For the registered Ghoul MK2 revision `0103`, explicit temporary whole-board RGB supports nonblack channel values 0–255. A production request is bounded to two frames within 3,000 ms and is cancellable; indefinite RGB is not supported. Keyboard protocol acknowledgements, lamp state confirmations, and owner visual observations remain separate. Keyboard RGB presets store color only, and stored preferences are never replayed on startup or reconnect. Native effects and their settings remain unavailable. See the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md), [Stage 6 capability validation](docs/research/mancer-ghoul-mk2-capability-validation.md), and [Stage 7 release validation](docs/research/stage-7-release-validation.md).
+Mixed groups share RGB color while keeping lamp and keyboard outcomes independent. The deployed Stage 7 profile remains bounded temporary whole-board RGB for the registered Ghoul MK2 revision `0103`: nonblack channel values 0–255, at most two frames within 3,000 ms. The Stage 8 development profile reuses the verified `0x12` RGB frame family at a 100 ms cadence for sustained static color and LumaByte-rendered Rainbow, Breathing, Pulse, Color Cycle, and Custom Sequence effects. Software effects change the whole-board color; per-key travel and native effects are unqualified. Static red was physically observed for approximately one minute, and a short Rainbow run used the real development API and received an owner-reported visual observation. Neither result is long-duration or production qualification. A mixed-group shared color transitions a Stage 8 keyboard to sustained static while retaining its saved LumaByte effect for later selection. Native firmware effects and their settings remain unavailable because their configuration writes and safe restoration are unqualified. Saved keyboard configurations survive application storage restarts, but startup and reconnect never replay lighting writes; a saved configuration must be explicitly applied. Protocol acknowledgements, lamp state confirmations, and owner visual observations remain separate. See the [Stage 5 implementation record](docs/research/stage-5-mixed-group-control.md), [Stage 6 capability validation](docs/research/mancer-ghoul-mk2-capability-validation.md), [Stage 7 release validation](docs/research/stage-7-release-validation.md), and [Stage 8 lighting validation](docs/research/stage-8-lighting-validation.md).
 
 Commands are reported as requested, pending, confirmed, failed, unavailable, unsupported, or superseded. HTTP acceptance and a device acknowledgement alone do not count as physical confirmation; LumaByte waits for a matching read or device event where available.
 
@@ -77,6 +77,8 @@ Copy-Item .env.production.example .env.production
 
 The examples set development to API port `4781` and production to `4780`; both use `127.0.0.1`. These files contain runtime settings, not device credentials. They are excluded from Git by `.gitignore`.
 
+To exercise the Stage 8 lighting candidate in development, set `LUMABYTE_PERIPHERAL_MODE=advanced-lighting` in `.env.development`, then run `npm run dev`. This mode is rejected in production configuration. It owns the keyboard's verified whole-board RGB transport while active. The production example and deployed Stage 7 task remain unchanged. Native effects, device brightness/speed/direction controls, and automatic restoration on backend startup or keyboard reconnect are unavailable.
+
 Production keyboard support is opt-in through `LUMABYTE_PERIPHERAL_MODE` in the ignored `.env.production`. `disabled` keeps the USB subsystem stopped, `read-only` enables discovery and registration without HID lighting writes, `temporary-rgb` permits a single explicit frame, and `qualified-rgb` permits only the qualified two-frame, three-second temporary operation. The checked-in production example defaults to `disabled`; the deployed installation uses `qualified-rgb`. Startup and reconnect remain read-only in every mode. After changing this local setting, restart through `scripts/lumabyte.ps1 -Action Restart`. To recover lamp-only service, set the local mode to `disabled` and restart; the v2 storage and lamp registrations remain intact. See the [Stage 7 release record](docs/research/stage-7-release-validation.md) for the protected backup and recovery procedure.
 
 Install the locked dependencies and start development:
@@ -112,6 +114,8 @@ The API is rooted at `/api/v1` and is available only through loopback.
 | `POST /groups`, `PATCH /groups/:id`, `DELETE /groups/:id` | Manage groups and membership |
 | `POST /presets`, `PATCH /presets/:id`, `DELETE /presets/:id` | Manage saved lighting states |
 | `POST /rgb-presets`, `PATCH /rgb-presets/:id`, `DELETE /rgb-presets/:id` | Manage color-only RGB presets |
+| `POST /peripherals/:id/lighting` | Explicitly apply a saved or custom static/effect keyboard configuration |
+| `POST /keyboard-lighting-presets`, `PATCH /keyboard-lighting-presets/:id`, `DELETE /keyboard-lighting-presets/:id` | Save, favorite, rename, and remove keyboard lighting configurations |
 | `PATCH /preferences` | Update user preferences |
 
 Collective commands resolve each unique registered device once and return independent member outcomes under one command ID. A full individual queue returns HTTP `503`; collective outcomes remain independent when one member is unavailable or cannot accept a command. Command history is bounded without evicting active work. The UI treats HTTP `202` as an acknowledgement that a request was accepted, not proof that a lamp changed.
@@ -128,6 +132,8 @@ Collective commands resolve each unique registered device once and return indepe
 - Never put Local Keys, cloud credentials, session secrets, full physical device IDs, or machine-specific device records in source, arguments, environment variables, logs, screenshots, documentation, or Git.
 
 The local JSON store validates registrations and references, uses a single writer, and maintains an atomic primary file with a validated backup. Rotating logs avoid private identity data and raw device payloads.
+
+Schema v3 retains keyboard lighting selections and reusable configurations across browser reloads and backend restarts. Saved state is configuration only; startup and reconnection remain read-only and do not issue HID lighting commands. `scripts/rollback-state-v3.ps1` can prepare an offline v2-compatible state projection while preserving the complete v3 snapshot. It refuses to run while the owned task or port `4780` listener is active and never stops the task itself.
 
 ## Windows background task
 

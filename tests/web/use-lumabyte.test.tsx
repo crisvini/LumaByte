@@ -14,7 +14,7 @@ function state(bootId: string, revision: number): StateResponse {
     preferences: { favoriteDeviceIds: [] },
     commands: [],
     peripherals: [], peripheralSubsystem: { state: 'disabled', writesEnabled: false, boundedContinuousRgb: false, message: 'Keyboard support is disabled.' },
-    peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
+    peripheralCandidates: [], rgbPresets: [], keyboardLighting: [], keyboardLightingPresets: [], activeKeyboardLightingSessions: [], peripheralCommands: [],
   };
 }
 

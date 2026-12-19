@@ -79,7 +79,7 @@ export function simulatedSnapshot(options: { readonly secondOffline?: boolean; r
     bootId: 'simulated-boot', revision: 1, devices, groups, presets,
     favorites: [], preferences: { favoriteDeviceIds: [] }, commands: [],
     peripherals, peripheralSubsystem: { state: peripherals.length ? 'keyboard-registered-connected' : 'keyboard-discovered', writesEnabled: true, boundedContinuousRgb: false, message: 'Simulated keyboard status.' },
-    peripheralCandidates: [], rgbPresets, peripheralCommands: [],
+    peripheralCandidates: [], rgbPresets, keyboardLighting: [], keyboardLightingPresets: [], activeKeyboardLightingSessions: [], peripheralCommands: [],
   };
 }
 

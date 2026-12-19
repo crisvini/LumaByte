@@ -1,5 +1,6 @@
 import type { DeviceAlias } from '../shared/capabilities.js';
-import type { GroupMember, LightingCommandRequest, OperationTarget, RgbColor } from '../shared/contracts.js';
+import type { GroupMember, KeyboardLightingConfiguration, KeyboardLightingPreset, LightingCommandRequest, OperationTarget, RgbColor } from '../shared/contracts.js';
+import { isKeyboardLightingConfiguration } from '../shared/keyboard-lighting.js';
 import type { DeviceIdentity, TuyaProtocolVersion } from './state-schema.js';
 import { isValidLightingState } from './state-schema.js';
 
@@ -41,6 +42,18 @@ export interface RgbPresetCreateBody {
 export interface RgbPresetPatchBody {
   readonly name?: string;
   readonly color?: RgbColor;
+}
+
+export interface KeyboardLightingPresetCreateBody {
+  readonly name: string;
+  readonly category: 'favorite' | 'preset';
+  readonly configuration: KeyboardLightingConfiguration;
+}
+
+export interface KeyboardLightingPresetPatchBody {
+  readonly name?: string;
+  readonly category?: 'favorite' | 'preset';
+  readonly configuration?: KeyboardLightingConfiguration;
 }
 
 export interface PresetCreateBody {
@@ -262,6 +275,32 @@ export function parseRgbPresetPatch(value: unknown): RgbPresetPatchBody | undefi
   return {
     ...(body.name !== undefined && { name: body.name as string }),
     ...(body.color !== undefined && { color: body.color as RgbColor }),
+  };
+}
+
+export function parseKeyboardLightingConfiguration(value: unknown): KeyboardLightingConfiguration | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['configuration']) || !isKeyboardLightingConfiguration(body.configuration)) return undefined;
+  return body.configuration;
+}
+
+export function parseKeyboardLightingPresetCreate(value: unknown): KeyboardLightingPresetCreateBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['name', 'category', 'configuration']) || !validName(body.name) ||
+      (body.category !== 'favorite' && body.category !== 'preset') || !isKeyboardLightingConfiguration(body.configuration)) return undefined;
+  return { name: body.name, category: body.category, configuration: body.configuration as KeyboardLightingPreset['configuration'] };
+}
+
+export function parseKeyboardLightingPresetPatch(value: unknown): KeyboardLightingPresetPatchBody | undefined {
+  const body = record(value);
+  if (!body || !exactKeys(body, ['name', 'category', 'configuration']) || Object.keys(body).length === 0 ||
+      (body.name !== undefined && !validName(body.name)) ||
+      (body.category !== undefined && body.category !== 'favorite' && body.category !== 'preset') ||
+      (body.configuration !== undefined && !isKeyboardLightingConfiguration(body.configuration))) return undefined;
+  return {
+    ...(body.name !== undefined && { name: body.name as string }),
+    ...(body.category !== undefined && { category: body.category as 'favorite' | 'preset' }),
+    ...(body.configuration !== undefined && { configuration: body.configuration as KeyboardLightingConfiguration }),
   };
 }
 

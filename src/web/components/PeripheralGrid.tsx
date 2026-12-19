@@ -17,7 +17,7 @@ function CapabilityTags({ capabilities }: { readonly capabilities: PeripheralCap
   const range = capabilities.rgb.supportedRange;
   return (
     <div className="peripheral-capabilities" aria-label="Supported capabilities">
-      <Tag variant="filled">{hasRgb ? 'Temporary RGB' : 'No supported RGB colors'}</Tag>
+      <Tag variant="filled">{hasRgb ? capabilities.rgb.sustained ? 'Sustained RGB' : 'Temporary RGB' : 'No supported RGB colors'}</Tag>
       {range && <Tag>{`${range.minimum}–${range.maximum} per channel${range.blackSupported ? '' : '; black unavailable'}`}</Tag>}
       {capabilities.rgb.supportedColors.map(color => <Tag key={formatHexColor(color)} className="hex-input">{formatHexColor(color)}</Tag>)}
     </div>

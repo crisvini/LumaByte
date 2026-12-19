@@ -29,7 +29,7 @@ function state(devices: readonly Device[], groups: readonly Group[] = [], favori
   return {
     bootId: 'boot-a', revision: 1, devices, groups, presets: [], favorites,
     peripherals: [], peripheralSubsystem: { state: 'disabled', writesEnabled: false, boundedContinuousRgb: false, message: 'Keyboard support is disabled.' },
-    peripheralCandidates: [], rgbPresets: [], peripheralCommands: [],
+    peripheralCandidates: [], rgbPresets: [], keyboardLighting: [], keyboardLightingPresets: [], activeKeyboardLightingSessions: [], peripheralCommands: [],
     preferences: { favoriteDeviceIds: favorites }, commands: [],
   };
 }

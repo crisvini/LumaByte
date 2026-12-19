@@ -3,13 +3,15 @@ import { importPocRegistration } from '../../src/server/poc-import.js';
 import type { AppSnapshot } from '../../src/server/state-schema.js';
 
 const initial: AppSnapshot = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   revision: 0,
   registrations: [],
   peripherals: [],
   groups: [],
   presets: [],
   rgbPresets: [],
+  keyboardLighting: [],
+  keyboardLightingPresets: [],
   preferences: { favoriteDeviceIds: [] },
   network: null,
   server: { mode: 'production', host: '127.0.0.1', port: 4780 },

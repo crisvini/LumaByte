@@ -5,6 +5,8 @@ import { WindowsHidTransport, type HidHelperChannel, type HidHelperRuntimeInfo }
 import type { PeripheralSnapshot } from '../../src/server/peripherals/types.js';
 import { GHOUL_MK2_METADATA } from '../../src/server/peripherals/types.js';
 import { MixedCommandCoordinator, type PeripheralExecutionPort } from '../../src/server/mixed-command-coordinator.js';
+import { selectKeyboardLightingConfiguration } from '../../src/server/state-schema.js';
+import type { KeyboardLightingSelection } from '../../src/shared/contracts.js';
 
 const fingerprint = `hmac-sha256:${'a'.repeat(64)}`;
 const snapshot: PeripheralSnapshot = { state: 'connected', generation: 1, device: GHOUL_MK2_METADATA, error: null };
@@ -70,7 +72,7 @@ describe('keyboard execution adapter', () => {
 
   test('replaces a sustained color after the previous frame ends and coalesces queued requests', async () => {
     const completions: Array<(value: unknown) => void> = [];
-    const continuous = vi.fn((_value: unknown) => new Promise(resolve => { completions.push(resolve); }));
+    const continuous = vi.fn((value: unknown) => { void value; return new Promise(resolve => { completions.push(resolve); }); });
     const stopAfterFrame = vi.fn(() => {
       completions[0]?.({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
       return true;
@@ -82,7 +84,7 @@ describe('keyboard execution adapter', () => {
     const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
     const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => [
       { id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint },
-    ], { writesEnabled: true, sustainedRgb: true });
+    ], { writesEnabled: true, sustainedRgb: true, saveColor: vi.fn(async () => undefined) });
     adapter.onSnapshot(snapshot);
     await vi.waitFor(() => expect(adapter.listCandidates()).toHaveLength(1));
 
@@ -99,6 +101,54 @@ describe('keyboard execution adapter', () => {
     expect(stopAfterFrame).toHaveBeenCalledOnce();
     completions[1]?.({ state: 'cancelled', framesAcknowledged: 1, reportsAcknowledged: 7 });
     await third;
+    await adapter.stop();
+  });
+
+  test('transitions a shared color to sustained static while preserving and exposing the prior effect', async () => {
+    const previousEffect = { effect: 'breathing' as const, colors: [{ red: 0, green: 0, blue: 254 }], brightnessPercent: 60, speed: 3 };
+    let selection: KeyboardLightingSelection[] = [{ keyboardId: 'one', configuration: { mode: 'effect', effect: previousEffect } }];
+    let progressCallback: ((value: ContinuousRgbOperationResult) => void) | undefined;
+    const progress: ContinuousRgbOperationResult = {
+      id: 'internal-session', generation: 1, state: 'running', requestedRgb: { r: 30, g: 60, b: 90 },
+      encodedRgb: { r: 30, g: 60, b: 90 }, framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+      startedAt: '2026-12-18T14:00:00.000Z', endedAt: null, transmissionEndedAt: null, cleanupCompletedAt: null,
+      actualElapsedDurationMs: 100, transmissionElapsedDurationMs: 100, cancellationReason: null,
+      disconnectOrShutdownReason: null, stopReason: null, physicalObservation: null, errorCode: null,
+    };
+    const continuous = vi.fn((_value: unknown, options: { signal?: AbortSignal; onProgress?: (value: ContinuousRgbOperationResult) => void }) => {
+      progressCallback = options.onProgress;
+      return new Promise<ContinuousRgbOperationResult>(resolve => {
+        options.signal?.addEventListener('abort', () => resolve({ ...progress, state: 'cancelled', errorCode: 'cancelled', stopReason: 'cancelled' }), { once: true });
+      });
+    });
+    const manager = { snapshot, applyContinuousRgb: continuous, stop: vi.fn() } as unknown as PeripheralManager;
+    const transport = { setIdentityBinding: vi.fn(), identityFingerprint: vi.fn(async () => fingerprint) } as unknown as WindowsHidTransport;
+    const saveColor = vi.fn(async (keyboardId: string, color: { red: number; green: number; blue: number }) => {
+      selection = [...selectKeyboardLightingConfiguration(selection, keyboardId, { mode: 'static', color })];
+    });
+    const adapter = new KeyboardExecutionAdapter(manager, transport, Buffer.alloc(32, 1), () => [
+      { id: 'one', name: 'Keyboard', model: 'Mancer Ghoul MK2', identityFingerprint: fingerprint },
+    ], { writesEnabled: true, sustainedRgb: true, saveColor });
+    adapter.onSnapshot(snapshot);
+    await vi.waitFor(() => expect(adapter.listCandidates()).toHaveLength(1));
+
+    const color = { red: 30, green: 60, blue: 90 };
+    const request = adapter.applyTemporaryRgb('one', color, undefined, 'shared-group-color');
+    await vi.waitFor(() => expect(continuous).toHaveBeenCalledOnce());
+    expect(saveColor).toHaveBeenCalledWith('one', color);
+    expect(selection[0]?.configuration).toEqual({ mode: 'static', color });
+    expect(selection[0]?.previousEffect).toEqual(previousEffect);
+    expect(adapter.activeLightingSessions()[0]?.status).toBe('starting');
+    progressCallback?.(progress);
+    expect(adapter.activeLightingSessions()).toMatchObject([{
+      keyboardId: 'one', operationId: 'shared-group-color', configuration: { mode: 'static', color },
+      status: 'active', currentColor: color, framesAcknowledged: 1, reportsAcknowledged: 7,
+    }]);
+    expect(continuous.mock.calls[0]?.[1]).not.toHaveProperty('renderFrame');
+
+    expect(adapter.cancel('shared-group-color')).toBe(true);
+    await expect(request).resolves.toMatchObject({ state: 'cancelled' });
+    expect(adapter.activeLightingSessions()).toEqual([]);
     await adapter.stop();
   });
 

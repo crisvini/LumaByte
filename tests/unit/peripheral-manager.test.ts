@@ -39,6 +39,7 @@ class FakeHidTransport implements HidPeripheralTransport {
   activeReports = 0;
   maxConcurrentReports = 0;
   readonly sentOffsets: number[] = [];
+  readonly sentReports: Uint8Array[] = [];
   readonly reportTimeouts: number[] = [];
   readonly operationEvents: string[] = [];
 
@@ -75,6 +76,7 @@ class FakeHidTransport implements HidPeripheralTransport {
     this.activeReports += 1;
     this.maxConcurrentReports = Math.max(this.maxConcurrentReports, this.activeReports);
     this.sentOffsets.push(report[5]! | (report[6]! << 8));
+    this.sentReports.push(report.slice());
     this.reportTimeouts.push(timeoutMs);
     this.operationEvents.push(`report:${report[5]! | (report[6]! << 8)}`);
     try {
@@ -834,6 +836,41 @@ describe('PeripheralManager', () => {
     expect(result.framesAcknowledged).toBeGreaterThan(2);
     expect(result.actualElapsedDurationMs).toBeGreaterThan(1_000);
     expect(result.reportsAcknowledged).toBe(result.framesAcknowledged * 7);
+    expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('renders one new software color per qualified serial frame without overlap or catch-up', async () => {
+    let now = 0;
+    const controller = new AbortController();
+    const renderTimes: number[] = [];
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async report => {
+      now += 1;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: { maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 100, sustained: true },
+      waitUntil: async deadlineAt => {
+        now = deadlineAt;
+        if (now >= 200) controller.abort();
+      },
+    });
+    await manager.start();
+    const result = await manager.applyContinuousRgb(red, {
+      signal: controller.signal,
+      renderFrame: elapsed => {
+        renderTimes.push(elapsed);
+        return elapsed < 100 ? red : { r: 0, g: 254, b: 0 };
+      },
+    });
+
+    expect(result).toMatchObject({ state: 'cancelled', framesAcknowledged: 2, reportsAcknowledged: 14 });
+    expect(renderTimes).toEqual([0, 100]);
+    expect(transport.sentReports).toHaveLength(14);
+    expect(transport.sentReports[0]?.slice(8, 11)).toEqual(Uint8Array.from([254, 0, 0]));
+    expect(transport.sentReports[7]?.slice(8, 11)).toEqual(Uint8Array.from([0, 254, 0]));
     expect(transport.maxConcurrentReports).toBe(1);
     await manager.stop();
   });
