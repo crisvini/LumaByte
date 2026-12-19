@@ -46,34 +46,37 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
 
   switch (settings.effect) {
     case 'rainbow': {
-      const hue = ((elapsed * speed / 24_000) % 1 + 1) % 1;
+      const hue = (elapsed / (18_000 - (speed - 1) * 1_400)) % 1;
       color = hsvToRgb(hue);
       break;
     }
     case 'breathing': {
-      const phase = ((elapsed * speed / 4_000) % 1 + 1) % 1;
+      const phase = (elapsed / (10_000 - (speed - 1) * 750)) % 1;
       level *= 0.06 + 0.94 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
       color = settings.colors[0]!;
       break;
     }
     case 'pulse': {
-      const phase = ((elapsed * speed / 2_000) % 1 + 1) % 1;
-      const wave = Math.max(0, Math.sin(phase * Math.PI * 2));
-      level *= 0.08 + 0.92 * wave ** 4;
+      const phase = (elapsed / (8_000 - (speed - 1) * 600)) % 1;
+      const wave = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+      level *= 0.08 + 0.92 * wave * wave;
       color = settings.colors[0]!;
       break;
     }
     case 'color-cycle': {
-      const phase = ((elapsed * speed / 8_000) % 1 + 1) % 1;
+      const phase = (elapsed / (16_000 - (speed - 1) * 1_200)) % 1;
       const scaled = phase * settings.colors.length;
       const index = Math.floor(scaled);
       color = interpolate(settings.colors[index % settings.colors.length]!, settings.colors[(index + 1) % settings.colors.length]!, scaled - index);
       break;
     }
     case 'sequence': {
-      const stepMs = 1_500 / speed;
-      const index = Math.floor(elapsed / stepMs) % settings.colors.length;
-      color = settings.colors[index]!;
+      const stepMs = 3_000 - (speed - 1) * 200;
+      const position = elapsed / stepMs;
+      const index = Math.floor(position) % settings.colors.length;
+      const progress = position - Math.floor(position);
+      const eased = progress * progress * (3 - 2 * progress);
+      color = interpolate(settings.colors[index]!, settings.colors[(index + 1) % settings.colors.length]!, eased);
       break;
     }
   }

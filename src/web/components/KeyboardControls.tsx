@@ -79,7 +79,7 @@ interface KeyboardControlsProps {
 }
 
 const effectLabels: Readonly<Record<KeyboardSoftwareEffect, string>> = {
-  rainbow: 'Rainbow', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence',
+  rainbow: 'Whole-board Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence',
 };
 
 function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly RgbColor[], brightnessPercent: number, speed: number): KeyboardLightingConfiguration {
@@ -88,10 +88,9 @@ function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly Rg
 
 function previewFor(configuration: KeyboardLightingConfiguration): string {
   if (configuration.mode === 'static') return formatHexColor(configuration.color);
-  const colors = configuration.effect.colors.map(formatHexColor);
   return configuration.effect.effect === 'rainbow'
-    ? 'linear-gradient(90deg, #ff334f, #ffb33b, #f5e84b, #43d17b, #438bff, #9f59f5, #ff334f)'
-    : `linear-gradient(90deg, ${colors.join(', ')})`;
+    ? '#ff334f'
+    : formatHexColor(configuration.effect.colors[0]!);
 }
 
 export function KeyboardControls({ keyboard, activity, activeSession, lightingSelection, sending, stale, metadataBlocked, presets, lightingPresets, writesEnabled = true, boundedContinuousRgb = false, sustainedRgb = false, onApply, onApplyLighting, onCancel, onSavePreset, onRenamePreset, onDeletePreset, onSaveLightingPreset, onRenameLightingPreset, onDeleteLightingPreset }: KeyboardControlsProps) {
@@ -239,7 +238,7 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
         {mode === 'effects' && softwareEffects.length > 0 ? (
           <>
             <div className="control-section-heading"><h3 id={`${id}-color-title`}>LumaByte software effects</h3><Tag variant="filled">Preview</Tag></div>
-            <p className="secondary-copy">Effects change color across the whole board using the qualified 100 ms USB cadence. Per-key traveling patterns, native effects, and hardware brightness controls are not qualified.</p>
+            <p className="secondary-copy">Effects change color across the whole board using the qualified 100 ms USB cadence. These custom effects do not reproduce the manufacturer's native patterns. Per-key traveling patterns, native effects, and hardware brightness controls are not qualified.</p>
             <label htmlFor={`${id}-effect`}>Effect</label>
             <Select
               id={`${id}-effect`}

@@ -48,9 +48,9 @@ test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'] as const)
   },
 );
 
-test('interpolates a palette, scales brightness, and holds custom sequence colors for each step', () => {
+test('interpolates palettes and custom sequences and scales brightness', () => {
   const cycle = { mode: 'effect' as const, effect: { effect: 'color-cycle' as const, colors: [red, blue], brightnessPercent: 100, speed: 1 } };
-  const halfway = renderKeyboardLighting(cycle, 2_000);
+  const halfway = renderKeyboardLighting(cycle, 4_000);
   expect(halfway).toEqual({ red: 128, green: 0, blue: 128 });
 
   const dim = renderKeyboardLighting({ mode: 'effect', effect: { effect: 'pulse', colors: [red], brightnessPercent: 25, speed: 2 } }, 500);
@@ -59,6 +59,18 @@ test('interpolates a palette, scales brightness, and holds custom sequence color
 
   const sequence = { mode: 'effect' as const, effect: { effect: 'sequence' as const, colors: [red, blue], brightnessPercent: 100, speed: 1 } };
   expect(renderKeyboardLighting(sequence, 0)).toEqual(red);
-  expect(renderKeyboardLighting(sequence, 1_499)).toEqual(red);
-  expect(renderKeyboardLighting(sequence, 1_500)).toEqual(blue);
+  expect(renderKeyboardLighting(sequence, 1_500)).toEqual({ red: 128, green: 0, blue: 128 });
+  expect(renderKeyboardLighting(sequence, 3_000)).toEqual(blue);
+  expect(renderKeyboardLighting(sequence, 6_000)).toEqual(red);
+});
+
+test('fastest pulse and sequence avoid abrupt changes at the qualified frame interval', () => {
+  for (const effect of ['pulse', 'sequence'] as const) {
+    const configuration = { mode: 'effect' as const, effect: { effect, colors: effect === 'pulse' ? [red] : [red, blue], brightnessPercent: 100, speed: 10 } };
+    const frames = Array.from({ length: 31 }, (_, index) => renderKeyboardLighting(configuration, index * 100));
+    for (let index = 1; index < frames.length; index++) {
+      expect(Math.abs(frames[index]!.red - frames[index - 1]!.red)).toBeLessThan(55);
+      expect(Math.abs(frames[index]!.blue - frames[index - 1]!.blue)).toBeLessThan(55);
+    }
+  }
 });

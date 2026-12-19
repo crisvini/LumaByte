@@ -3144,9 +3144,8 @@ html {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%), 0 8px 24px rgb(75 125 185 / 9%);
 }
 
-.keyboard-effect-preview-rainbow,
-.keyboard-effect-preview-color-cycle {
-  animation: keyboard-effect-flow 5s linear infinite;
+.keyboard-effect-preview-rainbow {
+  animation: keyboard-effect-hue 5s linear infinite;
 }
 
 .keyboard-effect-preview-breathing {
@@ -3177,9 +3176,9 @@ html {
   margin: 0.75rem 0;
 }
 
-@keyframes keyboard-effect-flow {
-  from { background-position: 0% 50%; }
-  to { background-position: 100% 50%; }
+@keyframes keyboard-effect-hue {
+  from { filter: hue-rotate(0deg); }
+  to { filter: hue-rotate(360deg); }
 }
 
 @keyframes keyboard-effect-breathing {
