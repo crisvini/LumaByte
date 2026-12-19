@@ -3189,6 +3189,10 @@ html {
 .keyboard-effect-card-art-color-cycle { background: #33a7bb; animation: keyboard-effect-hue 7s linear infinite; }
 .keyboard-effect-card-art-sequence { background: #edac50; animation: keyboard-effect-hue 9s linear infinite; }
 .keyboard-effect-card-art-shimmer { background: #f4b763; animation: keyboard-effect-shimmer 2.7s ease-in-out infinite; }
+.keyboard-effect-card-art-fire { background: #ff6b18; animation: keyboard-effect-fire 0.8s ease-in-out infinite; }
+.keyboard-effect-card-art-sparkle { background: #7795c9; animation: keyboard-effect-sparkle 1.7s linear infinite; }
+.keyboard-effect-preview-fire { animation: keyboard-effect-fire 0.8s ease-in-out infinite; }
+.keyboard-effect-preview-sparkle { animation: keyboard-effect-sparkle 1.7s linear infinite; }
 
 .keyboard-effect-preview {
   position: relative;
@@ -3261,6 +3265,18 @@ html {
   0%, 100% { opacity: 0.75; }
   35% { opacity: 1; }
   65% { opacity: 0.6; }
+}
+
+@keyframes keyboard-effect-fire {
+  0%, 100% { filter: brightness(0.55); }
+  25% { filter: brightness(1.2); }
+  50% { filter: brightness(0.7); }
+  75% { filter: brightness(1); }
+}
+
+@keyframes keyboard-effect-sparkle {
+  0%, 20%, 28%, 70%, 78%, 100% { filter: brightness(0.35); }
+  24%, 74% { filter: brightness(1.8); }
 }
 
 @media (prefers-reduced-motion: reduce) {

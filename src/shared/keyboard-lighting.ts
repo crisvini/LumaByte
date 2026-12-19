@@ -1,6 +1,7 @@
-import type { KeyboardEffectConfiguration, KeyboardLightingConfiguration, RgbColor } from './contracts.js';
+import type { KeyboardEffectConfiguration, KeyboardLightingConfiguration, KeyboardSoftwareEffect, RgbColor } from './contracts.js';
 
-const effects = new Set(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer']);
+export const keyboardSoftwareEffects = ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle'] as const satisfies readonly KeyboardSoftwareEffect[];
+const effects = new Set<string>(keyboardSoftwareEffects);
 
 function isColor(value: unknown): value is RgbColor {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -25,7 +26,7 @@ export function isKeyboardLightingConfiguration(value: unknown): value is Keyboa
       Number(effect.brightnessPercent) < 1 || Number(effect.brightnessPercent) > 100 ||
       !Number.isInteger(effect.speed) || Number(effect.speed) < 1 || Number(effect.speed) > 10) return false;
   if ((effect.effect === 'color-cycle' || effect.effect === 'sequence') && effect.colors.length < 2) return false;
-  if ((effect.effect === 'breathing' || effect.effect === 'pulse' || effect.effect === 'shimmer') && effect.colors.length !== 1) return false;
+  if ((effect.effect === 'breathing' || effect.effect === 'pulse' || effect.effect === 'shimmer' || effect.effect === 'fire' || effect.effect === 'sparkle') && effect.colors.length !== 1) return false;
   return true;
 }
 
@@ -69,6 +70,25 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
       color = settings.colors[0]!;
       break;
     }
+    case 'fire': {
+      // A deterministic, irregular flame flicker; the selected color tints the flame.
+      const t = elapsed * (0.5 + speed * 0.15) / 1000;
+      const flicker = 0.5 + 0.5 * Math.sin(t * 8.1 + Math.sin(t * 2.7) * 1.7) * Math.sin(t * 3.7 + 0.8);
+      color = interpolate(settings.colors[0]!, { red: 255, green: 85, blue: 0 }, 0.35 + flicker * 0.45);
+      level *= 0.25 + flicker * 0.75;
+      break;
+    }
+    case 'sparkle': {
+      // Short, irregular flashes against a dim base, across the whole board.
+      const t = elapsed * (0.5 + speed * 0.15) / 1000;
+      const cycle = Math.floor(t * 2);
+      const phase = (t * 2) - cycle;
+      const peak = 0.2 + 0.6 * pseudoRandom(cycle);
+      const flash = Math.max(0, 1 - Math.abs(phase - peak) / 0.1);
+      color = interpolate(settings.colors[0]!, { red: 255, green: 255, blue: 255 }, flash * 0.65);
+      level *= 0.12 + flash * 0.88;
+      break;
+    }
     case 'color-cycle': {
       const phase = (elapsed / (16_000 - (speed - 1) * 1_200)) % 1;
       const scaled = phase * settings.colors.length;
@@ -88,6 +108,11 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
   }
 
   return scaleNonblack(color, level);
+}
+
+function pseudoRandom(value: number): number {
+  const result = Math.sin(value * 127.1 + 311.7) * 43758.5453;
+  return result - Math.floor(result);
 }
 
 function scaleNonblack(color: RgbColor, level: number): RgbColor {

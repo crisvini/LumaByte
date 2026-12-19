@@ -18,6 +18,7 @@ import type {
   RgbColor,
 } from '../shared/contracts.js';
 import { peripheralSupportsRgb } from '../shared/capabilities.js';
+import { keyboardSoftwareEffects } from '../shared/keyboard-lighting.js';
 import type { ContinuousRgbOperationResult, KeyboardRgbOperationResult } from './peripherals/peripheral-manager.js';
 import type { StoredPeripheralRegistration } from './state-schema.js';
 
@@ -441,7 +442,7 @@ export class MixedCommandCoordinator {
           },
           effects: false as const,
           ...(runtime.sustainedRgb && {
-            softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'] as const,
+            softwareEffects: keyboardSoftwareEffects,
             softwareBrightness: true,
             softwareSpeed: true,
           }),

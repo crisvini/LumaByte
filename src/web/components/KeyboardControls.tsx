@@ -79,7 +79,7 @@ interface KeyboardControlsProps {
 }
 
 const effectLabels: Readonly<Record<KeyboardSoftwareEffect, string>> = {
-  rainbow: 'Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence', shimmer: 'Shimmer',
+  rainbow: 'Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence', shimmer: 'Shimmer', fire: 'Fire', sparkle: 'Sparkle',
 };
 
 function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly RgbColor[], brightnessPercent: number, speed: number): KeyboardLightingConfiguration {
@@ -318,7 +318,7 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
                   onClick={() => {
                     let colors = effectColors;
                     if ((effect === 'color-cycle' || effect === 'sequence') && colors.length < 2) colors = [draft.preview, { red: 0, green: 88, blue: 255 }];
-                    if ((effect === 'breathing' || effect === 'pulse' || effect === 'shimmer') && colors.length !== 1) colors = [colors[0] ?? draft.preview];
+                    if ((effect === 'breathing' || effect === 'pulse' || effect === 'shimmer' || effect === 'fire' || effect === 'sparkle') && colors.length !== 1) colors = [colors[0] ?? draft.preview];
                     setSelectedEffect(effect);
                     setEffectColors(colors);
                     setActiveEffectColorIndex(0);
@@ -331,6 +331,8 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
               })}
             </div>
             <div className={`keyboard-effect-preview keyboard-effect-preview-${selectedEffect}`} style={{ background: previewFor(currentLighting) }} role="img" aria-label={`${effectLabels[selectedEffect]} passive whole-board color preview; no device command sent`} />
+            {selectedEffect === 'fire' && <p className="secondary-copy">Irregular warm flicker across the whole board. The chosen color tints the flame.</p>}
+            {selectedEffect === 'sparkle' && <p className="secondary-copy">Brief bright flashes across the whole board, over a dim version of the chosen color.</p>}
             {selectedEffect !== 'rainbow' && <>
               <div className="keyboard-effect-colors" aria-label="Effect colors">
                 {effectColors.map((color, index) => <span key={`${color.red}-${color.green}-${color.blue}-${index}`} className="keyboard-effect-color">

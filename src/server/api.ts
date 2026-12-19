@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIPv4 } from 'node:net';
 import type { ActiveKeyboardLightingSession, CommandMemberStatus, CommandResult, CommandTarget, Device, DeviceCommand, Group, GroupMember, KeyboardLightingPreset, LightingCommand, LightingState, MixedCommandResult, OperationTarget, PeripheralCapabilities, PeripheralDiscoveryCandidate, PeripheralRegistration, Preferences, Preset, RgbColor, RgbPreset } from '../shared/contracts.js';
 import { ghoulMk2Capabilities, verifiedLampCapabilities, type DeviceAlias } from '../shared/capabilities.js';
+import { keyboardSoftwareEffects } from '../shared/keyboard-lighting.js';
 import { ApiError } from './api-errors.js';
 import {
   isEmptyObject,
@@ -261,7 +262,7 @@ function publicPeripheralCapabilities(softwareEffectsAvailable: boolean): Periph
     ...ghoulMk2Capabilities,
     ...(softwareEffectsAvailable && {
       rgb: { ...ghoulMk2Capabilities.rgb, sustained: true },
-      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'],
+      softwareEffects: keyboardSoftwareEffects,
       softwareBrightness: true,
       softwareSpeed: true,
     }),

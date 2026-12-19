@@ -22,7 +22,7 @@ const rangedKeyboard: PeripheralRegistration = {
 };
 const softwareKeyboard: PeripheralRegistration = {
   ...rangedKeyboard,
-  capabilities: { ...rangedKeyboard.capabilities, softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'], softwareBrightness: true, softwareSpeed: true },
+  capabilities: { ...rangedKeyboard.capabilities, softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle'], softwareBrightness: true, softwareSpeed: true },
 };
 const action = { type: 'color', color } as const;
 const target = { type: 'keyboard', keyboardId: keyboard.id } as const;
@@ -133,6 +133,20 @@ test('keeps previews passive and coalesces explicit effect selections', async ()
     mode: 'effect', effect: { effect: 'shimmer', colors: [color], brightnessPercent: 100, speed: 5 },
   });
   expect(onApplyLighting).toHaveBeenCalledTimes(1);
+  vi.useRealTimers();
+});
+
+test.each(['Fire', 'Sparkle'] as const)('selects and applies %s with a single chosen color', async label => {
+  vi.useFakeTimers();
+  const onApplyLighting = vi.fn(async () => {});
+  render(<KeyboardControls keyboard={softwareKeyboard} presets={[]} sending={false} stale={false}
+    writesEnabled sustainedRgb {...callbacks} onApplyLighting={onApplyLighting} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Effects' }));
+  fireEvent.click(screen.getByRole('button', { name: label }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(onApplyLighting).toHaveBeenCalledWith(keyboard.id, {
+    mode: 'effect', effect: { effect: label.toLowerCase(), colors: [color], brightnessPercent: 100, speed: 5 },
+  });
   vi.useRealTimers();
 });
 

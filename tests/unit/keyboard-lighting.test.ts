@@ -37,9 +37,9 @@ test('accepts custom sequences from two through eight colors and software parame
   expect(isKeyboardLightingConfiguration(effect([red, blue], 50, 11))).toBe(false);
 });
 
-test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'] as const)(
+test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer', 'fire', 'sparkle'] as const)(
   'renders %s deterministically without black frames or out-of-range channels', effect => {
-    const colors = effect === 'breathing' || effect === 'pulse' || effect === 'shimmer' ? [blue] : [red, blue];
+    const colors = effect === 'breathing' || effect === 'pulse' || effect === 'shimmer' || effect === 'fire' || effect === 'sparkle' ? [blue] : [red, blue];
     const configuration = { mode: 'effect' as const, effect: { effect, colors, brightnessPercent: 1, speed: 10 } };
     const frames = [0, 100, 2_000, 8_000, 24_000].map(time => renderKeyboardLighting(configuration, time));
     expect(frames.every(frame => frame.red !== 0 || frame.green !== 0 || frame.blue !== 0)).toBe(true);
@@ -47,6 +47,19 @@ test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'
     expect(renderKeyboardLighting(configuration, 1_000)).toEqual(renderKeyboardLighting(configuration, 1_000));
   },
 );
+
+test('fire flickers irregularly and sparkle produces brief bright flashes', () => {
+  const configuration = (effect: 'fire' | 'sparkle', speed = 5) => ({
+    mode: 'effect' as const, effect: { effect, colors: [red], brightnessPercent: 100, speed },
+  });
+  const fire = Array.from({ length: 100 }, (_, i) => renderKeyboardLighting(configuration('fire'), i * 30));
+  const sparkle = Array.from({ length: 100 }, (_, i) => renderKeyboardLighting(configuration('sparkle'), i * 30));
+  expect(new Set(fire.map(frame => JSON.stringify(frame))).size).toBeGreaterThan(30);
+  expect(sparkle.filter(frame => frame.red > 180).length).toBeGreaterThan(0);
+  expect(sparkle.filter(frame => frame.red < 50).length).toBeGreaterThan(30);
+  expect(renderKeyboardLighting(configuration('fire', 1), 800)).not.toEqual(renderKeyboardLighting(configuration('fire', 10), 800));
+  expect(isKeyboardLightingConfiguration({ mode: 'effect', effect: { ...configuration('sparkle').effect, colors: [red, blue] } })).toBe(false);
+});
 
 test('interpolates palettes and custom sequences and scales brightness', () => {
   const cycle = { mode: 'effect' as const, effect: { effect: 'color-cycle' as const, colors: [red, blue], brightnessPercent: 100, speed: 1 } };

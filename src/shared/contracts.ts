@@ -169,7 +169,7 @@ export interface RgbPreset {
   readonly color: RgbColor;
 }
 
-export type KeyboardSoftwareEffect = 'rainbow' | 'breathing' | 'pulse' | 'color-cycle' | 'sequence' | 'shimmer';
+export type KeyboardSoftwareEffect = 'rainbow' | 'breathing' | 'pulse' | 'color-cycle' | 'sequence' | 'shimmer' | 'fire' | 'sparkle';
 
 export interface KeyboardEffectConfiguration {
   readonly effect: KeyboardSoftwareEffect;
