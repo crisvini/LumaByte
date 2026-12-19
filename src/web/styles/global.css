@@ -3183,7 +3183,7 @@ html {
     repeating-linear-gradient(0deg, transparent 0 7px, #26374e 7px 9px);
 }
 
-.keyboard-effect-card-art-rainbow { background: #f44361; animation: keyboard-effect-hue 5s linear infinite; }
+.keyboard-effect-card-art-rainbow { background: linear-gradient(90deg, red, yellow, lime, cyan, blue, magenta, red); animation: keyboard-rainbow 5s linear infinite; }
 .keyboard-effect-card-art-breathing { background: #5b8cff; animation: keyboard-effect-breathing 4s ease-in-out infinite; }
 .keyboard-effect-card-art-pulse { background: #b76deb; animation: keyboard-effect-pulse 2s ease-in-out infinite; }
 .keyboard-effect-card-art-color-cycle { background: #33a7bb; animation: keyboard-effect-hue 7s linear infinite; }
@@ -3215,7 +3215,7 @@ html {
 }
 
 .keyboard-effect-preview-rainbow {
-  animation: keyboard-effect-hue 5s linear infinite;
+  animation: keyboard-rainbow 5s linear infinite;
 }
 
 .keyboard-effect-preview-breathing {
@@ -3244,6 +3244,11 @@ html {
 
 .keyboard-effect-slider {
   margin: 0.75rem 0;
+}
+
+@keyframes keyboard-rainbow {
+  from { filter: hue-rotate(0deg); }
+  to { filter: hue-rotate(-360deg); }
 }
 
 @keyframes keyboard-effect-hue {

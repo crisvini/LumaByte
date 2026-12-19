@@ -36,7 +36,13 @@ export function keyboardLightingInitialColor(configuration: KeyboardLightingConf
   return configuration.effect.colors[0] ?? { red: 254, green: 0, blue: 0 };
 }
 
-/** Render one whole-board RGB value at the transport's measured cadence. */
+export function renderRainbowColumn(settings: KeyboardEffectConfiguration, elapsedMs: number, column: number): RgbColor {
+  const period = 18_000 - (settings.speed - 1) * 1_400;
+  const phase = column / 18 - (elapsedMs % period) / period;
+  return scaleNonblack(hsvToRgb(phase - Math.floor(phase)), settings.brightnessPercent / 100);
+}
+
+/** Render a uniform effect or the reference color for Rainbow. */
 export function renderKeyboardLighting(configuration: KeyboardLightingConfiguration, elapsedMs: number): RgbColor {
   if (configuration.mode === 'static') return configuration.color;
   const settings = configuration.effect;
@@ -46,11 +52,8 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
   let level = settings.brightnessPercent / 100;
 
   switch (settings.effect) {
-    case 'rainbow': {
-      const hue = (elapsed / (18_000 - (speed - 1) * 1_400)) % 1;
-      color = hsvToRgb(hue);
-      break;
-    }
+    case 'rainbow':
+      return renderRainbowColumn(settings, elapsed, 0);
     case 'breathing': {
       const phase = (elapsed / (10_000 - (speed - 1) * 750)) % 1;
       level *= 0.06 + 0.94 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));

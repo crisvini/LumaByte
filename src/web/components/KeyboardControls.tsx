@@ -79,7 +79,7 @@ interface KeyboardControlsProps {
 }
 
 const effectLabels: Readonly<Record<KeyboardSoftwareEffect, string>> = {
-  rainbow: 'Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence', shimmer: 'Shimmer', fire: 'Fire', sparkle: 'Sparkle',
+  rainbow: 'Rainbow', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence', shimmer: 'Shimmer', fire: 'Fire', sparkle: 'Sparkle',
 };
 
 function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly RgbColor[], brightnessPercent: number, speed: number): KeyboardLightingConfiguration {
@@ -89,7 +89,7 @@ function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly Rg
 function previewFor(configuration: KeyboardLightingConfiguration): string {
   if (configuration.mode === 'static') return formatHexColor(configuration.color);
   return configuration.effect.effect === 'rainbow'
-    ? '#ff334f'
+    ? 'linear-gradient(90deg, red, yellow, lime, cyan, blue, magenta, red)'
     : formatHexColor(configuration.effect.colors[0]!);
 }
 
@@ -309,7 +309,7 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
         {mode === 'effects' && softwareEffects.length > 0 ? (
           <>
             <div className="control-section-heading"><h3 id={`${id}-color-title`}>LumaByte software effects</h3><Tag variant="filled">Preview</Tag></div>
-            <p className="secondary-copy">Custom effects change the whole board together. Native and per-key effects are not yet available.</p>
+            <p className="secondary-copy">Rainbow moves a continuous spectrum from left to right. Native and per-key effects are not yet available.</p>
             <div className="keyboard-effect-gallery" role="group" aria-label="Software effects">
               {softwareEffects.map(effect => {
                 const active = activeSession?.configuration.mode === 'effect' && activeSession.configuration.effect.effect === effect;
@@ -488,7 +488,7 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
         {error && <Alert type="error" showIcon title={mode === 'effects' ? 'Lighting request failed' : 'Color request failed'} description={error} />}
         {sustainedRgb && lightingSelection && !activeSession && <Typography.Text type="secondary">Saved configuration is available. Apply it to send a new command; startup and reconnection never replay lighting writes.</Typography.Text>}
         {activeSession && <Alert showIcon type="success" title={activeSession.status === 'active' ? 'Lighting session active' : 'Starting lighting session'}
-          description={`${formatHexColor(activeSession.currentColor)} · ${activeSession.framesAcknowledged} frames and ${activeSession.reportsAcknowledged} protocol acknowledgements. Physical color readback is unavailable.`} />}
+          description={`${activeSession.configuration.mode === 'effect' && activeSession.configuration.effect.effect === 'rainbow' ? 'Rainbow' : formatHexColor(activeSession.currentColor)} · ${activeSession.framesAcknowledged} frames and ${activeSession.reportsAcknowledged} protocol acknowledgements. Physical color readback is unavailable.`} />}
       </section>
 
       <Divider />

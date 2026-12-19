@@ -1,3 +1,5 @@
+import type { GhoulMk2RainbowFrame } from './ghoul-mk2-rainbow.js';
+
 export interface GhoulMk2Rgb {
   readonly r: number;
   readonly g: number;
@@ -95,7 +97,7 @@ export function formatGhoulMk2Rgb(rgb: GhoulMk2Rgb): string {
   return `#${hexByte(rgb.r)}${hexByte(rgb.g)}${hexByte(rgb.b)}`;
 }
 
-export function buildGhoulMk2RgbFrame(value: unknown): {
+export function buildGhoulMk2RgbFrame(value: unknown, rainbow?: GhoulMk2RainbowFrame): {
   readonly requestedRgb: GhoulMk2Rgb;
   readonly encodedRgb: GhoulMk2Rgb;
   readonly bytes: Uint8Array;
@@ -107,9 +109,10 @@ export function buildGhoulMk2RgbFrame(value: unknown): {
   for (let slot = 0; slot < RGB_SLOT_COUNT; slot += 1) {
     if ((CAPTURED_ACTIVE_SLOT_MASK[slot >>> 3]! & (1 << (slot & 7))) === 0) continue;
     const offset = slot * RGB_CHANNEL_BYTES;
-    payload[offset] = rgb.r;
-    payload[offset + 1] = rgb.g;
-    payload[offset + 2] = rgb.b;
+    const color = rainbow ? validateGhoulMk2Rgb(rainbow.colorAt(slot)) : rgb;
+    payload[offset] = color.r;
+    payload[offset + 1] = color.g;
+    payload[offset + 2] = color.b;
   }
 
   const reports: Uint8Array[] = [];

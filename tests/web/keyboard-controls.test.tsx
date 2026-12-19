@@ -123,7 +123,7 @@ test('keeps previews passive and coalesces explicit effect selections', async ()
     writesEnabled sustainedRgb {...callbacks} onApplyLighting={onApplyLighting} />);
   fireEvent.click(screen.getByRole('radio', { name: 'Effects' }));
   expect(screen.getByRole('img', { name: /passive whole-board color preview; no device command sent/i })).toBeVisible();
-  expect(screen.getByText(/Custom effects change the whole board/)).toBeVisible();
+  expect(screen.getByText(/Rainbow moves a continuous spectrum/)).toBeVisible();
   expect(onApplyLighting).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Pulse' }));
   fireEvent.click(screen.getByRole('button', { name: 'Shimmer' }));

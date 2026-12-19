@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { GhoulMk2RainbowFrame } from './ghoul-mk2-rainbow.js';
 import type { PeripheralCapabilities } from '../../shared/contracts.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
 import {
@@ -942,15 +943,19 @@ export class PeripheralManager {
           frameStartedAt + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS,
           operation.deadlineAt,
         );
-        let frameColor: GhoulMk2Rgb;
+        let frame: ReturnType<typeof buildGhoulMk2RgbFrame>;
         try {
-          frameColor = normalizeGhoulMk2Rgb(operation.renderFrame?.(Math.max(0, frameStartedAt - operation.startMonotonic)) ?? operation.requestedRgb);
-          this.validateSupportedRgb(frameColor);
+          const rendered = operation.renderFrame?.(Math.max(0, frameStartedAt - operation.startMonotonic)) ?? operation.requestedRgb;
+          if (rendered instanceof GhoulMk2RainbowFrame) {
+            for (const column of rendered.columns) this.validateSupportedRgb(column);
+            frame = buildGhoulMk2RgbFrame(rendered.columns[1], rendered);
+          } else {
+            frame = buildGhoulMk2RgbFrame(this.validateSupportedRgb(rendered));
+          }
         } catch (error) {
           throw operationFailure(protocolOperationError(error));
         }
-        const frame = buildGhoulMk2RgbFrame(frameColor);
-        operation.encodedRgb = frameColor;
+        operation.encodedRgb = frame.encodedRgb;
         const replyValidator = new GhoulMk2FrameReplyValidator();
         operation.currentFrameReportsSubmitted = 0;
         frameReportsAcknowledgedBeforeStart = operation.reportsAcknowledged;

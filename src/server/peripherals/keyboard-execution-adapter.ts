@@ -1,4 +1,5 @@
 ﻿import { randomUUID } from 'node:crypto';
+import { GhoulMk2RainbowFrame } from './ghoul-mk2-rainbow.js';
 import type { ActiveKeyboardLightingSession, KeyboardLightingConfiguration, PeripheralSubsystemStatus, RgbColor } from '../../shared/contracts.js';
 import { keyboardLightingInitialColor, isKeyboardLightingConfiguration, renderKeyboardLighting } from '../../shared/keyboard-lighting.js';
 import { ghoulMk2Capabilities, peripheralSupportsRgb } from '../../shared/capabilities.js';
@@ -243,6 +244,9 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
           onProgress: progress,
           ...(configuration.mode === 'effect' && {
             renderFrame: elapsedMs => {
+              if (configuration.effect.effect === 'rainbow') {
+                return new GhoulMk2RainbowFrame(configuration.effect, elapsedMs);
+              }
               const rendered = renderKeyboardLighting(configuration, elapsedMs);
               return { r: rendered.red, g: rendered.green, b: rendered.blue };
             },

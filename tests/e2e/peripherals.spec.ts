@@ -193,7 +193,7 @@ test('keeps Stage 8 effect previews passive and exposes the complete responsive 
   await expect(sliders.nth(1)).toHaveAttribute('aria-valuemax', '10');
 
   const gallery = panel.getByRole('group', { name: 'Software effects' });
-  for (const effect of ['Hue Cycle', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence', 'Shimmer']) {
+  for (const effect of ['Rainbow', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence', 'Shimmer']) {
     await expect(gallery.getByRole('button', { name: effect })).toBeVisible();
   }
   await gallery.getByRole('button', { name: 'Custom Sequence' }).click();
