@@ -23,6 +23,7 @@ import { toPeripheralErrorCode } from './peripherals/types.js';
 
 const boundedRgbProfile = Object.freeze({ maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 1_200 });
 const sustainedRgbProfile = Object.freeze({ maxOperationDurationMs: 3_000, maxFrames: 2, frameSchedulingIntervalMs: 100, sustained: true });
+const developmentRgbProfile = Object.freeze({ ...sustainedRgbProfile, frameSchedulingIntervalMs: 30 });
 
 function peripheralFailureStatus(error: unknown, writesEnabled: boolean, boundedContinuousRgb: boolean): PeripheralSubsystemStatus {
   const code = toPeripheralErrorCode(error);
@@ -112,6 +113,7 @@ async function main(): Promise<void> {
     const writesEnabled = peripheralMode === 'temporary-rgb' || peripheralMode === 'qualified-rgb' || peripheralMode === 'advanced-lighting';
     const boundedContinuousRgb = peripheralMode === 'qualified-rgb';
     const sustainedRgb = peripheralMode === 'advanced-lighting';
+    const activeRgbProfile = configuration.mode === 'development' ? developmentRgbProfile : sustainedRgbProfile;
     if (peripheralMode !== 'disabled') {
       peripheralStatus = {
         state: process.platform === 'win32' ? 'initializing' : 'hardware-communication-failure',
@@ -137,14 +139,14 @@ async function main(): Promise<void> {
               transport,
               rgbCapabilities: ghoulMk2Capabilities.rgb,
               ...(boundedContinuousRgb && { continuousRgbConfiguration: boundedRgbProfile }),
-              ...(sustainedRgb && { continuousRgbConfiguration: sustainedRgbProfile }),
+              ...(sustainedRgb && { continuousRgbConfiguration: activeRgbProfile }),
               onStateChange: snapshot => nextKeyboard?.onSnapshot(snapshot),
             });
             nextKeyboard = new KeyboardExecutionAdapter(manager, transport, key, () => store!.snapshot.peripherals, {
               writesEnabled,
               boundedContinuousRgb,
               sustainedRgb,
-              ...(sustainedRgb && { frameSchedulingIntervalMs: sustainedRgbProfile.frameSchedulingIntervalMs }),
+              ...(sustainedRgb && { frameSchedulingIntervalMs: activeRgbProfile.frameSchedulingIntervalMs }),
               ...(sustainedRgb && { saveColor: async (keyboardId: string, color: import('../shared/contracts.js').RgbColor) => {
                 await store!.update(snapshot => {
                   if (!snapshot.peripherals.some(item => item.id === keyboardId)) throw new Error('Keyboard unavailable');

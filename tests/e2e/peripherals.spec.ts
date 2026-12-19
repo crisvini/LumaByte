@@ -67,6 +67,17 @@ async function fixture(page: Page, initial: Partial<StateResponse> = {}) {
       update({ rgbPresets: state.rgbPresets.map(item => item.id === id ? { ...item, name: body.name } : item) });
       return reply(route, 200, state.rgbPresets.find(item => item.id === id));
     }
+    if (path === `/api/v1/peripherals/${keyboard.id}/lighting` && method === 'POST') {
+      const configuration = request.postDataJSON();
+      commands.push(configuration);
+      const result: MixedCommandResult = {
+        operationId: `fixture-lighting-${commands.length}`, status: 'requested', acceptedAt: '2026-12-17T09:00:00Z',
+        target: { type: 'keyboard', keyboardId: keyboard.id }, action: { type: 'keyboard-lighting', configuration },
+        members: [{ member: { type: 'keyboard', id: keyboard.id }, status: 'requested', observation: { status: 'unknown' } }],
+      };
+      update({ peripheralCommands: [...state.peripheralCommands, result] });
+      return reply(route, 202, { commandId: result.operationId, result });
+    }
     if (path === '/api/v1/commands') {
       const body = request.postDataJSON() as Pick<MixedCommandResult, 'target' | 'action'>;
       commands.push(body);
@@ -153,7 +164,7 @@ test('keeps Stage 8 effect previews passive and exposes the complete responsive 
     capabilities: {
       ...capabilities,
       rgb: { ...capabilities.rgb, sustained: true },
-      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'],
+      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'],
       softwareBrightness: true,
       softwareSpeed: true,
     },
@@ -181,14 +192,11 @@ test('keeps Stage 8 effect previews passive and exposes the complete responsive 
   await expect(sliders.nth(1)).toHaveAttribute('aria-valuemin', '1');
   await expect(sliders.nth(1)).toHaveAttribute('aria-valuemax', '10');
 
-  await panel.getByLabel('Effect', { exact: true }).click();
-  const dropdown = page.locator('.ant-select-dropdown:visible');
-  const options = dropdown.locator('.ant-select-item-option');
-  await expect(options).toHaveCount(5);
-  for (const effect of ['Rainbow', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence']) {
-    await expect(options.filter({ hasText: effect })).toHaveCount(1);
+  const gallery = panel.getByRole('group', { name: 'Software effects' });
+  for (const effect of ['Hue Cycle', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence', 'Shimmer']) {
+    await expect(gallery.getByRole('button', { name: effect })).toBeVisible();
   }
-  await options.filter({ hasText: 'Custom Sequence' }).click();
+  await gallery.getByRole('button', { name: 'Custom Sequence' }).click();
   const colors = panel.locator('[aria-label="Effect colors"] .keyboard-effect-color');
   await expect(colors).toHaveCount(2);
   for (let count = 2; count < 8; count += 1) await panel.getByRole('button', { name: 'Add current color' }).click();
@@ -203,8 +211,7 @@ test('keeps Stage 8 effect previews passive and exposes the complete responsive 
   await page.getByRole('button', { name: 'Controls', exact: true }).click();
   const mobilePanel = page.getByRole('dialog', { name: 'Keyboard controls' });
   await mobilePanel.getByText('Effects', { exact: true }).click();
-  await expect(mobilePanel.getByRole('button', { name: 'Apply effect' })).toHaveCSS('height', '44px');
-  expect(api.commands).toEqual([]);
+  await expect(mobilePanel.getByRole('group', { name: 'Software effects' })).toBeVisible();
   expect(api.metadata).toEqual([]);
 });
 

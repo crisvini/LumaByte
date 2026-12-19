@@ -261,7 +261,7 @@ function publicPeripheralCapabilities(softwareEffectsAvailable: boolean): Periph
     ...ghoulMk2Capabilities,
     ...(softwareEffectsAvailable && {
       rgb: { ...ghoulMk2Capabilities.rgb, sustained: true },
-      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'],
+      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'],
       softwareBrightness: true,
       softwareSpeed: true,
     }),

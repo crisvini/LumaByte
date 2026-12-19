@@ -1,4 +1,4 @@
-import { Alert, Button, Card, ColorPicker, Divider, Empty, Input, InputNumber, Segmented, Select, Slider, Tag, Typography } from 'antd';
+import { Alert, Button, Card, ColorPicker, Divider, Empty, Input, InputNumber, Segmented, Slider, Tag, Typography } from 'antd';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { ActiveKeyboardLightingSession, KeyboardLightingConfiguration, KeyboardLightingPreset, KeyboardLightingSelection, KeyboardSoftwareEffect, PeripheralRegistration, RgbColor, RgbPreset } from '../../shared/contracts.js';
 import { isKeyboardLightingConfiguration } from '../../shared/keyboard-lighting.js';
@@ -79,7 +79,7 @@ interface KeyboardControlsProps {
 }
 
 const effectLabels: Readonly<Record<KeyboardSoftwareEffect, string>> = {
-  rainbow: 'Whole-board Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence',
+  rainbow: 'Hue Cycle', breathing: 'Breathing', pulse: 'Pulse', 'color-cycle': 'Color Cycle', sequence: 'Custom Sequence', shimmer: 'Shimmer',
 };
 
 function effectConfiguration(effect: KeyboardSoftwareEffect, colors: readonly RgbColor[], brightnessPercent: number, speed: number): KeyboardLightingConfiguration {
@@ -111,16 +111,32 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
   const saveButton = useRef<HTMLButtonElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLElement>(null);
+  const effectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingEffect = useRef<KeyboardLightingConfiguration | undefined>(undefined);
+  const effectRequest = useRef<Promise<void> | undefined>(undefined);
+  const effectAvailable = useRef(false);
+  const effectApply = useRef(onApplyLighting);
   const available = !stale && keyboardConnected(keyboard);
   const busy = sending || (!sustainedRgb && Boolean(activity?.active));
   const softwareEffects = keyboard.capabilities.softwareEffects ?? [];
+  effectAvailable.current = available && writesEnabled && sustainedRgb;
+  effectApply.current = onApplyLighting;
   const currentLighting = mode === 'static' ? { mode: 'static' as const, color: draft.preview }
     : effectConfiguration(selectedEffect, effectColors, brightnessPercent, speed);
   const currentLightingValid = !draft.invalid && isKeyboardLightingConfiguration(currentLighting);
   const savedSelection = JSON.stringify(lightingSelection ?? null);
 
   useEffect(() => {
-    if (!lightingSelection) return;
+    effectAvailable.current = available && writesEnabled && sustainedRgb;
+    return () => {
+      if (effectTimer.current) clearTimeout(effectTimer.current);
+      pendingEffect.current = undefined;
+      effectAvailable.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!lightingSelection || effectRequest.current || pendingEffect.current) return;
     if (lightingSelection.configuration.mode === 'static') {
       setDraft(colorDraft(lightingSelection.configuration.color));
       setMode('static');
@@ -154,7 +170,11 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
   const updateHex = (hex: string) => {
     const color = parseHexColor(hex);
     if (color && mode === 'effects') {
-      setEffectColors(current => current.map((item, index) => index === activeEffectColorIndex ? color : item));
+      const colors = effectColors.map((item, index) => index === activeEffectColorIndex ? color : item);
+      setEffectColors(colors);
+      scheduleEffect(effectConfiguration(selectedEffect, colors, brightnessPercent, speed));
+    } else if (mode === 'effects') {
+      cancelPendingEffect();
     }
     setDraft(previous => color ? { ...colorDraft(color), hex } : { ...previous, hex, invalid: 'hex' });
   };
@@ -162,12 +182,17 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
   const updateChannel = (channel: Channel, value: string) => {
     const rgb = { ...draft.rgb, [channel]: value };
     if (!channels.every(key => validChannel(rgb[key]))) {
+      if (mode === 'effects') cancelPendingEffect();
       setDraft(previous => ({ ...previous, rgb, invalid: 'rgb' }));
       return;
     }
     const color = { red: Number(rgb.red), green: Number(rgb.green), blue: Number(rgb.blue) };
     setDraft({ ...colorDraft(color), rgb });
-    if (mode === 'effects') setEffectColors(current => current.map((item, index) => index === activeEffectColorIndex ? color : item));
+    if (mode === 'effects') {
+      const colors = effectColors.map((item, index) => index === activeEffectColorIndex ? color : item);
+      setEffectColors(colors);
+      scheduleEffect(effectConfiguration(selectedEffect, colors, brightnessPercent, speed));
+    }
   };
 
   const apply = async () => {
@@ -186,13 +211,59 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
   };
 
   const applyEffect = async (configuration: KeyboardLightingConfiguration = currentLighting) => {
-    if (configuration.mode !== 'effect' || !isKeyboardLightingConfiguration(configuration) || !available || !writesEnabled || !sustainedRgb || busy) return;
+    if (configuration.mode !== 'effect' || !isKeyboardLightingConfiguration(configuration) || !available || !writesEnabled || !sustainedRgb) return;
     setError(null);
     try { await onApplyLighting(keyboard.id, configuration); }
     catch (requestError) { setError(peripheralError(requestError)); }
   };
 
+  function cancelPendingEffect() {
+    if (effectTimer.current) clearTimeout(effectTimer.current);
+    effectTimer.current = undefined;
+    pendingEffect.current = undefined;
+  }
+
+  function scheduleEffect(configuration: KeyboardLightingConfiguration) {
+    cancelPendingEffect();
+    if (!effectAvailable.current || !isKeyboardLightingConfiguration(configuration)) return;
+    pendingEffect.current = configuration;
+    effectTimer.current = setTimeout(() => {
+      effectTimer.current = undefined;
+      void drainEffects();
+    }, 250);
+  }
+
+  async function drainEffects() {
+    if (effectRequest.current || !pendingEffect.current || !effectAvailable.current) return;
+    const configuration = pendingEffect.current;
+    pendingEffect.current = undefined;
+    setError(null);
+    const request = effectApply.current(keyboard.id, configuration);
+    effectRequest.current = request;
+    try { await request; }
+    catch (requestError) {
+      pendingEffect.current = undefined;
+      setError(peripheralError(requestError));
+    } finally {
+      effectRequest.current = undefined;
+      if (pendingEffect.current && !effectTimer.current) void drainEffects();
+    }
+  }
+
+  async function stopLighting() {
+    cancelPendingEffect();
+    const request = effectRequest.current;
+    if (request) await request.catch(() => undefined);
+    if (onCancel) {
+      try { await onCancel(keyboard.id); }
+      catch (requestError) { setError(peripheralError(requestError)); }
+    }
+  }
+
   const applySavedConfiguration = async (configuration: KeyboardLightingConfiguration) => {
+    cancelPendingEffect();
+    const request = effectRequest.current;
+    if (request) await request.catch(() => undefined);
     setError(null);
     if (configuration.mode === 'static') {
       setMode('static');
@@ -232,24 +303,33 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
           block
           value={mode}
           options={[{ label: 'Static', value: 'static' }, { label: 'Effects', value: 'effects' }]}
-          onChange={value => setMode(value as 'static' | 'effects')}
+          onChange={value => { cancelPendingEffect(); setMode(value as 'static' | 'effects'); }}
           aria-label="Keyboard lighting mode"
         />}
         {mode === 'effects' && softwareEffects.length > 0 ? (
           <>
             <div className="control-section-heading"><h3 id={`${id}-color-title`}>LumaByte software effects</h3><Tag variant="filled">Preview</Tag></div>
-            <p className="secondary-copy">Effects change color across the whole board using the qualified 100 ms USB cadence. These custom effects do not reproduce the manufacturer's native patterns. Per-key traveling patterns, native effects, and hardware brightness controls are not qualified.</p>
-            <label htmlFor={`${id}-effect`}>Effect</label>
-            <Select
-              id={`${id}-effect`}
-              value={selectedEffect}
-              options={softwareEffects.map(effect => ({ value: effect, label: effectLabels[effect] }))}
-              onChange={(value: KeyboardSoftwareEffect) => {
-                setSelectedEffect(value);
-                if ((value === 'color-cycle' || value === 'sequence') && effectColors.length < 2) setEffectColors([draft.preview, { red: 0, green: 88, blue: 255 }]);
-                if ((value === 'breathing' || value === 'pulse') && effectColors.length !== 1) setEffectColors([effectColors[0] ?? draft.preview]);
-              }}
-            />
+            <p className="secondary-copy">Custom effects change the whole board together. Native and per-key effects are not yet available.</p>
+            <div className="keyboard-effect-gallery" role="group" aria-label="Software effects">
+              {softwareEffects.map(effect => {
+                const active = activeSession?.configuration.mode === 'effect' && activeSession.configuration.effect.effect === effect;
+                return <button key={effect} type="button" className={`keyboard-effect-card${selectedEffect === effect ? ' is-selected' : ''}${active ? ' is-active' : ''}`}
+                  aria-pressed={selectedEffect === effect} disabled={!available || !writesEnabled || !sustainedRgb || (sending && !effectRequest.current)}
+                  onClick={() => {
+                    let colors = effectColors;
+                    if ((effect === 'color-cycle' || effect === 'sequence') && colors.length < 2) colors = [draft.preview, { red: 0, green: 88, blue: 255 }];
+                    if ((effect === 'breathing' || effect === 'pulse' || effect === 'shimmer') && colors.length !== 1) colors = [colors[0] ?? draft.preview];
+                    setSelectedEffect(effect);
+                    setEffectColors(colors);
+                    setActiveEffectColorIndex(0);
+                    if (colors[0]) setDraft(colorDraft(colors[0]));
+                    scheduleEffect(effectConfiguration(effect, colors, brightnessPercent, speed));
+                  }}>
+                  <span className={`keyboard-effect-card-art keyboard-effect-card-art-${effect}`} aria-hidden="true" />
+                  <span>{effectLabels[effect]}</span>{active && <span className="keyboard-effect-card-active">Active</span>}
+                </button>;
+              })}
+            </div>
             <div className={`keyboard-effect-preview keyboard-effect-preview-${selectedEffect}`} style={{ background: previewFor(currentLighting) }} role="img" aria-label={`${effectLabels[selectedEffect]} passive whole-board color preview; no device command sent`} />
             {selectedEffect !== 'rainbow' && <>
               <div className="keyboard-effect-colors" aria-label="Effect colors">
@@ -261,13 +341,17 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
                   </Button>
                   {(selectedEffect === 'color-cycle' || selectedEffect === 'sequence') && effectColors.length > 2 &&
                     <Button size="small" aria-label={`Remove color ${index + 1}`} onClick={() => {
-                      setEffectColors(current => current.filter((_, item) => item !== index));
+                      const colors = effectColors.filter((_, item) => item !== index);
+                      setEffectColors(colors);
+                      scheduleEffect(effectConfiguration(selectedEffect, colors, brightnessPercent, speed));
                       setActiveEffectColorIndex(current => current >= effectColors.length - 1 ? 0 : current > index ? current - 1 : current);
                     }}>Remove</Button>}
                 </span>)}
                 {(selectedEffect === 'color-cycle' || selectedEffect === 'sequence') && effectColors.length < 8 &&
                   <Button onClick={() => {
-                    setEffectColors(current => [...current, draft.preview]);
+                    const colors = [...effectColors, draft.preview];
+                    setEffectColors(colors);
+                    scheduleEffect(effectConfiguration(selectedEffect, colors, brightnessPercent, speed));
                     setActiveEffectColorIndex(effectColors.length);
                   }}>Add current color</Button>}
               </div>
@@ -279,7 +363,9 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
                     const selected = parseHexColor(color.toHexString());
                     if (!selected) return;
                     setDraft(colorDraft(selected));
-                    setEffectColors(current => current.map((item, index) => index === activeEffectColorIndex ? selected : item));
+                    const colors = effectColors.map((item, index) => index === activeEffectColorIndex ? selected : item);
+                    setEffectColors(colors);
+                    scheduleEffect(effectConfiguration(selectedEffect, colors, brightnessPercent, speed));
                   }}
                 >
                   <Button aria-expanded={pickerOpen}><span className="color-picker-swatch" style={{ backgroundColor: formatHexColor(draft.preview) }} aria-hidden="true" />Choose effect color</Button>
@@ -304,18 +390,17 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
             </>}
             <div className="keyboard-effect-slider">
               <label htmlFor={`${id}-brightness`}>Software brightness · {brightnessPercent}%</label>
-              <Slider id={`${id}-brightness`} min={1} max={100} value={brightnessPercent} onChange={value => { if (typeof value === 'number') setBrightnessPercent(value); }} />
+              <Slider id={`${id}-brightness`} min={1} max={100} value={brightnessPercent} onChange={value => { if (typeof value === 'number') { setBrightnessPercent(value); scheduleEffect(effectConfiguration(selectedEffect, effectColors, value, speed)); } }} />
               <label htmlFor={`${id}-speed`}>Effect speed · {speed}</label>
-              <Slider id={`${id}-speed`} min={1} max={10} value={speed} onChange={value => { if (typeof value === 'number') setSpeed(value); }} />
+              <Slider id={`${id}-speed`} min={1} max={10} value={speed} onChange={value => { if (typeof value === 'number') { setSpeed(value); scheduleEffect(effectConfiguration(selectedEffect, effectColors, brightnessPercent, value)); } }} />
             </div>
-            <Button type="primary" block disabled={!currentLightingValid || !available || !writesEnabled || busy || !sustainedRgb ||
-              ((selectedEffect === 'color-cycle' || selectedEffect === 'sequence') && effectColors.length < 2)}
-              loading={sending} onClick={() => void applyEffect()}>Apply effect</Button>
-            {(activeSession || activity?.active) && onCancel && <Button block danger onClick={() => void onCancel(keyboard.id)}>Stop lighting</Button>}
+            <p className="secondary-copy">Select an effect or adjust its settings to apply. Preview alone sends no command.</p>
+            {(activeSession || activity?.active || sending) && onCancel && <Button block danger onClick={() => void stopLighting()}>Stop lighting</Button>}
           </>
         ) : (
           <>
         <div className="control-section-heading"><h3 id={`${id}-color-title`}>{sustainedRgb ? 'Static color' : 'Temporary color'}</h3><Tag variant="filled">Preview</Tag></div>
+        <div className="keyboard-effect-preview" style={{ background: formatHexColor(draft.preview) }} role="img" aria-label="Passive whole-board color preview; no device command sent" />
         {sustainedRgb && <p className="secondary-copy">Color remains active while LumaByte is running and the keyboard stays connected.</p>}
         {boundedContinuousRgb && <p className="secondary-copy">Applying color sends up to two frames for no more than 3 seconds. You can cancel while it is active.</p>}
         <div className="color-picker-row">
@@ -395,7 +480,7 @@ export function KeyboardControls({ keyboard, activity, activeSession, lightingSe
               `${formatHexColor(draft.preview)} is supported for ${sustainedRgb ? 'sustained RGB' : 'temporary RGB'}.`}
         </div>
         <Button type="primary" block disabled={!canApply} loading={sending} onClick={() => void apply()}>{sustainedRgb ? 'Apply color' : 'Apply temporary color'}</Button>
-        {(boundedContinuousRgb || sustainedRgb) && (activeSession || activity?.active) && onCancel && <Button block danger onClick={() => void onCancel(keyboard.id)}>{sustainedRgb ? 'Stop lighting' : 'Cancel temporary color'}</Button>}
+        {(boundedContinuousRgb || sustainedRgb) && (activeSession || activity?.active) && onCancel && <Button block danger onClick={() => void stopLighting()}>{sustainedRgb ? 'Stop lighting' : 'Cancel temporary color'}</Button>}
           </>
         )}
         {error && <Alert type="error" showIcon title={mode === 'effects' ? 'Lighting request failed' : 'Color request failed'} description={error} />}

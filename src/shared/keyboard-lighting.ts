@@ -1,6 +1,6 @@
 import type { KeyboardEffectConfiguration, KeyboardLightingConfiguration, RgbColor } from './contracts.js';
 
-const effects = new Set(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence']);
+const effects = new Set(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer']);
 
 function isColor(value: unknown): value is RgbColor {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -25,7 +25,7 @@ export function isKeyboardLightingConfiguration(value: unknown): value is Keyboa
       Number(effect.brightnessPercent) < 1 || Number(effect.brightnessPercent) > 100 ||
       !Number.isInteger(effect.speed) || Number(effect.speed) < 1 || Number(effect.speed) > 10) return false;
   if ((effect.effect === 'color-cycle' || effect.effect === 'sequence') && effect.colors.length < 2) return false;
-  if ((effect.effect === 'breathing' || effect.effect === 'pulse') && effect.colors.length !== 1) return false;
+  if ((effect.effect === 'breathing' || effect.effect === 'pulse' || effect.effect === 'shimmer') && effect.colors.length !== 1) return false;
   return true;
 }
 
@@ -35,7 +35,7 @@ export function keyboardLightingInitialColor(configuration: KeyboardLightingConf
   return configuration.effect.colors[0] ?? { red: 254, green: 0, blue: 0 };
 }
 
-/** Render one whole-board RGB value. Call once for each measured 100 ms transport slot. */
+/** Render one whole-board RGB value at the transport's measured cadence. */
 export function renderKeyboardLighting(configuration: KeyboardLightingConfiguration, elapsedMs: number): RgbColor {
   if (configuration.mode === 'static') return configuration.color;
   const settings = configuration.effect;
@@ -60,6 +60,12 @@ export function renderKeyboardLighting(configuration: KeyboardLightingConfigurat
       const phase = (elapsed / (8_000 - (speed - 1) * 600)) % 1;
       const wave = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
       level *= 0.08 + 0.92 * wave * wave;
+      color = settings.colors[0]!;
+      break;
+    }
+    case 'shimmer': {
+      const time = elapsed * (0.45 + speed * 0.075) / 1000;
+      level *= 0.76 + 0.15 * Math.sin(time * 2.4) + 0.09 * Math.sin(time * 5.3 + 0.7);
       color = settings.colors[0]!;
       break;
     }

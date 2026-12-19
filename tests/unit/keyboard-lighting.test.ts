@@ -37,9 +37,9 @@ test('accepts custom sequences from two through eight colors and software parame
   expect(isKeyboardLightingConfiguration(effect([red, blue], 50, 11))).toBe(false);
 });
 
-test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'] as const)(
+test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'] as const)(
   'renders %s deterministically without black frames or out-of-range channels', effect => {
-    const colors = effect === 'breathing' || effect === 'pulse' ? [blue] : [red, blue];
+    const colors = effect === 'breathing' || effect === 'pulse' || effect === 'shimmer' ? [blue] : [red, blue];
     const configuration = { mode: 'effect' as const, effect: { effect, colors, brightnessPercent: 1, speed: 10 } };
     const frames = [0, 100, 2_000, 8_000, 24_000].map(time => renderKeyboardLighting(configuration, time));
     expect(frames.every(frame => frame.red !== 0 || frame.green !== 0 || frame.blue !== 0)).toBe(true);

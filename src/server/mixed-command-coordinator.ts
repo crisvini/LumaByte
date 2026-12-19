@@ -441,7 +441,7 @@ export class MixedCommandCoordinator {
           },
           effects: false as const,
           ...(runtime.sustainedRgb && {
-            softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'] as const,
+            softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence', 'shimmer'] as const,
             softwareBrightness: true,
             softwareSpeed: true,
           }),

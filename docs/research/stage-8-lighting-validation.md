@@ -1,5 +1,11 @@
 # Stage 8 lighting investigation
 
+## Development candidate: short throughput and slot investigation
+
+A new offline pass reconstructed all 1,006 complete RGB frames in the previously captured GHOUL startup traffic. Every frame had more than one nonblack slot value; all preserved the previously observed 119-active-slot mask, and one contained 23 distinct active-slot colors. This establishes nonuniform host payloads, not a physical key-to-slot map or visual confirmation of an independently addressed key. The captured configuration write and its safe restoration remain unqualified.
+
+Short identity-bound static RGB runs sent seven serial reports with correlated replies per frame. The measured results were 9.06 FPS at a 100 ms interval, 31.62 FPS at 30 ms (110 frames, no missed slots), and 31.52 FPS at 20 ms (110 frames, one missed slot). At 30 ms, mean serial transmission was 14.37 ms per frame and the connectivity poll averaged 0.69 ms. A separate 30 ms Shimmer run produced 109 complete frames at 31.24 FPS with no missed slots or transport errors. These runs lasted only a few seconds each, establish protocol progress rather than visual output, and do not establish maximum sustainable throughput. Development uses 30 ms; production remains at 100 ms. No native configuration command was sent.
+
 ## Current status
 
 Phase 8.2 implementation is complete. Phase 8.3 automated validation, the 60-minute production Session 0 software-lighting soak, and the production API/UI protocol checks passed; the candidate is deployed through the preserved Password/AtLogon task. Stage 8 is not fully accepted because no owner visual/typing observations were reported during the Stage 8 production operations and a physical unplug/reconnect was not performed. Native configuration commands remain unqualified. See the [consolidated Stage 8 release evidence](stage-8-release-validation.md).
