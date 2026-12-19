@@ -14,6 +14,7 @@ export interface KeyboardExecutionAdapterOptions {
   readonly writesEnabled?: boolean;
   readonly boundedContinuousRgb?: boolean;
   readonly sustainedRgb?: boolean;
+  readonly frameSchedulingIntervalMs?: number;
   readonly saveColor?: (peripheralId: string, color: import('../../shared/contracts.js').RgbColor) => Promise<void>;
 }
 
@@ -36,6 +37,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
   private sustainedRequest = 0;
   private sustainedHandoff: Promise<void> = Promise.resolve();
   private readonly saveColor: KeyboardExecutionAdapterOptions['saveColor'];
+  private readonly frameSchedulingIntervalMs: number;
   private readonly retryTimer: NodeJS.Timeout;
 
   constructor(
@@ -49,6 +51,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
     this.boundedContinuousRgb = options.boundedContinuousRgb ?? false;
     this.sustainedRgb = options.sustainedRgb ?? false;
     this.saveColor = options.saveColor;
+    this.frameSchedulingIntervalMs = options.frameSchedulingIntervalMs ?? 100;
     this.snapshot = manager.snapshot;
     transport.setIdentityBinding(key);
     this.retryTimer = setInterval(() => this.refreshIdentity(), 1_500);
@@ -227,6 +230,7 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
                 currentColor: result.encodedRgb ? { red: result.encodedRgb.r, green: result.encodedRgb.g, blue: result.encodedRgb.b } : color,
                 framesAcknowledged: result.framesAcknowledged,
                 reportsAcknowledged: result.reportsAcknowledged,
+                metrics: result.metrics,
               });
             } else if (this.activeSessions.get(peripheralId)?.operationId === sessionId) {
               this.activeSessions.delete(peripheralId);
@@ -255,6 +259,16 @@ export class KeyboardExecutionAdapter implements PeripheralExecutionPort {
             currentColor: color,
             framesAcknowledged: 0,
             reportsAcknowledged: 0,
+            metrics: {
+              frameSchedulingIntervalMs: this.frameSchedulingIntervalMs,
+              frameStartCount: 0,
+              missedFrameSlots: 0,
+              maximumStartLatenessMs: 0,
+              meanFrameIntervalMs: null,
+              minimumFrameIntervalMs: null,
+              maximumFrameIntervalMs: 0,
+              transportErrorCount: 0,
+            },
           });
         }
         releaseHandoff?.();

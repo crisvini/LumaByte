@@ -198,6 +198,17 @@ export interface KeyboardLightingSelection {
   readonly previousEffect?: KeyboardEffectConfiguration;
 }
 
+export interface KeyboardLightingSessionMetrics {
+  readonly frameSchedulingIntervalMs: number;
+  readonly frameStartCount: number;
+  readonly missedFrameSlots: number;
+  readonly maximumStartLatenessMs: number;
+  readonly meanFrameIntervalMs: number | null;
+  readonly minimumFrameIntervalMs: number | null;
+  readonly maximumFrameIntervalMs: number;
+  readonly transportErrorCount: number;
+}
+
 export interface ActiveKeyboardLightingSession {
   readonly keyboardId: string;
   readonly operationId: string;
@@ -207,6 +218,7 @@ export interface ActiveKeyboardLightingSession {
   readonly currentColor: RgbColor;
   readonly framesAcknowledged: number;
   readonly reportsAcknowledged: number;
+  readonly metrics?: KeyboardLightingSessionMetrics;
 }
 
 export type PhysicalObservation<T> =

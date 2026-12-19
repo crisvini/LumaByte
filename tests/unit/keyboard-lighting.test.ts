@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import type { RgbColor } from '../../src/shared/contracts.js';
 import { isKeyboardLightingConfiguration, renderKeyboardLighting } from '../../src/shared/keyboard-lighting.js';
 
 const blue = { red: 0, green: 0, blue: 255 } as const;
@@ -19,6 +20,21 @@ test('accepts only bounded, nonblack static and software effect configurations',
   expect(isKeyboardLightingConfiguration({
     mode: 'effect', effect: { effect: 'pulse', colors: [red], brightnessPercent: 0, speed: 5 },
   })).toBe(false);
+});
+
+test('accepts custom sequences from two through eight colors and software parameter bounds', () => {
+  const effect = (colors: readonly RgbColor[], brightnessPercent = 1, speed = 1) => ({
+    mode: 'effect' as const,
+    effect: { effect: 'sequence' as const, colors, brightnessPercent, speed },
+  });
+  expect(isKeyboardLightingConfiguration(effect([red, blue]))).toBe(true);
+  expect(isKeyboardLightingConfiguration(effect(Array.from({ length: 8 }, (_, index) => index % 2 ? blue : red), 100, 10))).toBe(true);
+  expect(isKeyboardLightingConfiguration(effect([red]))).toBe(false);
+  expect(isKeyboardLightingConfiguration(effect(Array.from({ length: 9 }, (_, index) => index % 2 ? blue : red)))).toBe(false);
+  expect(isKeyboardLightingConfiguration(effect([red, blue], 0, 5))).toBe(false);
+  expect(isKeyboardLightingConfiguration(effect([red, blue], 101, 5))).toBe(false);
+  expect(isKeyboardLightingConfiguration(effect([red, blue], 50, 0))).toBe(false);
+  expect(isKeyboardLightingConfiguration(effect([red, blue], 50, 11))).toBe(false);
 });
 
 test.each(['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'] as const)(

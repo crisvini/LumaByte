@@ -102,6 +102,7 @@ export interface ContinuousRgbOperationResult {
   readonly framesAttempted: number;
   readonly framesAcknowledged: number;
   readonly reportsAcknowledged: number;
+  readonly metrics?: import('../../shared/contracts.js').KeyboardLightingSessionMetrics;
   readonly startedAt: string | null;
   readonly endedAt: string | null;
   readonly transmissionEndedAt: string | null;
@@ -155,6 +156,14 @@ interface PendingContinuousRgbOperation {
   framesAttempted: number;
   framesAcknowledged: number;
   reportsAcknowledged: number;
+  frameStartCount: number;
+  missedFrameSlots: number;
+  maximumStartLatenessMs: number;
+  frameIntervalTotalMs: number;
+  minimumFrameIntervalMs: number | undefined;
+  maximumFrameIntervalMs: number;
+  lastFrameStartedAt: number | undefined;
+  transportErrorCount: number;
   encodedRgb: GhoulMk2Rgb | null;
   currentFrameReportsSubmitted: number;
   stopAfterFrame: boolean;
@@ -478,6 +487,14 @@ export class PeripheralManager {
       framesAttempted: 0,
       framesAcknowledged: 0,
       reportsAcknowledged: 0,
+      frameStartCount: 0,
+      missedFrameSlots: 0,
+      maximumStartLatenessMs: 0,
+      frameIntervalTotalMs: 0,
+      minimumFrameIntervalMs: undefined,
+      maximumFrameIntervalMs: 0,
+      lastFrameStartedAt: undefined,
+      transportErrorCount: 0,
       encodedRgb: null,
       currentFrameReportsSubmitted: 0,
       stopAfterFrame: false,
@@ -853,10 +870,12 @@ export class PeripheralManager {
 
         if (scheduledStartAt !== undefined) {
           const now = this.now();
-          if (scheduledStartAt <= now) {
-            const missedIntervals = Math.floor(
+          if (scheduledStartAt < now) {
+            const missedIntervals = Math.ceil(
               (now - scheduledStartAt) / operation.configuration.frameSchedulingIntervalMs,
-            ) + 1;
+            );
+            operation.missedFrameSlots += missedIntervals;
+            operation.maximumStartLatenessMs = Math.max(operation.maximumStartLatenessMs, now - scheduledStartAt);
             scheduledStartAt += missedIntervals * operation.configuration.frameSchedulingIntervalMs;
           }
           if (scheduledStartAt > latestFrameStartAt) {
@@ -900,11 +919,25 @@ export class PeripheralManager {
           throw operationFailure('stale-generation');
         }
         const frameStartedAt = this.now();
+        if (scheduledStartAt !== undefined && frameStartedAt > scheduledStartAt) {
+          const lateness = frameStartedAt - scheduledStartAt;
+          operation.maximumStartLatenessMs = Math.max(operation.maximumStartLatenessMs, lateness);
+          operation.missedFrameSlots += Math.floor(lateness / operation.configuration.frameSchedulingIntervalMs);
+        }
         if (frameStartedAt > latestFrameStartAt) {
           operation.stopReason = 'insufficient-time';
           if (operation.framesAttempted === 0) throw operationFailure('overall-timeout');
           break;
         }
+        if (operation.lastFrameStartedAt !== undefined) {
+          const interval = frameStartedAt - operation.lastFrameStartedAt;
+          operation.frameIntervalTotalMs += interval;
+          operation.minimumFrameIntervalMs = operation.minimumFrameIntervalMs === undefined
+            ? interval : Math.min(operation.minimumFrameIntervalMs, interval);
+          operation.maximumFrameIntervalMs = Math.max(operation.maximumFrameIntervalMs, interval);
+        }
+        operation.frameStartCount += 1;
+        operation.lastFrameStartedAt = frameStartedAt;
         const frameDeadline = Math.min(
           frameStartedAt + GHOUL_MK2_RGB_OPERATION_DEADLINE_MS,
           operation.deadlineAt,
@@ -976,6 +1009,11 @@ export class PeripheralManager {
     } catch (error) {
       terminalError = error;
       const errorCode = operationError(error);
+      if (errorCode === 'report-timeout' || errorCode === 'helper-crashed' || errorCode === 'protocol-error' ||
+          errorCode === 'io-error' ||
+          errorCode === 'disconnected' || errorCode === 'stale-generation') {
+        operation.transportErrorCount += 1;
+      }
       const interruptedFrame = operation.currentFrameReportsSubmitted > 0;
       const definiteRejection = errorCode === 'device-rejected'
         && operation.reportsAcknowledged === frameReportsAcknowledgedBeforeStart;
@@ -1095,6 +1133,17 @@ export class PeripheralManager {
       framesAttempted: operation.framesAttempted,
       framesAcknowledged: operation.framesAcknowledged,
       reportsAcknowledged: operation.reportsAcknowledged,
+      metrics: {
+        frameSchedulingIntervalMs: operation.configuration.frameSchedulingIntervalMs,
+        frameStartCount: operation.frameStartCount,
+        missedFrameSlots: operation.missedFrameSlots,
+        maximumStartLatenessMs: operation.maximumStartLatenessMs,
+        meanFrameIntervalMs: operation.frameStartCount > 1
+          ? operation.frameIntervalTotalMs / (operation.frameStartCount - 1) : null,
+        minimumFrameIntervalMs: operation.minimumFrameIntervalMs ?? null,
+        maximumFrameIntervalMs: operation.maximumFrameIntervalMs,
+        transportErrorCount: operation.transportErrorCount,
+      },
       startedAt: operation.startedAt,
       endedAt: operation.endedAt ?? null,
       transmissionEndedAt: operation.transmissionEndedAt ?? null,
@@ -1360,6 +1409,16 @@ function rejectedContinuousResult(
     framesAttempted: 0,
     framesAcknowledged: 0,
     reportsAcknowledged: 0,
+    metrics: {
+      frameSchedulingIntervalMs: 100,
+      frameStartCount: 0,
+      missedFrameSlots: 0,
+      maximumStartLatenessMs: 0,
+      meanFrameIntervalMs: null,
+      minimumFrameIntervalMs: null,
+      maximumFrameIntervalMs: 0,
+      transportErrorCount: 0,
+    },
     startedAt: details.startedAt ?? null,
     endedAt: details.endedAt ?? null,
     transmissionEndedAt: details.transmissionEndedAt ?? null,

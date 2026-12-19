@@ -144,6 +144,7 @@ async function main(): Promise<void> {
               writesEnabled,
               boundedContinuousRgb,
               sustainedRgb,
+              ...(sustainedRgb && { frameSchedulingIntervalMs: sustainedRgbProfile.frameSchedulingIntervalMs }),
               ...(sustainedRgb && { saveColor: async (keyboardId: string, color: import('../shared/contracts.js').RgbColor) => {
                 await store!.update(snapshot => {
                   if (!snapshot.peripherals.some(item => item.id === keyboardId)) throw new Error('Keyboard unavailable');

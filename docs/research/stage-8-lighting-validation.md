@@ -2,7 +2,7 @@
 
 ## Current status
 
-Phase 8.2 implementation is complete as a development candidate. Sustained static RGB and one live whole-board software Rainbow effect have bounded physical observations on the registered revision `0103`; native configuration commands remain unqualified. Stage 7 remains the production baseline. Stage 8 is not deployed and Phase 8.3 has not started.
+Phase 8.2 implementation is complete. Phase 8.3 automated validation, the 60-minute production Session 0 software-lighting soak, and the production API/UI protocol checks passed; the candidate is deployed through the preserved Password/AtLogon task. Stage 8 is not fully accepted because no owner visual/typing observations were reported during the Stage 8 production operations and a physical unplug/reconnect was not performed. Native configuration commands remain unqualified. See the [consolidated Stage 8 release evidence](stage-8-release-validation.md).
 
 ## Evidence carried forward
 
@@ -120,4 +120,34 @@ The owner-confirmed approximately one-minute static-red test remains the duratio
 
 ### Phase 8.2 closeout
 
-The candidate is ready for consolidated Phase 8.3 validation. It is not deployed. Stage 7's task definition, production data, port `4780` application, lamp functionality, and production capability profile were preserved; after the live test, the existing task was restarted and read-only checks confirmed healthy production, both lamps online, the keyboard connected, and no Stage 8 sustained capability exposed in production.
+The Phase 8.2 candidate passed into Phase 8.3. The Stage 7 task definition, production data, port `4780` application, and lamp functionality were preserved during deployment; production now enables the Stage 8 `advanced-lighting` profile. Phase 8.3 results, the release status, and remaining physical acceptance gates are recorded below and in the [consolidated release evidence](stage-8-release-validation.md).
+
+## Phase 8.3 testing, stabilization, and release
+
+### Native protocol review
+
+The remaining native review used the existing exact-revision GHOUL captures, static analysis, candidate `0x05` readback observations, and the single already documented `0x06` configuration incident. No further native command was sent. The 18 generic GHOUL effect labels—Corrugated, Cloud, Serpentine, Spectrum, Breath, Normal, Reaction, Ripples, Traverse, Stars, Flowers, Roll, Wave, Cartoon, Rain, Scan, Surmount, and Speed—remain unqualified as device capabilities. Their UI labels and candidate values do not establish revision-specific effect identifiers or meanings.
+
+The candidate `0x05` requests have lengths 1 and 34, but the fields, relation between the two responses, and relationship to active device state remain unknown. In the earlier `Normal` selection capture, GHOUL sent `0x01`, a 34-byte `0x06` configuration write, and `0x02`, each followed by a correlated protocol reply; one configuration byte differed from the earlier 34-byte `0x05` response. The unknown field semantics, persistence, and safe restoration prevent qualification. That write was not repeated. No native effect, brightness, speed, direction, lighting power, per-key/zonal control, hardware persistence, or configuration readback was implemented. The supported keyboard write remains nonblack whole-board `0x12` RGB at the qualified 100 ms interval.
+
+### Production-soak result
+
+The production Session 0 helper completed the consolidated 60-minute run: 30 minutes of static red and 30 minutes of a two-color custom sequence at software speed 10. Both phases used a 100 ms target interval. Static reported 16,471 frames, 115,297 correlated acknowledgements (seven per frame), 9.1496 frames/s, no missed slots, 23.41 ms maximum lateness, 109.29 ms mean start interval, and zero transport errors. The sequence phase reported 16,449 frames, 115,143 acknowledgements (seven per frame), 9.1369 frames/s, no missed slots, 20.82 ms maximum lateness, 109.39 ms mean interval, and zero transport errors. Total was 32,920 frames and 230,440 report acknowledgements.
+
+Stop took 107 ms to return, and the active-session record disappeared in 105 ms. The follow-up 265 ms readiness measurement checked that the already connected keyboard remained reported as connected; it did not unplug, disconnect, or physically reconnect the keyboard. Sixty process-tree samples averaged 4.80% CPU (6.21% peak); private bytes grew 5,246,976 bytes from 161,067,008 to 166,313,984, with a 301,219,840-byte peak; handles changed from 1,138 to 1,139, with a peak of 1,880; process count remained six. No other LumaByte listener or known RGB application competed during the sample window. These protocol and Windows process measurements establish software transport stability, not visual output or keyboard firmware health.
+
+### Production browser and lifecycle results
+
+The real production interface submitted two distinct sustained static colors and replacement; Rainbow, Breathing, Pulse, Color Cycle, and Custom Sequence; two- and eight-color sequences; representative brightness and speed settings; saved-configuration reload and explicit reapply; replacement between static and effect sessions; and Stop/cancellation. These runs produced protocol acknowledgements and active-session measurements. The owner did not report seeing the Stage 8 output or typing during these production operations. The previously recorded owner visual observation of a short development Rainbow and approximately one-minute development static red remains development evidence only; it is not a production or soak visual observation.
+
+A physical mixed-group request went through the production browser. The API produced independent results for two lamps and the keyboard; the keyboard session received a complete acknowledged frame, and later lamp reads matched both exact initial lamp states after restoration. This establishes lamp read/event confirmation and keyboard protocol progress, not a new visual observation. Graceful backend stop/restart was exercised with active lighting; post-start state was healthy, no active session was replayed, saved lighting remained, and explicit reapplication worked. The E2E suite covers keyboard disconnection/reconnection using simulated fixtures. No physical unplug/reconnect was performed during Phase 8.3.
+
+### Storage, rollback, and release boundary
+
+The production schema v2 store migrated to v3 and retained both lamps, keyboard registration, groups, lamp presets, RGB presets, keyboard lighting configurations, previous software effects, favorites, preferences, and network settings. Automated representative-v2 fixtures cover those fields and interrupted migration. Automated recovery checks cover atomic replacement, backup recovery, and the v3-to-v2 compatibility projection while retaining the complete v3 snapshot. The predeployment backup contains the existing distribution, local production settings, and current state files; each copied file was hash-verified, and the backup tree is restricted to the current Windows account and SYSTEM. The snapshot predates later Stage 8 user data: never restore its state files over newer application data.
+
+The release is deployed and currently healthy under the same Password/AtLogon Session 0 task on loopback port `4780`. The official manager reports two lamps online with known state and one registered keyboard connected. Startup and reconnect remain read-only; automatic software-lighting restoration is unavailable. Final Stage 8 physical visual and typing observations, including observation checkpoints during a lighting run and a physical keyboard unplug/reconnect outcome, remain pending. Stage 8 is therefore deployed but is not declared fully accepted.
+
+To roll back the software without changing task ownership or discarding newer data: stop through `scripts/lumabyte.ps1 -Action Stop`; run `scripts/rollback-state-v3.ps1` while the listener is stopped to prepare the v2-compatible projection from the current v3 state while preserving its v3 snapshot; restore only the hash-verified `dist` and `.env.production` from the protected predeployment backup; do not restore that backup's older production-state files; then start and verify through `scripts/lumabyte.ps1 -Action Start` and `-Action Status`. The backed-up production profile is the previous bounded `qualified-rgb` mode. If projection or restore fails, keep the latest v3 state and DPAPI data untouched and do not replace them with the older backup snapshot. The Password/AtLogon task definition and credentials were not changed by this release.
+
+Detailed automated counts and soak/resource measurements are also in [Stage 8 testing](../testing.md). The definitive release evidence and final Git commit are in the [Stage 8 release record](stage-8-release-validation.md).

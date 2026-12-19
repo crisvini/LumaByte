@@ -1094,9 +1094,49 @@ describe('PeripheralManager', () => {
 
     const result = await manager.applyContinuousRgb(red);
 
-    expect(result).toMatchObject({ state: 'succeeded', framesAcknowledged: 3 });
+    expect(result).toMatchObject({
+      state: 'succeeded', framesAcknowledged: 3,
+      metrics: {
+        frameSchedulingIntervalMs: 500, frameStartCount: 3, missedFrameSlots: 2,
+        maximumStartLatenessMs: 340, meanFrameIntervalMs: 1_000,
+        minimumFrameIntervalMs: 1_000, maximumFrameIntervalMs: 1_000, transportErrorCount: 0,
+      },
+    });
     expect(frameStarts).toEqual([0, 1_000, 2_000]);
     expect(transport.maxConcurrentReports).toBe(1);
+    await manager.stop();
+  });
+
+  it('starts on an exactly due scheduling slot without skipping an interval', async () => {
+    let now = 0;
+    const frameStarts: number[] = [];
+    const controller = new AbortController();
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async (report, index) => {
+      if ((index - 1) % 7 === 0) frameStarts.push(now);
+      now += (index - 1) % 7 === 6 ? 16 : 14;
+      return report.slice();
+    };
+    const manager = managerFor(transport, {
+      now: () => now,
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 3_000,
+        maxFrames: 2,
+        frameSchedulingIntervalMs: 100,
+      },
+      waitUntil: async deadlineAt => { now = deadlineAt; },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red, {
+      signal: controller.signal,
+      onProgress: progress => { if (progress.framesAcknowledged === 2) controller.abort(); },
+    });
+
+    expect(result.framesAcknowledged).toBe(2);
+    expect(frameStarts[0]).toBe(0);
+    expect(frameStarts[1]).toBeCloseTo(100, 6);
+    expect(result.metrics).toMatchObject({ missedFrameSlots: 0, maximumStartLatenessMs: 0 });
     await manager.stop();
   });
 
@@ -1227,6 +1267,7 @@ describe('PeripheralManager', () => {
     expect(result).toMatchObject({
       state: 'failed', errorCode: 'disconnected', disconnectOrShutdownReason: 'disconnect',
       framesAttempted: 1, framesAcknowledged: 0, reportsAcknowledged: 0,
+      metrics: { transportErrorCount: 1 },
     });
     expect(transport.reportsSent).toBe(1);
     expect(transport.reportsAccepted).toBe(0);
@@ -1262,6 +1303,7 @@ describe('PeripheralManager', () => {
     expect(result).toMatchObject({
       state: 'failed', disconnectOrShutdownReason: 'disconnect',
       framesAttempted: 1, framesAcknowledged: 1,
+      metrics: { transportErrorCount: 1 },
     });
     expect(transport.reportsSent).toBe(7);
     expect(transport.reportsAccepted).toBe(7);
@@ -1356,6 +1398,7 @@ describe('PeripheralManager', () => {
     expect(result).toMatchObject({
       state: 'uncertain', framesAttempted: 1, framesAcknowledged: 0,
       reportsAcknowledged: 3, stopReason: 'uncertain-delivery', errorCode: 'device-rejected',
+      metrics: { transportErrorCount: 0 },
     });
     expect(transport.reportsSent).toBe(4);
     expect(transport.abortCount).toBe(1);
@@ -1382,7 +1425,7 @@ describe('PeripheralManager', () => {
 
     expect(result).toMatchObject({
       state: 'failed', framesAttempted: 1, framesAcknowledged: 0,
-      reportsAcknowledged: 0, errorCode: 'device-rejected',
+      reportsAcknowledged: 0, errorCode: 'device-rejected', metrics: { transportErrorCount: 0 },
     });
     expect(transport.reportsSent).toBe(1);
     await manager.stop();
@@ -1410,6 +1453,32 @@ describe('PeripheralManager', () => {
     expect(result).toMatchObject({
       state: 'uncertain', errorCode: 'report-timeout', framesAttempted: 1,
       framesAcknowledged: 0, reportsAcknowledged: 0,
+      metrics: { transportErrorCount: 1 },
+    });
+    expect(transport.reportsSent).toBe(1);
+    await manager.stop();
+  });
+
+  it('counts protocol failures as transport errors without retrying the report', async () => {
+    const transport = new FakeHidTransport();
+    transport.reportBehavior = async () => {
+      throw Object.assign(new Error('malformed response'), { code: 'protocol-error' });
+    };
+    const manager = managerFor(transport, {
+      continuousRgbConfiguration: {
+        maxOperationDurationMs: 5_000,
+        maxFrames: 5,
+        frameSchedulingIntervalMs: 1_000,
+      },
+    });
+    await manager.start();
+
+    const result = await manager.applyContinuousRgb(red);
+
+    expect(result).toMatchObject({
+      state: 'uncertain', errorCode: 'protocol-error', framesAttempted: 1,
+      framesAcknowledged: 0, reportsAcknowledged: 0,
+      metrics: { transportErrorCount: 1 },
     });
     expect(transport.reportsSent).toBe(1);
     await manager.stop();

@@ -42,10 +42,6 @@ export function loadServerConfiguration(
       peripheralModeValue !== 'advanced-lighting') {
     throw new Error('LUMABYTE_PERIPHERAL_MODE must be disabled, read-only, temporary-rgb, qualified-rgb, or advanced-lighting');
   }
-  if (modeValue === 'production' && peripheralModeValue === 'advanced-lighting') {
-    throw new Error('Advanced lighting requires production qualification before it can run in production');
-  }
-
   const appDataRoot = localAppData || join(homedir(), 'AppData', 'Local');
   if (!isAbsolute(appDataRoot)) {
     throw new Error('LOCALAPPDATA must be an absolute path');

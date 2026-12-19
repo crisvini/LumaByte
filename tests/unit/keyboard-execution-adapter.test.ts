@@ -111,6 +111,11 @@ describe('keyboard execution adapter', () => {
     const progress: ContinuousRgbOperationResult = {
       id: 'internal-session', generation: 1, state: 'running', requestedRgb: { r: 30, g: 60, b: 90 },
       encodedRgb: { r: 30, g: 60, b: 90 }, framesAttempted: 1, framesAcknowledged: 1, reportsAcknowledged: 7,
+      metrics: {
+        frameSchedulingIntervalMs: 100, frameStartCount: 1, missedFrameSlots: 0,
+        maximumStartLatenessMs: 0, meanFrameIntervalMs: null, minimumFrameIntervalMs: null,
+        maximumFrameIntervalMs: 0, transportErrorCount: 0,
+      },
       startedAt: '2026-12-18T14:00:00.000Z', endedAt: null, transmissionEndedAt: null, cleanupCompletedAt: null,
       actualElapsedDurationMs: 100, transmissionElapsedDurationMs: 100, cancellationReason: null,
       disconnectOrShutdownReason: null, stopReason: null, physicalObservation: null, errorCode: null,
@@ -143,6 +148,7 @@ describe('keyboard execution adapter', () => {
     expect(adapter.activeLightingSessions()).toMatchObject([{
       keyboardId: 'one', operationId: 'shared-group-color', configuration: { mode: 'static', color },
       status: 'active', currentColor: color, framesAcknowledged: 1, reportsAcknowledged: 7,
+      metrics: { frameSchedulingIntervalMs: 100, frameStartCount: 1, missedFrameSlots: 0, transportErrorCount: 0 },
     }]);
     expect(continuous.mock.calls[0]?.[1]).not.toHaveProperty('renderFrame');
 

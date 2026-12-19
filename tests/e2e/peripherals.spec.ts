@@ -147,6 +147,67 @@ test('labels development keyboard capability as sustained RGB when qualified', a
   await expect(card.getByText('Temporary RGB')).toHaveCount(0);
 });
 
+test('keeps Stage 8 effect previews passive and exposes the complete responsive software controls', async ({ page }) => {
+  const lightingKeyboard = {
+    ...keyboard,
+    capabilities: {
+      ...capabilities,
+      rgb: { ...capabilities.rgb, sustained: true },
+      softwareEffects: ['rainbow', 'breathing', 'pulse', 'color-cycle', 'sequence'],
+      softwareBrightness: true,
+      softwareSpeed: true,
+    },
+  } satisfies PeripheralRegistration;
+  const api = await fixture(page, {
+    peripherals: [lightingKeyboard],
+    peripheralSubsystem: {
+      state: 'keyboard-registered-connected', writesEnabled: true, boundedContinuousRgb: true,
+      sustainedRgb: true, message: 'Sustained lighting is available.',
+    },
+    keyboardLighting: [],
+    keyboardLightingPresets: [],
+  });
+  await openPeripherals(page);
+  await page.getByRole('button', { name: 'Open controls for Studio keyboard' }).click();
+  const panel = page.getByRole('complementary', { name: 'Keyboard controls' });
+  await expect(panel).toBeVisible();
+  await panel.getByText('Effects', { exact: true }).click();
+  await expect(panel.getByText('LumaByte software effects')).toBeVisible();
+  await expect(panel.getByRole('img', { name: /passive whole-board color preview; no device command sent/ })).toBeVisible();
+  const sliders = panel.getByRole('slider');
+  await expect(sliders).toHaveCount(2);
+  await expect(sliders.nth(0)).toHaveAttribute('aria-valuemin', '1');
+  await expect(sliders.nth(0)).toHaveAttribute('aria-valuemax', '100');
+  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemin', '1');
+  await expect(sliders.nth(1)).toHaveAttribute('aria-valuemax', '10');
+
+  await panel.getByLabel('Effect', { exact: true }).click();
+  const dropdown = page.locator('.ant-select-dropdown:visible');
+  const options = dropdown.locator('.ant-select-item-option');
+  await expect(options).toHaveCount(5);
+  for (const effect of ['Rainbow', 'Breathing', 'Pulse', 'Color Cycle', 'Custom Sequence']) {
+    await expect(options.filter({ hasText: effect })).toHaveCount(1);
+  }
+  await options.filter({ hasText: 'Custom Sequence' }).click();
+  const colors = panel.locator('[aria-label="Effect colors"] .keyboard-effect-color');
+  await expect(colors).toHaveCount(2);
+  for (let count = 2; count < 8; count += 1) await panel.getByRole('button', { name: 'Add current color' }).click();
+  await expect(colors).toHaveCount(8);
+  await expect(panel.getByRole('button', { name: 'Add current color' })).toHaveCount(0);
+  for (let count = 8; count > 2; count -= 1) await panel.getByRole('button', { name: 'Remove color 1' }).click();
+  await expect(colors).toHaveCount(2);
+  await expect(panel.getByRole('button', { name: 'Remove color 1' })).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 600 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Controls', exact: true }).click();
+  const mobilePanel = page.getByRole('dialog', { name: 'Keyboard controls' });
+  await mobilePanel.getByText('Effects', { exact: true }).click();
+  await expect(mobilePanel.getByRole('button', { name: 'Apply effect' })).toHaveCSS('height', '44px');
+  expect(api.commands).toEqual([]);
+  expect(api.metadata).toEqual([]);
+});
+
 test('reports registration conflicts and disables an expired candidate', async ({ page }) => {
   const api = await fixture(page, { peripherals: [], peripheralCandidates: [candidate] });
   await openPeripherals(page);

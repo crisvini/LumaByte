@@ -15,7 +15,7 @@ test('separates development and production data under Local AppData', () => {
   expect(development.dataDirectory).not.toBe(production.dataDirectory);
 });
 
-test.each(['disabled', 'read-only', 'temporary-rgb', 'qualified-rgb'] as const)(
+test.each(['disabled', 'read-only', 'temporary-rgb', 'qualified-rgb', 'advanced-lighting'] as const)(
   'accepts the explicit %s peripheral mode',
   peripheralMode => {
     expect(loadServerConfiguration({ LUMABYTE_MODE: 'production', LUMABYTE_PERIPHERAL_MODE: peripheralMode }, 'C:\\Local'))
